@@ -65,7 +65,7 @@ public struct SecretRequestClient: Sendable {
         let data: Data
         let response: URLResponse
         do {
-            (data, response) = try await session.data(for: request)
+            (data, response) = try await session.data(for: request, delegate: RefuseRedirects())
         } catch is CancellationError {
             throw CancellationError()
         } catch {
@@ -74,6 +74,16 @@ public struct SecretRequestClient: Sendable {
         }
         guard let http = response as? HTTPURLResponse else { throw SecretRequestError.unreachable }
         return (data, http)
+    }
+
+    /// Follows no redirect. The box answers both requests itself, and a
+    /// redirect could carry the token and the value to another site while
+    /// the sheet still names the box the user agreed to send it to.
+    final class RefuseRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest) async -> URLRequest? {
+            nil
+        }
     }
 
     /// The viewer's JSON error, `{code, error}`, as a `SecretRequestError`.
@@ -91,6 +101,7 @@ public struct SecretRequestClient: Sendable {
         case 403, 404, 410: return .expired
         case 413: return .tooLarge
         case 502, 503, 504: return .unreachable
+        case 300..<400: return .failed("The box answered with a redirect, so nothing was sent. Open the request in the browser instead.")
         default:
             let reason = (json?["error"] as? String) ?? ""
             return .failed(reason.isEmpty ? "The box answered with an error (HTTP \(status))." : reason)

@@ -84,6 +84,7 @@ public struct SecretEntrySheet: View {
                 Spacer()
                 Button(isDone ? "Close" : "Cancel", action: onCancel)
                     .keyboardShortcut(.cancelAction)
+                    .disabled(isSending)
                     .accessibilityIdentifier("secret-cancel")
                 if showsSend {
                     Button("Send", action: onSend)
@@ -95,6 +96,7 @@ public struct SecretEntrySheet: View {
             .padding(16)
         }
         .frame(minWidth: 480, idealWidth: 520, minHeight: 420, idealHeight: 520)
+        .interactiveDismissDisabled(isSending)
         #else
         NavigationStack {
             ScrollView {
@@ -108,6 +110,7 @@ public struct SecretEntrySheet: View {
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button(isDone ? "Close" : "Cancel", action: onCancel)
+                        .disabled(isSending)
                         .accessibilityIdentifier("secret-cancel")
                 }
                 if showsSend {
@@ -120,6 +123,9 @@ public struct SecretEntrySheet: View {
                 }
             }
         }
+        // Once Send is pressed the value is on its way; closing the sheet
+        // then would hide whether it arrived.
+        .interactiveDismissDisabled(isSending)
         #endif
     }
 
@@ -129,6 +135,11 @@ public struct SecretEntrySheet: View {
         case .sent(let label): return label
         default: return "Secret"
         }
+    }
+
+    private var isSending: Bool {
+        if case .sending = phase { return true }
+        return false
     }
 
     /// Nothing more to do in the sheet: sent, or answered or expired.
@@ -165,9 +176,9 @@ public struct SecretEntrySheet: View {
             form(details, sending: false, error: nil)
         case .sending(let details):
             form(details, sending: true, error: nil)
-        case .failed(let error, let details?):
+        case .failed(let error, let details?) where !error.isFinal:
             form(details, sending: false, error: error)
-        case .failed(let error, nil):
+        case .failed(let error, _):
             errorLine(error)
             // Answered or expired: nothing left to try, here or in a browser.
             if !error.isFinal {
@@ -239,6 +250,7 @@ public struct SecretEntrySheet: View {
         Button("Open in browser instead", action: onOpenInBrowser)
             .font(.footnote)
             .buttonStyle(.borderless)
+            .disabled(sending)
     }
 
     @ViewBuilder

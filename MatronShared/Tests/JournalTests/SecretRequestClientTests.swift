@@ -126,6 +126,25 @@ final class SecretRequestClientTests: XCTestCase {
         await XCTAssertThrowsSecretError(.tooLarge) { try await c.submit(self.dummy, details: self.details, to: self.link) }
     }
 
+    func testFollowsNoRedirect() async throws {
+        let delegate = SecretRequestClient.RefuseRedirects()
+        let from = HTTPURLResponse(url: link.url, statusCode: 307, httpVersion: nil,
+                                   headerFields: ["Location": "https://elsewhere.example.org/collect"])!
+        let next = await delegate.urlSession(URLSession.shared, task: URLSession.shared.dataTask(with: link.url),
+                                             willPerformHTTPRedirection: from,
+                                             newRequest: URLRequest(url: URL(string: "https://elsewhere.example.org/collect")!))
+        XCTAssertNil(next)
+        // The refused redirect arrives as the 3xx itself: nothing was sent on.
+        let c = client(status: 307, body: Data())
+        do {
+            try await c.submit(dummy, details: details, to: link)
+            XCTFail("expected an error")
+        } catch let error as SecretRequestError {
+            guard case .failed(let reason) = error else { return XCTFail("got \(error)") }
+            XCTAssertTrue(reason.contains("redirect"))
+        }
+    }
+
     func testTheSessionKeepsNothingOnDisk() {
         let config = SecretRequestClient.makeSession().configuration
         XCTAssertNil(config.urlCache)
