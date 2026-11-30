@@ -170,6 +170,10 @@ public struct ItemDetailView: View {
     /// model. Each `nil` draws no list: rows wired to nothing would look
     /// like an answer and send none.
     let multiSelectActions: MultiSelectActions
+    /// Opens the native secret entry sheet for a secret request
+    /// (`SecretRequestLink(item:)`). `nil` draws no card: the request's
+    /// link still opens the browser form.
+    let onEnterSecret: ((SecretRequestLink) -> Void)?
 
     public struct MultiSelectActions {
         /// Ticks or unticks a label: the asking comment's id (`nil` for the
@@ -312,7 +316,8 @@ public struct ItemDetailView: View {
                 onCommentAction: ((String, String) -> Void)? = nil,
                 onOpenMission: ((Int) -> Void)? = nil,
                 attachmentActions: AttachmentActions = .init(),
-                multiSelectActions: MultiSelectActions = .init()) {
+                multiSelectActions: MultiSelectActions = .init(),
+                onEnterSecret: ((SecretRequestLink) -> Void)? = nil) {
         self.init(model: model, draft: ItemReplyDraft(draft), image: image, animation: animation,
                   onOpenAttachment: onOpenAttachment,
                   onOpenLink: onOpenLink, onOpenConversation: onOpenConversation, onSubmit: onSubmit, onAttach: onAttach,
@@ -320,7 +325,8 @@ public struct ItemDetailView: View {
                   onBottomVisibilityChange: onBottomVisibilityChange, onAnswerSpawn: onAnswerSpawn, onOpenRoom: onOpenRoom,
                   onAction: onAction, onRemoveAttachment: onRemoveAttachment, replyDelivery: replyDelivery,
                   onCommentAction: onCommentAction, onOpenMission: onOpenMission,
-                  attachmentActions: attachmentActions, multiSelectActions: multiSelectActions)
+                  attachmentActions: attachmentActions, multiSelectActions: multiSelectActions,
+                  onEnterSecret: onEnterSecret)
     }
 
     public init(model: Model, draft: ItemReplyDraft, image: @escaping (TrackerAttachment) -> Image?,
@@ -335,8 +341,10 @@ public struct ItemDetailView: View {
                 onCommentAction: ((String, String) -> Void)? = nil,
                 onOpenMission: ((Int) -> Void)? = nil,
                 attachmentActions: AttachmentActions = .init(),
-                multiSelectActions: MultiSelectActions = .init()) {
+                multiSelectActions: MultiSelectActions = .init(),
+                onEnterSecret: ((SecretRequestLink) -> Void)? = nil) {
         self.multiSelectActions = multiSelectActions
+        self.onEnterSecret = onEnterSecret
         self.model = model; self.draft = draft; self.image = image; self.animation = animation
         self.onOpenAttachment = onOpenAttachment
         self.onOpenLink = onOpenLink; self.onOpenConversation = onOpenConversation; self.onSubmit = onSubmit
@@ -397,7 +405,7 @@ public struct ItemDetailView: View {
     /// What a host that draws the thread itself reads back: the model, the
     /// rows, and the scroll behaviour the scrolling stack would have had.
     public var threadModel: Model { model }
-    public var threadRows: [ItemThreadRow] { Self.rows(for: model, offersActions: onAction != nil) }
+    public var threadRows: [ItemThreadRow] { Self.rows(for: model, offersActions: onAction != nil, offersSecret: onEnterSecret != nil) }
     public var answersCommentActions: Bool { onCommentAction != nil }
     public var threadStartsAtBottom: Bool { startsAtBottom }
     /// The instant the captions' relative dates are drawn against.
@@ -515,7 +523,7 @@ public struct ItemDetailView: View {
                     // (`SelectableMessageText.defersTextView`).
                     // `ItemDetailDeferredThreadTests` pins both.
                     VStack(alignment: .leading, spacing: ItemTypography.threadSpacing) {
-                        ForEach(Self.rows(for: model, offersActions: onAction != nil)) { row in rowView(row) }
+                        ForEach(Self.rows(for: model, offersActions: onAction != nil, offersSecret: onEnterSecret != nil)) { row in rowView(row) }
                         Color.clear.frame(height: 1).id(Self.bottomAnchorID)
                     }
                     // A reading measure, not a chat column: the thread caps
@@ -630,8 +638,10 @@ public struct ItemDetailView: View {
     }
 
     /// The thread's rows for `model`, top to bottom. `offersActions` is
-    /// whether the host answers the item's action buttons (`onAction`).
-    public static func rows(for model: Model, offersActions: Bool) -> [ItemThreadRow] {
+    /// whether the host answers the item's action buttons (`onAction`), and
+    /// `offersSecret` whether it opens the secret entry sheet
+    /// (`onEnterSecret`).
+    public static func rows(for model: Model, offersActions: Bool, offersSecret: Bool = false) -> [ItemThreadRow] {
         let item = model.item
         var rows: [ItemThreadRow] = [.header]
         // The phone's header carries the links and leaves the labels out.
@@ -639,6 +649,9 @@ public struct ItemDetailView: View {
         if !item.labels.isEmpty || !item.links.isEmpty { rows.append(.meta) }
         #endif
         if model.spawnConsent != nil { rows.append(.consent) }
+        // Above the body: the bridge's body is long, and the button is what
+        // the user came for.
+        if offersSecret, SecretRequestLink(item: item) != nil { rows.append(.secret) }
         if drawsBody(model) { rows.append(.body) }
         if offersActions, showsActions(model.actions, isOpen: item.state == .open) { rows.append(.actions) }
         rows.append(.divider)
@@ -660,6 +673,10 @@ public struct ItemDetailView: View {
         case .meta: meta
         case .consent: if let consent = model.spawnConsent { spawnConsentCard(consent) }
         case .body: bodyCard
+        case .secret:
+            if let link = SecretRequestLink(item: item), let onEnterSecret {
+                SecretRequestCard(host: link.host, onEnter: { onEnterSecret(link) }, onOpenInBrowser: { onOpenLink(link.url) })
+            }
         case .actions:
             if let state = model.multiSelect {
                 if let toggle = multiSelectActions.toggle, let send = multiSelectActions.send {
@@ -1633,6 +1650,8 @@ public enum ItemThreadRow: Hashable, Identifiable, Sendable {
     case meta
     case consent
     case body
+    /// The secret request card: Enter secret, or open the form in the browser.
+    case secret
     case actions
     case divider
     case comment(String)
@@ -1646,6 +1665,7 @@ public enum ItemThreadRow: Hashable, Identifiable, Sendable {
         case .meta: return "meta"
         case .consent: return "consent"
         case .body: return "body"
+        case .secret: return "secret"
         case .actions: return "actions"
         case .divider: return "divider"
         case .comment(let id): return "comment:" + id
