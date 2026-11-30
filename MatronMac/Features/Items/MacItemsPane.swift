@@ -444,6 +444,8 @@ struct MacItemDetailHost: View {
     /// drag session to lose `dropExited` — only its static loader,
     /// `ComposerDropDelegate.attach`, is).
     @State private var isDropTargeted = false
+    /// The native secret entry sheet, while one is open.
+    @State private var secretEntry: SecretEntryModel?
 
     /// Identifiable wrapper so `.sheet(item:)` has something to key on —
     /// `ImageGallery` itself isn't `Identifiable` (same pattern as
@@ -604,7 +606,8 @@ struct MacItemDetailHost: View {
                         attachmentActions: .init(download: { saveAttachment($0) },
                                                  drag: { dragProvider(for: $0) },
                                                  poster: { poster(for: $0) }),
-                        multiSelectActions: ItemDetailHostHelpers.multiSelectActions(viewModel)))
+                        multiSelectActions: ItemDetailHostHelpers.multiSelectActions(viewModel),
+                        onEnterSecret: { secretEntry = .started(for: $0) }))
                     .environment(\.itemCommentField, Self.replyField(stagingInto: viewModel))
                     // Decisions has no header over the thread: it runs up
                     // under a clear title bar, which carries the ⋯ menu
@@ -740,6 +743,7 @@ struct MacItemDetailHost: View {
             AttachmentFullscreenViewer(gallery: preview.gallery, onDismiss: { slot?.galleryPreview = nil })
         }
         .mediaPlayerSheet(item: mediaPreviewBinding)
+        .secretEntrySheet($secretEntry, openLink: { NSWorkspace.shared.open($0) })
         // Drag-and-drop attachments over the whole detail pane, mirroring
         // `MacChatView`'s chat-column drop zone: the drop lands in the
         // reply's tray through the chat column's own loader

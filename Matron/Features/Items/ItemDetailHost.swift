@@ -38,6 +38,8 @@ struct ItemDetailHost: View {
     /// redraws that image and does not rebuild the thread (`ItemImageStore`).
     @State private var imageCache = ItemImageStore()
     @State private var attachmentPreview: AttachmentPreview?
+    /// The native secret entry sheet, while one is open.
+    @State private var secretEntry: SecretEntryModel?
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotosPicker = false
     @State private var showFileImporter = false
@@ -217,7 +219,8 @@ struct ItemDetailHost: View {
                     // A file chip's Save or Share (button and context
                     // menu): straight to the share sheet.
                     attachmentActions: .init(download: { download($0, share: true) }),
-                    multiSelectActions: ItemDetailHostHelpers.multiSelectActions(vm)
+                    multiSelectActions: ItemDetailHostHelpers.multiSelectActions(vm),
+                    onEnterSecret: { secretEntry = .started(for: $0) }
                 )
                 // The thread recycles its rows; `detail` draws the pieces
                 // it hosts.
@@ -338,6 +341,7 @@ struct ItemDetailHost: View {
                 }
             }
         }
+        .secretEntrySheet($secretEntry, openLink: { openURL($0) })
         // App shell (spec §3): the tab bar shows only at a tab's root.
         .tabBarFollowsTheSelectedTab(otherwise: .hidden)
     }
