@@ -172,7 +172,7 @@ public struct ProjectSummaryView<MenuContent: View>: View {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Circle().fill(Color.red).frame(width: M.dotSize, height: M.dotSize)
                     .alignmentGuide(.firstTextBaseline) { $0[.bottom] - 1 }
-                Text(ProjectsFormat.oneLine(item.title)).foregroundStyle(Color.red).lineLimit(2)
+                Text(ProjectsFormat.oneLine(item.title)).foregroundStyle(Color.primary).lineLimit(2)
                     .multilineTextAlignment(.leading)
             }
         }
