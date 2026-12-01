@@ -132,6 +132,120 @@ final class MarketingScreenshots: XCTestCase {
         try save("ios-08-agent-pairing")
     }
 
+    /// Fleet shots for the site's fleet section — needs the rig rebuilt
+    /// with RIG_FLEET=1 (seed-fleet.mjs: projects, a mission, a For you
+    /// question, the Coordinator's routines, memories).
+    func testCaptureFleet() throws {
+        let app = try launchAgainstRig()
+        try requireFleetSeed(app)
+
+        // Projects — this week's page, the Coordinator's card for each project.
+        tab(app, "Projects")
+        let checkout = app.staticTexts["New checkout"].firstMatch
+        XCTAssertTrue(checkout.waitForExistence(timeout: 15), "projects never listed")
+        sleep(3)
+        try save("fleet-projects")
+
+        // Mission page — status and milestones: the project's page, then its missions.
+        checkout.tap()
+        let missions = app.buttons["projects.summary.missions"]
+        XCTAssertTrue(missions.waitForExistence(timeout: 10), "project page never opened")
+        missions.tap()
+        let mission = app.buttons.matching(
+            NSPredicate(format: "label CONTAINS[c] %@", "one-page checkout")).firstMatch
+        XCTAssertTrue(mission.waitForExistence(timeout: 10), "the project's missions never listed the mission")
+        mission.tap()
+        let status = app.staticTexts.matching(
+            NSPredicate(format: "label BEGINSWITH %@", "Address form is finished")).firstMatch
+        XCTAssertTrue(status.waitForExistence(timeout: 10), "mission page never showed its status")
+        sleep(3)
+        try save("fleet-mission")
+
+        // For you — the question, its buttons and the two boxes' replies.
+        tab(app, "For you")
+        // The row's title starts with the kind's icon, so match on the words.
+        let question = app.staticTexts.matching(
+            NSPredicate(format: "label CONTAINS %@", "Address form is ready: merge it to staging?")).firstMatch
+        XCTAssertTrue(question.waitForExistence(timeout: 10), "question never listed in For you")
+        question.tap()
+        sleep(3)
+        try save("fleet-for-you")
+
+        // Settings → Routines.
+        tab(app, "Settings")
+        let routines = app.buttons["settings.routines"]
+        // The row sits below the fold on a phone.
+        for _ in 0..<5 where !(routines.exists && routines.isHittable) { app.swipeUp() }
+        XCTAssertTrue(routines.waitForExistence(timeout: 10), "no Routines row in Settings")
+        routines.tap()
+        XCTAssertTrue(app.staticTexts["Daily sweep"].waitForExistence(timeout: 10), "routines never loaded")
+        sleep(2)
+        try save("fleet-routines")
+
+        // Projects → Memories.
+        tab(app, "Projects")
+        let memories = app.buttons["missions.memories"]
+        XCTAssertTrue(memories.waitForExistence(timeout: 10), "no Memories button on Projects")
+        memories.tap()
+        XCTAssertTrue(app.staticTexts["tests-before-merge"].waitForExistence(timeout: 10), "memories never loaded")
+        sleep(2)
+        try save("fleet-memories")
+
+        // Coordinator — the overnight round in its own conversation.
+        tab(app, "Coordinator")
+        // Timeline bubbles are text views: match their value.
+        let approval = app.textViews.matching(
+            NSPredicate(format: "value CONTAINS %@", "follows your box rules")).firstMatch
+        XCTAssertTrue(approval.waitForExistence(timeout: 10), "Coordinator chat never showed the round")
+        sleep(3)
+        try save("fleet-coordinator")
+    }
+
+    /// The Coordinator handing work to a session — needs the rig rebuilt
+    /// with RIG_FLEET=1 RIG_FLEET_COORDINATOR=dispatch.
+    func testCaptureFleetDispatch() throws {
+        let app = try launchAgainstRig()
+        try requireFleetSeed(app)
+        tab(app, "Coordinator")
+        let running = app.textViews.matching(
+            NSPredicate(format: "value CONTAINS %@", "wiring up the payment sheet")).firstMatch
+        guard running.waitForExistence(timeout: 10) else {
+            throw XCTSkip("no hand-off in the Coordinator chat: rebuild the rig with RIG_FLEET_COORDINATOR=dispatch")
+        }
+        sleep(3)
+        try save("fleet-dispatch")
+    }
+
+    /// The fleet tests need the rig rebuilt with RIG_FLEET=1; against the
+    /// default seed they skip rather than fail. The fleet's checkout chat is
+    /// the sign it ran.
+    private func requireFleetSeed(_ app: XCUIApplication) throws {
+        XCTAssertTrue(app.tabBars.buttons["Conversations"].waitForExistence(timeout: 20), "the app never showed its tabs")
+        tab(app, "Conversations")
+        guard row(app, "Ship the one-page checkout").waitForExistence(timeout: 10) else {
+            throw XCTSkip("fleet seed not loaded: rebuild the rig with RIG_FLEET=1")
+        }
+    }
+
+    /// Opens a tab, or a page of the More tab (Projects, Settings). Pushed
+    /// pages hide the tab bar, so it pops back until the bar shows.
+    private func tab(_ app: XCUIApplication, _ name: String) {
+        let morePage = ["Projects": "more.projects", "Settings": "more.settings"][name]
+        let barButton = app.tabBars.buttons[morePage == nil ? name : "More"]
+        for _ in 0..<4 where !barButton.exists {
+            app.navigationBars.buttons.firstMatch.tap()
+            sleep(1)
+        }
+        barButton.tap()
+        guard let morePage else { return }
+        // A More page shows in the list's place, with its own way back.
+        let back = app.buttons["more.back"]
+        if back.waitForExistence(timeout: 2) { back.tap() }
+        let row = app.buttons[morePage]
+        XCTAssertTrue(row.waitForExistence(timeout: 10), "no \(name) row in More")
+        row.tap()
+    }
+
     /// Debug helper — dumps the element tree so selector drift can be read
     /// instead of guessed. Not part of the capture set.
     func testDumpHierarchy() throws {
