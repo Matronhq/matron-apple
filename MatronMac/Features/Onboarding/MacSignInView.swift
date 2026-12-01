@@ -23,7 +23,23 @@ struct MacSignInView: View {
             Text("Sign in to Matron")
                 .font(.title2.weight(.semibold))
 
-            if case .waitingForApproval = linkViewModel.phase {
+            if let notice = viewModel.notice, viewModel.step == .password {
+                Label(notice, systemImage: "exclamationmark.circle")
+                    .font(.callout)
+                    .multilineTextAlignment(.leading)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(10)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+                    .accessibilityIdentifier("signin.notice")
+            }
+
+            if viewModel.step != .password {
+                // The password was right and the server wants a second
+                // step: a code, or setting up an authenticator.
+                MacTwoFactorSignInView(viewModel: viewModel)
+                Spacer(minLength: 0)
+            } else if case .waitingForApproval = linkViewModel.phase {
                 VStack(spacing: 12) {
                     ProgressView()
                     Text("Waiting for approval on your other device…")
@@ -75,6 +91,14 @@ struct MacSignInView: View {
                         SecureField("", text: $viewModel.password)
                             .textFieldStyle(.roundedBorder)
                             .accessibilityIdentifier("signin.password")
+                    }
+                    // Only once the typed server has said it mails reset
+                    // links.
+                    if viewModel.forgotPasswordAvailable {
+                        Button(SignInViewModel.forgotLinkTitle) { viewModel.openForgotPassword() }
+                            .buttonStyle(.link)
+                            .font(.callout)
+                            .accessibilityIdentifier("signin.forgotPassword")
                     }
                 }
 
@@ -162,7 +186,20 @@ struct MacSignInView: View {
             }
         }
         .padding(32)
-        .frame(width: 480, height: 640)
+        // Taller with a notice above the form, or the Forgot password link
+        // under it, so nothing below is clipped.
+        .frame(width: 480, height: (viewModel.notice == nil ? 640 : 700)
+                                   + (viewModel.forgotPasswordAvailable ? 24 : 0))
+        // Re-asked, after a pause in typing, whenever the server changes;
+        // editing it hides the link until the answer is in.
+        .task(id: viewModel.serverURL) {
+            guard (try? await Task.sleep(for: .milliseconds(600))) != nil else { return }
+            await viewModel.checkPasswordReset()
+        }
+        .sheet(isPresented: $viewModel.isShowingForgotPassword,
+               onDismiss: { viewModel.closeForgotPassword() }) {
+            MacForgotPasswordSheet(viewModel: viewModel)
+        }
         .onChange(of: viewModel.state) { _, new in
             if case .signedIn(let session) = new {
                 onSignedIn(session)

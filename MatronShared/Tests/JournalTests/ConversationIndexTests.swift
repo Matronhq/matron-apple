@@ -1,4 +1,5 @@
 import GRDB
+import MatronModels
 import os
 import XCTest
 @testable import MatronJournal
@@ -10,9 +11,8 @@ class ConversationIndexTests: XCTestCase {
     /// `ConversationIndexPoolTests` runs the whole suite again on a pool.
     class var writerKind: StoreWriterKind { .queue }
 
-    private func makeStore(usesChangeFeed: Bool = true) throws -> JournalStore {
-        try makeTestStore(Self.writerKind, ownSender: RandomJournalWrites.ownSender,
-                          metrics: StoreMetrics(), usesChangeFeed: usesChangeFeed)
+    private func makeStore() throws -> JournalStore {
+        try makeTestStore(Self.writerKind, ownSender: RandomJournalWrites.ownSender, metrics: StoreMetrics())
     }
 
     private func event(_ seq: Int64, convo: String = "c1", ts: Date? = nil, sender: String = "agent:box-2",
@@ -37,6 +37,7 @@ class ConversationIndexTests: XCTestCase {
     private func feedState(_ store: JournalStore) throws -> (FedState, StoreChangeFeed.Subscription) {
         let fed = FedState()
         let subscription = store.observeChanges(
+            tables: .conversation,
             snapshot: { db in try StoreChangeFeed.conversationRows(db) },
             onEvent: fed.handle, onError: { XCTFail("feed error: \($0)") })
         try store.db.writeWithoutTransaction { _ in }
@@ -54,12 +55,13 @@ class ConversationIndexTests: XCTestCase {
     func testProjectionsEqualTodaysFetchesAfterEveryCommit() throws {
         let parents = RandomJournalWrites.convoIDs + RandomJournalWrites.quietIDs
         for seed in UInt64(1)...6 {
-            let store = try makeStore(usesChangeFeed: false)
+            let store = try makeStore()
             var writes = RandomJournalWrites(store: store, seed: seed)
             for _ in 0..<20 { try writes.step() }
             let (fed, subscription) = try feedState(store)
             defer { subscription.cancel() }
             var sawTies = false, sawNullActivity = false, sawRooms = false, sawChildren = false, sawExpired = false
+            var sawArchived = false
             for step in 0..<400 {
                 let what = try writes.step()
                 let now = writes.now
@@ -67,6 +69,7 @@ class ConversationIndexTests: XCTestCase {
                 let context = "seed \(seed) step \(step) (\(what))"
                 let expected = try store.db.read { db in
                     (chatList: try JournalStore.chatList(db, now: now),
+                     archived: try JournalStore.archivedList(db, now: now),
                      sessionStates: try JournalStore.sessionStateMap(db),
                      rooms: try JournalStore.missionRoomRows(db),
                      children: try parents.map { try JournalStore.childRecords(db, of: $0) })
@@ -75,6 +78,11 @@ class ConversationIndexTests: XCTestCase {
                 guard chatList == expected.chatList else {
                     return XCTFail("\(context): chat list \(chatList.map(\.id)) != \(expected.chatList.map(\.id))")
                 }
+                let archived = state.archivedList(now: now)
+                guard archived == expected.archived else {
+                    return XCTFail("\(context): archived \(archived.map(\.id)) != \(expected.archived.map(\.id))")
+                }
+                sawArchived = sawArchived || !archived.isEmpty
                 guard state.sessionStates == expected.sessionStates else {
                     return XCTFail("\(context): session states diverged")
                 }
@@ -98,6 +106,8 @@ class ConversationIndexTests: XCTestCase {
             XCTAssertTrue(sawRooms, "seed \(seed): several rooms")
             XCTAssertTrue(sawChildren, "seed \(seed): several children of one parent")
             XCTAssertTrue(sawExpired, "seed \(seed): an expired tool-output snippet")
+            XCTAssertTrue(sawArchived, "seed \(seed): an archived conversation")
+
         }
     }
 
@@ -115,11 +125,13 @@ class ConversationIndexTests: XCTestCase {
             var writes = RandomJournalWrites(store: store, seed: seed)
             for _ in 0..<20 { try writes.step() }
             let chatList = Latest<[ConversationRecord]>()
+            let archived = Latest<[ConversationRecord]>()
             let sessionStates = Latest<[String: String]>()
             let rooms = Latest<[JournalStore.RoomRow]>()
             let children = parents.map { _ in Latest<[ConversationRecord]>() }
             var consumers = [
                 chatList.consume(store.conversationsStream()),
+                archived.consume(store.archivedConversationsStream()),
                 sessionStates.consume(store.sessionStatesStream()),
                 rooms.consume(store.missionRoomsStream()),
             ]
@@ -135,12 +147,13 @@ class ConversationIndexTests: XCTestCase {
                 let expected = try freshProjections(store, parents: parents)
                 let delivered = await settle {
                     chatList.value == expected.chatList && sessionStates.value == expected.sessionStates
-                        && rooms.value == expected.rooms
+                        && archived.value == expected.archived && rooms.value == expected.rooms
                         && zip(children, expected.children).allSatisfy { $0.value == $1 }
                 }
                 guard delivered else {
                     let stale = [
                         chatList.value == expected.chatList ? nil : "chat list",
+                        archived.value == expected.archived ? nil : "archived",
                         sessionStates.value == expected.sessionStates ? nil : "session states",
                         rooms.value == expected.rooms ? nil : "rooms",
                     ].compactMap { $0 } + zip(parents, zip(children, expected.children))
@@ -151,13 +164,103 @@ class ConversationIndexTests: XCTestCase {
         }
     }
 
+    /// The chat list's `ListUpdate`s, applied in the order they arrive,
+    /// reproduce the chat list after every commit of a random write
+    /// sequence (wipes included): the applied ids equal today's fetch from
+    /// a fresh read, and each update's rows are the records in that order.
+    /// The first update, and the one after a wipe, is a reset.
+    func testChatListUpdatesAppliedInOrderReproduceTheChatList() async throws {
+        var edits = 0, moves = 0, inserts = 0, removes = 0, reconfigures = 0
+        for seed in UInt64(1)...3 {
+            let store = try makeStore()
+            var writes = RandomJournalWrites(store: store, seed: seed)
+            for _ in 0..<20 { try writes.step() }
+            let log = PublicationLog<ConversationRecord>()
+            let token = store.conversationIndex.observeChatListUpdates(log.append)
+            defer { token.cancel() }
+            var applied: [ListSection<String>]?
+            var lastRows: [ConversationRecord] = []
+            for step in 0..<250 {
+                let what = step == 0 ? "first state" : try writes.step()
+                store.conversationIndex.waitUntilIdle()
+                await MainActor.run {}
+                let expected = try freshProjections(store, parents: []).chatList
+                let want = [ListSection(key: ConversationIndex.chatListSectionKey, ids: expected.map(\.id))]
+                let context = "seed \(seed) step \(step) (\(what))"
+                var failure: String?
+                try await waitUntil {
+                    for publication in log.drain() {
+                        let update = publication.update
+                        if applied == nil, !update.isReset { failure = "\(context): the first update is not a reset" }
+                        guard let next = update.apply(to: applied ?? []) else {
+                            failure = "\(context): \(update) does not fit \(applied ?? [])"
+                            continue
+                        }
+                        if publication.rows.map(\.id) != next.flatMap(\.ids) {
+                            failure = "\(context): the rows are not in the update's order"
+                        }
+                        if !update.isReset {
+                            edits += 1
+                            moves += update.moved.count
+                            inserts += update.inserted.count
+                            removes += update.removed.count
+                            reconfigures += update.reconfigured.count
+                        }
+                        applied = next
+                        lastRows = publication.rows
+                    }
+                    return failure != nil || applied == want
+                }
+                if let failure { return XCTFail(failure) }
+                guard applied == want else {
+                    return XCTFail("\(context): applied \(applied ?? []) != \(want)")
+                }
+                XCTAssertEqual(lastRows, expected, context)
+            }
+        }
+        XCTAssertGreaterThan(edits, 100, "most commits arrive as edits, not resets")
+        XCTAssertGreaterThan(moves, 0)
+        XCTAssertGreaterThan(inserts, 0)
+        XCTAssertGreaterThan(removes, 0)
+        XCTAssertGreaterThan(reconfigures, 0)
+    }
+
+    /// A second subscriber starts from a reset of the state the first one
+    /// holds, and both then get the same updates.
+    func testALateChatListUpdateSubscriberStartsFromAReset() async throws {
+        let store = try makeStore()
+        for (seq, convo) in ["a", "b", "c", "d"].enumerated() {
+            try store.applyJournal(event(Int64(seq + 1), convo: convo))
+        }
+        let first = PublicationLog<ConversationRecord>(), second = PublicationLog<ConversationRecord>()
+        let firstToken = store.conversationIndex.observeChatListUpdates(first.append)
+        defer { firstToken.cancel() }
+        try await waitUntil { first.count == 1 }
+        try store.applyJournal(event(5, convo: "b"))
+        try await waitUntil { first.count == 2 }
+        let secondToken = store.conversationIndex.observeChatListUpdates(second.append)
+        defer { secondToken.cancel() }
+        try await waitUntil { second.count == 1 }
+        try store.applyJournal(event(6, convo: "a"))
+        try await waitUntil { first.count == 3 && second.count == 2 }
+
+        let firsts = first.drain(), seconds = second.drain()
+        XCTAssertEqual(firsts.map(\.update.isReset), [true, false, false])
+        XCTAssertEqual(firsts[1].update.moved, [ListMove(from: ListPath(section: 0, row: 2), to: ListPath(section: 0, row: 0))])
+        XCTAssertEqual(seconds.map(\.update.isReset), [true, false])
+        XCTAssertEqual(seconds[0].update.sections, firsts[1].update.sections)
+        XCTAssertEqual(seconds[1], firsts[2])
+        XCTAssertEqual(firsts[2].update.sections.first?.ids, ["a", "b", "d", "c"])
+    }
+
     /// Today's fetches, from a fresh read. Synchronous, so the read is
     /// GRDB's blocking one even when called from an async test.
     private func freshProjections(_ store: JournalStore, parents: [String]) throws
-        -> (chatList: [ConversationRecord], sessionStates: [String: String],
+        -> (chatList: [ConversationRecord], archived: [ConversationRecord], sessionStates: [String: String],
             rooms: [JournalStore.RoomRow], children: [[ConversationRecord]]) {
         try store.db.read { db in
             (chatList: try JournalStore.chatList(db, now: Date()),
+             archived: try JournalStore.archivedList(db, now: Date()),
              sessionStates: try JournalStore.sessionStateMap(db),
              rooms: try JournalStore.missionRoomRows(db),
              children: try parents.map { try JournalStore.childRecords(db, of: $0) })
@@ -182,7 +285,7 @@ class ConversationIndexTests: XCTestCase {
     /// SQLite sorts NULL lowest: last under `DESC`. Rows equal on activity
     /// and seq come out in rowid order.
     func testChatListOrderMatchesSQLiteForNullActivityAndTies() throws {
-        let store = try makeStore(usesChangeFeed: false)
+        let store = try makeStore()
         let (fed, subscription) = try feedState(store)
         defer { subscription.cancel() }
         try store.applyColdSnapshot([
@@ -204,7 +307,7 @@ class ConversationIndexTests: XCTestCase {
     /// a small commit still moves just its rows. Either way the order is
     /// SQLite's.
     func testALargeCommitRebuildsTheChatOrderOnceAndMatchesSQLite() throws {
-        let store = try makeStore(usesChangeFeed: false)
+        let store = try makeStore()
         let base: Int64 = 1_900_000_000_000
         let snapshot = (0..<2_300).map { (i: Int) -> ConvoSummaryDTO in
             let lastTS: Int64? = i % 5 == 0 ? nil : base + Int64(i % 13)
@@ -226,7 +329,7 @@ class ConversationIndexTests: XCTestCase {
         XCTAssertEqual(fed.state.chatOrderRebuilds, 2, "one rebuild for the large commit")
         XCTAssertEqual(fed.state.chatList(now: Date()).records, try store.conversations())
 
-        try store.setHidden(true, convoID: "c5")
+        try store.setArchived(["c5"], archived: true)
         try store.applyJournal(event(11, convo: "c6"))
         XCTAssertEqual(fed.state.chatOrderRebuilds, 2, "small commits keep the order incrementally")
         XCTAssertEqual(fed.state.chatList(now: Date()).records, try store.conversations())
@@ -237,15 +340,15 @@ class ConversationIndexTests: XCTestCase {
     /// projection. (Pinning is not a conversation column: the chat list
     /// partitions pinned rows after this point, so the index carries them
     /// like any other row.)
-    func testHiddenAndChildRowsAreOutOfTheChatListAndInTheProjections() throws {
-        let store = try makeStore(usesChangeFeed: false)
+    func testArchivedAndChildRowsAreOutOfTheChatListAndInTheProjections() throws {
+        let store = try makeStore()
         let (fed, subscription) = try feedState(store)
         defer { subscription.cancel() }
         try store.applyJournal(event(1, convo: "parent"))
         try store.applyJournal(event(2, convo: "child", type: JournalEventType.convoMeta,
                                      payload: ["parent_convo_id": "parent", "title": "Child"]))
         try store.applyJournal(event(3, convo: "hidden", type: JournalEventType.sessionStatus, payload: ["state": "done"]))
-        try store.setHidden(true, convoID: "hidden")
+        try store.setArchived(["hidden"], archived: true)
         try store.applyJournal(event(4, convo: "room", type: JournalEventType.convoMeta,
                                      payload: ["participant_convos": ["parent"]]))
 
@@ -255,7 +358,9 @@ class ConversationIndexTests: XCTestCase {
         XCTAssertEqual(state.sessionStates, ["parent": "running", "child": "running", "hidden": "done", "room": "running"])
         XCTAssertEqual(state.children(of: "parent").map(\.id), ["child"])
         XCTAssertEqual(state.rooms().map(\.id), ["room"])
-        let expected = try store.db.read { db in
+        XCTAssertEqual(state.archivedList(now: Date()).map(\.id), ["hidden"])
+        let expected
+ = try store.db.read { db in
             (try JournalStore.sessionStateMap(db), try JournalStore.childRecords(db, of: "parent"))
         }
         XCTAssertEqual(state.sessionStates, expected.0)
@@ -267,7 +372,7 @@ class ConversationIndexTests: XCTestCase {
     /// exactly the table's rows. (No store API deletes one conversation
     /// today, so this goes through SQL.)
     func testRowidReuseAndAMovedKeyLeaveExactlyTheTablesRows() throws {
-        let store = try makeStore(usesChangeFeed: false)
+        let store = try makeStore()
         try store.ensureConversation(id: "a", title: "A")
         try store.ensureConversation(id: "b", title: "B")
         let (fed, subscription) = try feedState(store)
@@ -357,25 +462,13 @@ class ConversationIndexTests: XCTestCase {
         XCTAssertNil(index, "the index goes with its store")
     }
 
-    /// The flag off leaves the store exactly as before: no index, no feed
-    /// subscriber, the value observations.
-    func testFlagOffServesTheValueObservations() async throws {
-        let store = try makeStore(usesChangeFeed: false)
-        try store.applyJournal(event(1))
-        var list = store.conversationsStream().makeAsyncIterator()
-        let first = await list.next()
-        XCTAssertEqual(first?.map(\.id), ["c1"])
-        XCTAssertEqual(store.changeFeed.subscriberCount, 0)
-        XCTAssertNil(store.startedConversationIndex)
-    }
-
     /// `removeDuplicates` semantics: a commit that leaves the chat list as
     /// it was (traffic in a hidden conversation) is not delivered.
     func testIndexModeDoesNotDeliverAnUnchangedChatList() async throws {
         let store = try makeStore()
         try store.applyJournal(event(1, convo: "c-visible"))
         try store.applyJournal(event(2, convo: "c-hidden"))
-        try store.setHidden(true, convoID: "c-hidden")
+        try store.setArchived(["c-hidden"], archived: true)
 
         var iterator = store.conversationsStream().makeAsyncIterator()
         let initial = await iterator.next()
@@ -497,6 +590,27 @@ class ConversationIndexTests: XCTestCase {
         ], "exactly one update, and only the expired row changed")
     }
 
+    /// A snippet crossing its TTL changes its row with no write: the chat
+    /// list's update reconfigures exactly that row.
+    func testSnippetCrossingTheTTLReconfiguresItsRowInTheUpdates() async throws {
+        let store = try makeStore()
+        let almost = Date().addingTimeInterval(-EventTombstone.toolLogTTL + 0.4)
+        try store.applyJournal(event(1, convo: "tool", ts: almost, type: JournalEventType.toolOutput,
+                                     payload: ["command": "make", "snippet": "building…", "live_log": true]))
+        try store.applyJournal(event(2, convo: "text", ts: almost, payload: ["body": "hello"]))
+        let log = PublicationLog<ConversationRecord>()
+        let token = store.conversationIndex.observeChatListUpdates(log.append)
+        defer { token.cancel() }
+        try await waitUntil { log.count == 2 }
+        let publications = log.drain()
+        XCTAssertTrue(publications[0].update.isReset)
+        let update = publications[1].update
+        XCTAssertEqual(update.reconfigured, ["tool"])
+        XCTAssertEqual(update.moved, [])
+        XCTAssertEqual(update.removed + update.inserted, [])
+        XCTAssertEqual(publications[1].rows.first { $0.id == "tool" }?.snippet, "$ make")
+    }
+
     /// The timer follows the earliest pending expiry as rows change: a
     /// newer frame in the same conversation takes the row's expiry away.
     func testANewerFrameCancelsThePendingExpiry() async throws {
@@ -519,6 +633,27 @@ class ConversationIndexTests: XCTestCase {
 
 final class ConversationIndexPoolTests: ConversationIndexTests {
     override class var writerKind: StoreWriterKind { .pool }
+}
+
+/// Every `ListPublication` an index delivered, in order, for a test to
+/// take as they arrive.
+final class PublicationLog<Row>: @unchecked Sendable {
+    private let lock = NSLock()
+    private var publications: [ListPublication<Row, String>] = []
+
+    var count: Int { lock.withLock { publications.count } }
+
+    func append(_ publication: ListPublication<Row, String>) {
+        lock.withLock { publications.append(publication) }
+    }
+
+    /// What arrived since the last call.
+    func drain() -> [ListPublication<Row, String>] {
+        lock.withLock {
+            defer { publications = [] }
+            return publications
+        }
+    }
 }
 
 /// The latest element a stream consumer has received.

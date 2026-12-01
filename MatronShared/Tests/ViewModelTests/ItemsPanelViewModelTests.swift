@@ -1,25 +1,51 @@
 import XCTest
 import MatronModels
-import MatronJournal
+@testable import MatronJournal
 @testable import MatronViewModels
 
 private final class FakeItemsStore: ItemsStoreReading, @unchecked Sendable {
     var cont: AsyncStream<[TrackerItem]>.Continuation?
     var createsCont: AsyncStream<[ItemOutboxRecord]>.Continuation?
-    /// Every `itemsStream` subscription opened, in order: each one is a
-    /// whole-table observation the store re-fetches after every item write.
+    /// Every `itemSectionsStream` subscription opened, in order.
     var subscribedScopes: [ItemsScope] = []
-    func itemsStream(scope: ItemsScope) -> AsyncStream<[TrackerItem]> {
+    /// Serves the sections of each list of items yielded to `cont`, sorted
+    /// by the panel's own rule, which the store's index keeps to.
+    func itemSectionsStream(scope: ItemsScope) -> AsyncStream<ItemsIndexSections> {
         subscribedScopes.append(scope)
-        return AsyncStream { self.cont = $0 }
+        let (items, input) = AsyncStream<[TrackerItem]>.makeStream()
+        cont = input
+        return AsyncStream { output in
+            let task = Task {
+                for await list in items {
+                    let s = ItemsPanelViewModel.sections(from: list)
+                    output.yield(ItemsIndexSections(needsYou: s.needsYou, tasks: s.tasks, decisions: s.decisions,
+                                                    done: s.done, decided: s.decided))
+                }
+                output.finish()
+            }
+            output.onTermination = { _ in task.cancel() }
+        }
     }
     func itemStream(id: String) -> AsyncStream<TrackerItem?> { AsyncStream { _ in } }
     func commentsStream(itemID: String) -> AsyncStream<[TrackerComment]> { AsyncStream { _ in } }
     func comments(itemID: String) throws -> [TrackerComment] { [] }
-    func item(id: String) throws -> TrackerItem? { nil }
-    func itemOutboxRows(itemID: String) throws -> [ItemOutboxRecord] { [] }
-    func itemOutboxStream(itemID: String) -> AsyncStream<[ItemOutboxRecord]> { AsyncStream { _ in } }
+    /// What `item(id:)` reads; empty serves `nil`.
+    var storedItems: [String: TrackerItem] = [:]
+    func item(id: String) throws -> TrackerItem? { storedItems[id] }
+    /// Each item's outbox rows, as `itemOutboxRows` reads them.
+    var outbox: [String: [ItemOutboxRecord]] = [:]
+    var outboxConts: [String: AsyncStream<[ItemOutboxRecord]>.Continuation] = [:]
+    func itemOutboxRows(itemID: String) throws -> [ItemOutboxRecord] { outbox[itemID] ?? [] }
+    func itemOutboxStream(itemID: String) -> AsyncStream<[ItemOutboxRecord]> {
+        AsyncStream { c in
+            self.outboxConts[itemID] = c
+            c.yield(self.outbox[itemID] ?? [])
+        }
+    }
     func itemOutboxCreatesStream() -> AsyncStream<[ItemOutboxRecord]> { AsyncStream { self.createsCont = $0 } }
+    /// What the needs-you-first read serves; `nil` is a store without it.
+    var needsUser: [TrackerItem]?
+    func needsUserItems() throws -> [TrackerItem]? { needsUser }
 }
 /// Main-actor bound: its async methods otherwise run off-main and race the test's reads.
 @MainActor
@@ -31,8 +57,12 @@ private final class FakeSync: ItemsSyncing {
     func refreshItem(id: String) async { refetched.append(id) }
     /// Every `enqueueComment` call, as (item, body, action, replyTo).
     var comments: [(itemID: String, body: String, action: String?, replyTo: String?)] = []
+    /// Runs inside `enqueueComment`, with the tap's item and outbox id —
+    /// what the drain did with it (left it queued, refused it).
+    var onEnqueue: ((_ itemID: String, _ localID: String) -> Void)?
     func enqueueComment(itemID: String, localID: String, body: String, attachments: [TrackerAttachment], action: String?, replyTo: String?) async {
         comments.append((itemID, body, action, replyTo))
+        onEnqueue?(itemID, localID)
     }
     func queueComment(itemID: String, localID: String, body: String, attachments: [TrackerAttachment]) async -> Bool { true }
     var createSucceeds = true
@@ -55,7 +85,7 @@ private final class FakeAPI: ItemsProviding {
     func item(id: String) async throws -> (item: TrackerItem, comments: [TrackerComment]) { fatalError() }
     func createItem(_ new: NewItem, idempotencyKey: String?) async throws -> TrackerItem { fatalError() }
     func updateItem(id: String, _ patch: ItemPatch) async throws -> TrackerItem { fatalError() }
-    func commentItem(id: String, body: String, attachments: [TrackerAttachment], action: String?, replyTo: String?, idempotencyKey: String?) async throws -> (item: TrackerItem, comment: TrackerComment) { fatalError() }
+    func commentItem(id: String, body: String, attachments: [TrackerAttachment], action: String?, replyTo: String?, idempotencyKey: String?) async throws -> (item: TrackerItem, comment: TrackerComment?) { fatalError() }
     func closeItem(id: String, resolution: ItemResolution, comment: String?) async throws -> TrackerItem { fatalError() }
     func reopenItem(id: String, comment: String?) async throws -> TrackerItem { fatalError() }
     func uploadMedia(_ data: Data, contentType: String) async throws -> String { "b" }
@@ -425,6 +455,62 @@ final class ItemsPanelViewModelTests: XCTestCase {
         XCTAssertEqual(vm.awaitingYouCount, 0)
     }
 
+    // MARK: - Spare allowance
+
+    private func labelled(_ item: TrackerItem, _ labels: [String]) -> TrackerItem {
+        TrackerItem(id: item.id, num: item.num, kind: item.kind, state: item.state, resolution: item.resolution,
+                    awaiting: item.awaiting, rank: item.rank, title: item.title, labels: labels,
+                    originConvoID: item.originConvoID, updatedAt: item.updatedAt, closedAt: item.closedAt)
+    }
+
+    /// Open tasks labelled spare-allowance, in task order; closed ones,
+    /// other kinds and unlabelled tasks stay out.
+    func testSpareAllowanceBacklogIsOpenLabelledTasksInRankOrder() async throws {
+        let store = FakeItemsStore()
+        let vm = ItemsPanelViewModel(convoID: nil, store: store, api: FakeAPI(), sync: FakeSync())
+        vm.start()
+        try await waitUntil { store.cont != nil }
+        store.cont?.yield([
+            labelled(t("later", num: 1, rank: 3), ["spare-allowance"]),
+            labelled(t("next", num: 2, rank: 1), ["spare-allowance", "dispatched"]),
+            t("plain", num: 3, rank: 2),
+            labelled(t("done", num: 4, state: .closed, rank: 0, closed: 10), ["spare-allowance"]),
+            labelled(t("question", num: 5, kind: .question, awaiting: .user, rank: 0), ["spare-allowance"]),
+        ])
+        try await waitUntil { vm.spareAllowance.count == 2 }
+        XCTAssertEqual(vm.spareAllowance.map(\.id), ["next", "later"])
+    }
+
+    func testTheAppWideInstanceFillsTheSpareAllowanceTab() async throws {
+        let store = FakeItemsStore()
+        let vm = ItemsPanelViewModel(convoID: nil, store: store, api: FakeAPI(), sync: FakeSync())
+        vm.start()
+        try await waitUntil { store.cont != nil }
+        store.cont?.yield([labelled(t("b", num: 2, rank: 2), ["spare-allowance"]),
+                           labelled(t("a", num: 1, rank: 1), ["spare-allowance"]),
+                           t("c", num: 3, rank: 0)])
+        try await waitUntil { vm.spareAllowance.count == 2 }
+        XCTAssertEqual(vm.spareAllowance.map(\.id), ["a", "b"])
+        XCTAssertEqual(ForYouTab.spare.title, "Spare allowance")
+    }
+
+    /// The tab follows a task gaining or losing the label, though the
+    /// filter is skipped for an emission whose task list is unchanged.
+    func testTheSpareAllowanceTab_followsLabelChanges() async throws {
+        let store = FakeItemsStore()
+        let vm = ItemsPanelViewModel(convoID: nil, store: store, api: FakeAPI(), sync: FakeSync())
+        vm.start()
+        try await waitUntil { store.cont != nil }
+        let plain = t("c", num: 3, rank: 0)
+        store.cont?.yield([labelled(t("a", num: 1, rank: 1), ["spare-allowance"]), plain])
+        try await waitUntil { vm.spareAllowance.map(\.id) == ["a"] }
+        store.cont?.yield([labelled(t("a", num: 1, rank: 1), ["spare-allowance"]),
+                           labelled(plain, ["spare-allowance"])])
+        try await waitUntil { vm.spareAllowance.map(\.id) == ["c", "a"] }
+        store.cont?.yield([t("a", num: 1, rank: 1), labelled(plain, ["spare-allowance"])])
+        try await waitUntil { vm.spareAllowance.map(\.id) == ["c"] }
+    }
+
     // MARK: - Notices
 
     private func notice(_ id: String, num: Int, state: ItemState = .open, closed: TimeInterval? = nil) -> TrackerItem {
@@ -489,6 +575,141 @@ final class ItemsPanelViewModelTests: XCTestCase {
         XCTAssertEqual(sync.comments.count, 1)
     }
 
+    private func consentAsk(_ id: String, num: Int, actions: [String] = ["Approve", "Decline"],
+                            labels: [String] = ["consent"]) -> TrackerItem {
+        TrackerItem(id: id, num: num, kind: .question, awaiting: .user, title: "box-b asks to chat with box-a",
+                    labels: labels, originConvoID: "c1", updatedAt: Date(timeIntervalSince1970: Double(num)),
+                    actions: actions)
+    }
+
+    private func outboxRow(_ localID: String, itemID: String, action: String, refused reason: String? = nil) -> ItemOutboxRecord {
+        ItemOutboxRecord(localID: localID, itemID: itemID, op: "comment",
+                         payloadJSON: #"{"body":"\#(action)","action":"\#(action)","attachments":[]}"#,
+                         createdAt: 1, attempts: reason == nil ? 0 : 1, lastError: reason,
+                         rejectedAt: reason == nil ? nil : 2)
+    }
+
+    /// A consent ask's Approve under its row posts the item's action, as the
+    /// card's answer would, and the row leaves at once.
+    func testAnswerPostsTheConsentActionAndHidesTheRow() async throws {
+        let store = FakeItemsStore(); let sync = FakeSync()
+        let vm = ItemsPanelViewModel(convoID: nil, store: store, api: FakeAPI(), sync: sync)
+        vm.start()
+        try await waitUntil { store.cont != nil }
+        store.cont?.yield([consentAsk("a", num: 2), t("q", num: 1, kind: .question, awaiting: .user, rank: 1)])
+        try await waitUntil { vm.awaitingYouCount == 2 }
+
+        await vm.answer("a", label: "Approve")
+        XCTAssertEqual(sync.comments.count, 1)
+        XCTAssertEqual(sync.comments.first?.itemID, "a")
+        XCTAssertEqual(sync.comments.first?.body, "Approve")
+        XCTAssertEqual(sync.comments.first?.action, "Approve")
+        XCTAssertNil(sync.comments.first?.replyTo)
+        XCTAssertEqual(vm.awaitingYou.map(\.id), ["q"], "hidden at once")
+        XCTAssertNil(vm.error)
+
+        // A second tap while the first is on its way sends nothing more.
+        await vm.answer("a", label: "Decline")
+        XCTAssertEqual(sync.comments.count, 1)
+    }
+
+    /// Only an open consent ask whose every button is a one-tap answer is
+    /// answered from its row, and only with one of its own labels.
+    func testAnswerIgnoresRowsWithoutOneTapConsentAnswers() async throws {
+        let store = FakeItemsStore(); let sync = FakeSync()
+        let vm = ItemsPanelViewModel(convoID: nil, store: store, api: FakeAPI(), sync: sync)
+        vm.start()
+        try await waitUntil { store.cont != nil }
+        store.cont?.yield([
+            consentAsk("a", num: 1),
+            consentAsk("h", num: 2, actions: ["Accept", "Pick a box", "Decline"]),
+            consentAsk("p", num: 3, labels: []),
+        ])
+        try await waitUntil { vm.awaitingYouCount == 3 }
+        await vm.answer("a", label: "Accept")
+        await vm.answer("h", label: "Accept")
+        await vm.answer("p", label: "Approve")
+        await vm.answer("missing", label: "Approve")
+        XCTAssertTrue(sync.comments.isEmpty)
+        XCTAssertEqual(vm.awaitingYouCount, 3)
+    }
+
+    /// A tap the journal refuses (the ask was already answered elsewhere)
+    /// refetches the item, brings the row back and says why in the
+    /// journal's own words.
+    func testRefusedAnswerBringsTheRowBackWithTheJournalsReason() async throws {
+        let store = FakeItemsStore(); let sync = FakeSync()
+        sync.onEnqueue = { itemID, localID in
+            store.outbox[itemID] = [self.outboxRow(localID, itemID: itemID, action: "Approve",
+                                                   refused: "Already answered: this request was approved.")]
+        }
+        let vm = ItemsPanelViewModel(convoID: nil, store: store, api: FakeAPI(), sync: sync)
+        vm.start()
+        try await waitUntil { store.cont != nil }
+        store.cont?.yield([consentAsk("a", num: 2)])
+        try await waitUntil { vm.awaitingYouCount == 1 }
+
+        await vm.answer("a", label: "Approve")
+        XCTAssertEqual(sync.refetched, ["a"])
+        XCTAssertEqual(vm.awaitingYou.map(\.id), ["a"], "back on the list")
+        XCTAssertEqual(vm.error, "Already answered: this request was approved.")
+    }
+
+    /// A Seen tap that waited in the outbox and is refused later brings
+    /// its row back too, rather than leaving it hidden for good.
+    func testSeenRefusedAfterWaitingBringsTheRowBack() async throws {
+        let store = FakeItemsStore(); let sync = FakeSync()
+        var queuedID: String?
+        sync.onEnqueue = { itemID, localID in
+            queuedID = localID
+            store.outbox[itemID] = [self.outboxRow(localID, itemID: itemID, action: "Seen")]
+        }
+        let vm = ItemsPanelViewModel(convoID: nil, store: store, api: FakeAPI(), sync: sync)
+        vm.start()
+        try await waitUntil { store.cont != nil }
+        store.cont?.yield([notice("n", num: 2)])
+        try await waitUntil { vm.awaitingYouCount == 1 }
+
+        await vm.markSeen("n")
+        XCTAssertEqual(vm.awaitingYouCount, 0, "hidden while it waits")
+        try await waitUntil { store.outboxConts["n"] != nil }
+        let localID = try XCTUnwrap(queuedID)
+        store.outboxConts["n"]?.yield([outboxRow(localID, itemID: "n", action: "Seen", refused: "The journal refused this reply (error 400).")])
+        try await waitUntil { vm.awaitingYouCount == 1 }
+        XCTAssertEqual(vm.error, "The journal refused this reply (error 400).")
+    }
+
+    /// A tap that never reached the outbox (the local write failed) brings
+    /// its row back at once instead of leaving it hidden.
+    func testAnswerThatWasNeverQueuedBringsTheRowBack() async throws {
+        let store = FakeItemsStore(); let sync = FakeSync()
+        let vm = ItemsPanelViewModel(convoID: nil, store: store, api: FakeAPI(), sync: sync)
+        vm.start()
+        try await waitUntil { store.cont != nil }
+        let ask = consentAsk("a", num: 2)
+        store.storedItems["a"] = ask
+        store.cont?.yield([ask])
+        try await waitUntil { vm.awaitingYouCount == 1 }
+
+        await vm.answer("a", label: "Approve")
+        XCTAssertEqual(vm.awaitingYou.map(\.id), ["a"])
+        XCTAssertEqual(vm.error, "Couldn't send that answer. Try again.")
+    }
+
+    func testRowConsentAnswersRule() {
+        XCTAssertEqual(consentAsk("a", num: 1).rowConsentAnswers, ["Approve", "Decline"])
+        XCTAssertEqual(consentAsk("a", num: 1, actions: ["Accept", "Decline"]).rowConsentAnswers, ["Accept", "Decline"])
+        XCTAssertEqual(consentAsk("a", num: 1, actions: ["Accept", "Pick a box", "Decline"]).rowConsentAnswers, [])
+        XCTAssertEqual(consentAsk("a", num: 1, actions: []).rowConsentAnswers, [])
+        XCTAssertEqual(consentAsk("a", num: 1, labels: []).rowConsentAnswers, [])
+        let withAgent = TrackerItem(id: "a", num: 1, kind: .question, awaiting: .agent, title: "x", labels: ["consent"],
+                                    originConvoID: "c1", actions: ["Approve", "Decline"])
+        XCTAssertEqual(withAgent.rowConsentAnswers, [])
+        let closed = TrackerItem(id: "a", num: 1, kind: .question, state: .closed, resolution: .decided, title: "x",
+                                 labels: ["consent"], originConvoID: "c1", actions: ["Approve", "Decline"])
+        XCTAssertEqual(closed.rowConsentAnswers, [])
+    }
+
     /// Only an open notice offering "Seen" takes the one-tap answer.
     func testMarkSeenIgnoresAnythingButANotice() async throws {
         let store = FakeItemsStore(); let sync = FakeSync()
@@ -545,7 +766,7 @@ final class ItemsPanelViewModelTests: XCTestCase {
     /// an `item` marker → `ItemsSync.refreshItem` → `store.upsertItems`
     /// produces — moves the item from `sections.needsYou` into `decided`,
     /// with no separate "marker" plumbing needed at the VM layer: it just
-    /// reacts to `itemsStream(scope:)`'s next emission like everything
+    /// reacts to `itemSectionsStream(scope:)`'s next emission like everything
     /// else in `sections`.
     func testDecidedMovesItemFromOpenToDecidedOnAFreshStoreEmission() async throws {
         let store = FakeItemsStore(); let sync = FakeSync()
@@ -763,5 +984,207 @@ final class ItemsPanelLiveUpdateTests: XCTestCase {
         vm.scope = .all
         gate.endHold()
         XCTAssertTrue(vm.sections.needsYou.isEmpty, "the old scope's emission is stale")
+    }
+}
+
+/// The panels read their sections from the store's items index instead of
+/// sorting every item after every item write, and show exactly what the
+/// panel's own rule makes of the store's items.
+@MainActor
+final class ItemsPanelItemsIndexTests: XCTestCase {
+    private func makeStore() throws -> JournalStore {
+        try JournalStore(databaseURL: nil, ownSender: "user:alice", metrics: StoreMetrics())
+    }
+
+    /// For you draws the items that need the user from their own short
+    /// read, before the read of every item the device holds has returned.
+    func testForYouShowsWhatNeedsTheUserBeforeTheFullRead() async throws {
+        let store = FakeItemsStore()
+        let waiting = item("it_q", num: 7, kind: .question, awaiting: .user, updated: 50)
+        store.needsUser = [waiting]
+        let vm = ItemsPanelViewModel(convoID: nil, store: store, api: FakeAPI(), sync: FakeSync())
+        var firstPublishes = 0
+        vm.onFirstPublish = { firstPublishes += 1 }
+        vm.start()
+        try await waitUntil { vm.awaitingYou.map(\.id) == ["it_q"] }
+        XCTAssertEqual(firstPublishes, 1)
+        // The full read lands afterwards and takes over.
+        try await waitUntil { store.cont != nil }
+        let closed = item("it_c", num: 3, kind: .question, state: .closed, awaiting: nil, updated: 40)
+        store.cont?.yield([waiting, closed])
+        try await waitUntil { vm.decided.map(\.id) == ["it_c"] }
+        XCTAssertEqual(vm.awaitingYou.map(\.id), ["it_q"])
+        XCTAssertEqual(firstPublishes, 1, "once per view model")
+        vm.stop()
+    }
+
+    /// A conversation's pane reads its own items and never the app-wide
+    /// needs-you rows.
+    func testAConversationPaneSkipsTheNeedsYouFirstRead() async throws {
+        let store = FakeItemsStore()
+        store.needsUser = [item("it_other", num: 9, kind: .question, awaiting: .user, origin: "c2")]
+        let vm = ItemsPanelViewModel(convoID: "c1", store: store, api: FakeAPI(), sync: FakeSync())
+        vm.start()
+        try await waitUntil { store.cont != nil }
+        XCTAssertTrue(vm.sections.needsYou.isEmpty)
+        vm.stop()
+    }
+
+    private func item(_ id: String, num: Int, kind: ItemKind = .task, state: ItemState = .open,
+                      awaiting: ItemAwaiting? = .agent, rank: Double = 1024, title: String? = nil,
+                      origin: String = "c1", updated: TimeInterval = 1, input: TimeInterval? = nil) -> TrackerItem {
+        TrackerItem(id: id, num: num, kind: kind, state: state, resolution: state == .closed ? .answered : nil,
+                    awaiting: awaiting, rank: rank, title: title ?? "Item \(num)", originConvoID: origin,
+                    createdAt: Date(timeIntervalSince1970: 1), updatedAt: Date(timeIntervalSince1970: updated),
+                    closedAt: state == .closed ? Date(timeIntervalSince1970: updated) : nil,
+                    lastUserInputAt: input.map { Date(timeIntervalSince1970: $0) })
+    }
+
+    /// After every write the app-wide instance shows `sections(from:)`
+    /// over the store's items, and its awaiting list, Done tab and counts
+    /// follow from those sections.
+    func testTheIndexPathShowsWhatTheSectionsRuleMakesOfTheStoresItems() async throws {
+        let store = try makeStore()
+        let vm = ItemsPanelViewModel(convoID: nil, store: store, api: FakeAPI(), sync: FakeSync())
+        vm.start()
+        defer { vm.stop() }
+
+        let writes: [(String, (JournalStore) throws -> Void)] = [
+            ("file", { try $0.upsertItems([
+                self.item("t1", num: 1, rank: 2), self.item("t2", num: 2, rank: 1, origin: "c2"),
+                self.item("q3", num: 3, kind: .question, awaiting: .user, updated: 3),
+                self.item("q4", num: 4, kind: .question, awaiting: .user, origin: "c2", updated: 3),
+                self.item("d5", num: 5, kind: .decision, awaiting: nil),
+                self.item("n6", num: 6, kind: .notice, awaiting: .user, updated: 2),
+            ]) }),
+            ("answer", { try $0.upsertItems([self.item("q3", num: 3, kind: .question, updated: 4, input: 4)]) }),
+            ("close", { try $0.upsertItems([self.item("q3", num: 3, kind: .question, state: .closed, awaiting: nil,
+                                                      updated: 5, input: 4)]) }),
+            ("rerank", { try $0.upsertItems([self.item("t1", num: 1, rank: 0, updated: 6)]) }),
+            ("close task", { try $0.upsertItems([self.item("t2", num: 2, state: .closed, awaiting: nil, origin: "c2",
+                                                           updated: 7)]) }),
+            ("delete", { try $0.db.write { db in try db.execute(sql: "DELETE FROM item WHERE id = 'n6'") } }),
+            ("wipe", { try $0.wipeItems() }),
+            ("refill", { try $0.upsertItems([self.item("q9", num: 9, kind: .question, awaiting: .user, updated: 9)]) }),
+        ]
+        for (what, write) in writes {
+            try write(store)
+            let expected = ItemsPanelViewModel.sections(from: try store.items(scope: .all))
+            try await waitUntil { vm.sections == expected && vm.decided == expected.decided }
+            XCTAssertEqual(vm.awaitingYou, expected.needsYou, what)
+            XCTAssertEqual(vm.awaitingYouCount, expected.needsYou.count, what)
+            XCTAssertEqual(vm.awaitingOriginConvoIDs, Set(expected.needsYou.map(\.originConvoID)), what)
+            XCTAssertEqual(vm.decidedOriginConvoIDs, Set(expected.decided.map(\.originConvoID)), what)
+            XCTAssertEqual(vm.decidedVisibleCount, ItemsPanelViewModel.defaultDecidedWindow(expected.decided), what)
+        }
+        XCTAssertEqual(vm.awaitingYou.map(\.id), ["q9"], "the wipe reloaded the index, and it went on from there")
+    }
+
+    /// A drag staged on the index path still wins over item writes that
+    /// land while the journal has not confirmed it.
+    func testStagedRanksStillOverlayTheIndexSections() async throws {
+        let store = try makeStore()
+        try store.upsertItems([item("a", num: 1, rank: 1), item("b", num: 2, rank: 2), item("c", num: 3, rank: 3)])
+        let api = FakeAPI()
+        let vm = ItemsPanelViewModel(convoID: nil, store: store, api: api, sync: FakeSync())
+        vm.start()
+        defer { vm.stop() }
+        try await waitUntil { vm.sections.tasks.map(\.id) == ["a", "b", "c"] }
+
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        api.rankHold = { for await _ in gate { return } }
+        let move = Task { await vm.move(itemID: "c", toIndex: 0) }
+        try await waitUntil { vm.sections.tasks.map(\.id) == ["c", "a", "b"] }
+
+        // An unrelated write mid-flight: the index re-delivers the tasks
+        // with "c" still at its stored rank.
+        try store.upsertItems([item("b", num: 2, rank: 2, title: "Renamed", updated: 2)])
+        try await waitUntil { vm.sections.tasks.first { $0.id == "b" }?.title == "Renamed" }
+        XCTAssertEqual(vm.sections.tasks.map(\.id), ["c", "a", "b"], "an unconfirmed move survives an index delivery")
+
+        open.yield(); await move.value
+        try store.upsertItems([item("b", num: 2, rank: 2, title: "Again", updated: 3)])
+        try await waitUntil { vm.sections.tasks.first { $0.id == "b" }?.title == "Again" }
+        XCTAssertEqual(vm.sections.tasks.map(\.id), ["a", "b", "c"], "confirmed: the store's ranks rule again")
+    }
+
+    /// A write to one task publishes the task list, and leaves the
+    /// awaiting list and the Done tab, which the shells and For you read,
+    /// unnotified.
+    func testATaskWriteLeavesTheAwaitingListAndDoneTabAlone() async throws {
+        let store = try makeStore()
+        try store.upsertItems([item("t", num: 1), item("q", num: 2, kind: .question, awaiting: .user),
+                               item("x", num: 3, kind: .question, state: .closed, awaiting: nil)])
+        let vm = ItemsPanelViewModel(convoID: nil, store: store, api: FakeAPI(), sync: FakeSync())
+        vm.start()
+        defer { vm.stop() }
+        try await waitUntil { vm.awaitingYouCount == 1 && vm.decided.count == 1 && vm.sections.tasks.count == 1 }
+
+        let listsChanged = ChangeFlag(), tasksChanged = ChangeFlag()
+        withObservationTracking {
+            _ = vm.awaitingYou; _ = vm.awaitingYouCount; _ = vm.awaitingOriginConvoIDs
+            _ = vm.decided; _ = vm.decidedOriginConvoIDs; _ = vm.decidedVisibleCount
+        } onChange: { listsChanged.set() }
+        withObservationTracking { _ = vm.sections } onChange: { tasksChanged.set() }
+
+        try store.upsertItems([item("t", num: 1, title: "Renamed", updated: 2)])
+        try await waitUntil { vm.sections.tasks.first?.title == "Renamed" }
+        XCTAssertTrue(tasksChanged.value)
+        XCTAssertFalse(listsChanged.value, "nothing the shells or For you read was written")
+    }
+
+    /// A chat's pane, through a series of writes: after every write it
+    /// shows `sections(from:)` over the store's items for its scope, in its
+    /// own scope and then with its picker on All.
+    func testAChatsPaneShowsWhatTheSectionsRuleMakesOfTheStoresItems() async throws {
+        let store = try makeStore()
+        let vm = ItemsPanelViewModel(convoID: "c1", store: store, api: FakeAPI(), sync: FakeSync())
+        vm.start()
+        defer { vm.stop() }
+
+        let writes: [(String, (JournalStore) throws -> Void)] = [
+            ("file", { try $0.upsertItems([
+                self.item("t1", num: 1, rank: 2), self.item("t2", num: 2, rank: 1, origin: "c2"),
+                self.item("q3", num: 3, kind: .question, awaiting: .user, updated: 3),
+                self.item("q4", num: 4, kind: .question, awaiting: .user, origin: "c2", updated: 3),
+                self.item("d5", num: 5, kind: .decision, awaiting: nil),
+            ]) }),
+            ("elsewhere", { try $0.upsertItems([self.item("t2", num: 2, rank: 0, title: "Moved", origin: "c2", updated: 4)]) }),
+            ("answer", { try $0.upsertItems([self.item("q3", num: 3, kind: .question, updated: 5, input: 5)]) }),
+            ("move here", { try $0.upsertItems([self.item("q4", num: 4, kind: .question, awaiting: .user, updated: 6)]) }),
+            ("close", { try $0.upsertItems([self.item("t1", num: 1, state: .closed, awaiting: nil, updated: 7)]) }),
+            ("delete", { try $0.db.write { db in try db.execute(sql: "DELETE FROM item WHERE id = 'd5'") } }),
+        ]
+        for scope in [ItemsScope.convo("c1"), .all] {
+            vm.scope = scope
+            for (what, write) in writes {
+                try write(store)
+                let expected = ItemsPanelViewModel.sections(from: try store.items(scope: scope))
+                try await waitUntil { vm.sections == expected }
+                XCTAssertEqual(vm.needsYouCount, expected.needsYou.filter { $0.originConvoID == "c1" }.count,
+                               "\(scope) \(what)")
+                XCTAssertEqual(vm.pendingCreates, [], "\(scope) \(what)")
+            }
+        }
+    }
+
+    /// A write in another conversation leaves a chat's pane unnotified.
+    func testAWriteInAnotherConversationLeavesAChatsPaneAlone() async throws {
+        let store = try makeStore()
+        try store.upsertItems([item("a", num: 1), item("b", num: 2, origin: "c2")])
+        let vm = ItemsPanelViewModel(convoID: "c1", store: store, api: FakeAPI(), sync: FakeSync())
+        vm.start()
+        defer { vm.stop() }
+        try await waitUntil { vm.sections.tasks.map(\.id) == ["a"] }
+
+        let changed = ChangeFlag()
+        withObservationTracking { _ = vm.sections; _ = vm.needsYouCount } onChange: { changed.set() }
+        try store.upsertItems([item("b", num: 2, kind: .question, awaiting: .user, origin: "c2", updated: 2)])
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertFalse(changed.value, "c2's write did not reach c1's pane")
+
+        try store.upsertItems([item("a", num: 1, title: "Renamed", updated: 3)])
+        try await waitUntil { vm.sections.tasks.first?.title == "Renamed" }
+        XCTAssertTrue(changed.value)
     }
 }

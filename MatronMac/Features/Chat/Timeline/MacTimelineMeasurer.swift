@@ -66,8 +66,10 @@ final class MacTimelineMeasureCache {
                         forKey: Self.key(roomID: roomID, content: content, width: width))
     }
 
-    /// Test seam: what memory pressure does to the `NSCache`.
-    func removeAllForTesting() {
+    /// Drops every measurement — what memory pressure does to the `NSCache`,
+    /// and what sign-out does, since the entries hold rendered copies of the
+    /// account's messages.
+    func removeAll() {
         cache.removeAllObjects()
     }
 
@@ -157,7 +159,8 @@ final class MacTimelineMeasureCache {
         _ content: TextRowContent, width: CGFloat, pillsHeight: CGFloat?, sendStateHeight: CGFloat?,
         bodySize: (MarkdownAttributed.Rendered, CGFloat) -> CGSize = { $0.size(width: $1) }
     ) -> MacTextRowRender {
-        let rendered = MarkdownAttributed.rendered(for: content.body, style: .chat, cache: !content.isStreaming)
+        let rendered = MarkdownAttributed.rendered(for: content.body, style: .chat, cache: !content.isStreaming,
+                                                   trackerLinks: content.trackerLinks)
         let timestampText = content.timestamp.formatted(.dateTime.hour().minute())
         // `MessageBubble`'s time: `Text(…).font(.caption2).fixedSize()`.
         let font = NSFont.preferredFont(forTextStyle: .caption2)
@@ -241,7 +244,7 @@ final class MacTimelineMeasureCache {
     func streamingSizerForTesting(_ id: String) -> MarkdownAttributed.StreamingSizer? { streamingSizers[id] }
     #endif
 
-    /// The conversation-link pill row under a bubble, as `MacTimelineItemView`
+    /// The conversation-link pill row under a bubble, as `TimelineItemView`
     /// lays it out (full row width), with the titles the host holds now —
     /// the ones the row's `pillLabels` were built from.
     func pillsHeight(_ refs: [ConversationLinkRef], isOwn: Bool, hasAvatar: Bool, width: CGFloat) -> CGFloat {
@@ -250,7 +253,7 @@ final class MacTimelineMeasureCache {
                       width: width)
     }
 
-    /// The own-message send-state footer, as `MacTimelineItemView` lays it
+    /// The own-message send-state footer, as `TimelineItemView` lays it
     /// out (`.padding(.horizontal)` inside the row). `state` defaults to
     /// `.sending`; the glyph (not a `.failed` reason) decides the height, so
     /// heights are memoised per glyph kind and width.
@@ -265,7 +268,7 @@ final class MacTimelineMeasureCache {
         }
         let key = "\(kind)|\(width)"
         if let hit = sendStateHeights[key] { return hit }
-        let height = fittingHeight(AnyView(SendStateIndicator(state: glyph).padding(.horizontal)), width: width)
+        let height = fittingHeight(AnyView(SendStateIndicator(state: glyph, onDiscard: {}).padding(.horizontal)), width: width)
         sendStateHeights[key] = height
         return height
     }

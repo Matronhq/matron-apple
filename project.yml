@@ -21,21 +21,13 @@ settings:
     # Sticky signing config so `xcodegen generate` doesn't wipe the
     # team selection that Xcode's Signing & Capabilities UI writes
     # into Matron.xcodeproj (which is gitignored). Team-signed dev
-    # builds let `keychain-access-groups` validate at runtime so the
-    # recovery-key flow can persist to Keychain without surfacing
-    # "Couldn't auto-save your recovery key".
+    # builds let `keychain-access-groups` validate at runtime, so the
+    # app and its extensions share the signed-in session in Keychain.
     #
     # `4LJ7WRRRFD` is the org team that ships Matron to the App
     # Store. Individual developer certs registered on this team let
     # dev-machine signing resolve to a local "Apple Development"
     # cert under the same team.
-    #
-    # The integration harness scripts override these on the
-    # `xcodebuild` command line with `CODE_SIGN_STYLE=Manual
-    # CODE_SIGN_IDENTITY=- AD_HOC_CODE_SIGNING_ALLOWED=YES
-    # CODE_SIGNING_REQUIRED=NO`, so harness builds bypass the team
-    # entirely (ad-hoc) — these settings only kick in for Xcode-Run
-    # dev builds and signed archive builds.
     #
     # CLI-side `xcodebuild` invocations against this team need
     # `-allowProvisioningUpdates` so Xcode can fetch / generate a
@@ -60,7 +52,7 @@ settings:
     # environment). Empty claims no domain. Links tapped inside the app
     # open in-app on any journal either way.
     MATRON_APP_LINK_HOST: ""
-    MARKETING_VERSION: "1.3.2"
+    MARKETING_VERSION: "1.3.6"
     CURRENT_PROJECT_VERSION: 1
   configs:
     Debug:
@@ -72,8 +64,7 @@ settings:
 packages:
   MatronShared:
     path: MatronShared
-  # Phase 3 Task 12: snapshot tests for Mac chrome. SPM-side snapshot suites
-  # already use this via MatronShared/Package.swift; declaring here so the
+  # Snapshot tests for Mac chrome. SPM-side snapshot suites already use this via MatronShared/Package.swift; declaring here so the
   # Xcode `MatronMacTests` target can import `SnapshotTesting` too. Same
   # pinned major as MatronShared (1.x). Resolved transitively at 1.19.2 today
   # via xcodebuild's package graph.
@@ -92,10 +83,22 @@ targets:
       - path: Shared/ChatTimeline
       # The native item thread's row model, shared by both apps.
       - path: Shared/ItemThread
+      # App code that is the same on iOS and Mac but needs each app's own
+      # types (`AppDependencies`), so it can't live in MatronShared.
+      - path: Shared/App
+      - path: Shared/Chat
     info:
       path: Matron/App/Info.plist
       properties:
         CFBundleDisplayName: Matron
+        # The matron:// scheme, so an invite link for a contact on another
+        # Matron (matron://contact?...) opens the app from the camera, a
+        # message or a browser. Only invite links do anything when they
+        # arrive from outside; the app ignores every other matron:// link.
+        CFBundleURLTypes:
+          - CFBundleURLName: chat.matron.app.link
+            CFBundleURLSchemes:
+              - matron
         UILaunchScreen:
           UIColorName: ""
         UIApplicationSupportsMultipleScenes: false
@@ -118,6 +121,13 @@ targets:
           - UIInterfaceOrientationPortrait
           - UIInterfaceOrientationLandscapeLeft
           - UIInterfaceOrientationLandscapeRight
+        # iPad: every orientation, which Split View and Slide Over
+        # multitasking require (App Store validation, ITMS-90474).
+        UISupportedInterfaceOrientations~ipad:
+          - UIInterfaceOrientationPortrait
+          - UIInterfaceOrientationPortraitUpsideDown
+          - UIInterfaceOrientationLandscapeLeft
+          - UIInterfaceOrientationLandscapeRight
         ITSAppUsesNonExemptEncryption: false
         # Microphone usage string for voice-note recording. Managed here
         # (not by hand in Info.plist) so `xcodegen generate` keeps it in the
@@ -126,7 +136,7 @@ targets:
         # Camera usage string for the sign-in QR scanner (device-link
         # login). Managed here so `xcodegen generate` keeps it in the
         # generated plist.
-        NSCameraUsageDescription: Matron uses the camera to scan sign-in QR codes from your other devices and pairing QR codes from your agents.
+        NSCameraUsageDescription: Matron uses the camera to scan sign-in QR codes from your other devices, pairing QR codes from your agents and invite QR codes from people on other Matrons.
         # App lock (Settings → Privacy). Without this key the first
         # Face ID evaluation crashes the process outright.
         NSFaceIDUsageDescription: Face ID unlocks Matron.
@@ -155,6 +165,9 @@ targets:
         UIBackgroundModes:
           - fetch
           - audio
+          # Silent pushes from the journal wake the app to catch up, so
+          # opening it doesn't start with a long replay.
+          - remote-notification
         BGTaskSchedulerPermittedIdentifiers:
           - chat.matron.refresh
         # Production talks to https://chat.example.com, so ATS stays on.
@@ -167,13 +180,11 @@ targets:
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: chat.matron.app
-        # iPhone-only for v1. The UI is a plain NavigationStack with no
-        # size-class handling, so an iPad would get a stretched iPhone
-        # layout (Guideline 4.0 risk), and claiming iPad also makes App
-        # Store validation demand all four orientations for multitasking
-        # (ITMS-90474). Adding iPad in a later update is trivial; removing
-        # it after release strands iPad users.
-        TARGETED_DEVICE_FAMILY: "1"
+        # iPhone and iPad. At regular width on iPad the shell is a split
+        # view (`IPadSplitShell`); in compact width it is the iPhone's tab
+        # bar. Claiming iPad makes App Store validation demand all four
+        # iPad orientations (UISupportedInterfaceOrientations~ipad above).
+        TARGETED_DEVICE_FAMILY: "1,2"
         SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
         SUPPORTS_MACCATALYST: NO
         # App icon lives in Matron/Resources/Assets.xcassets (picked up
@@ -219,26 +230,27 @@ targets:
       - package: MatronShared
         product: MatronStorage
       - package: MatronShared
-        product: MatronSync
-      - package: MatronShared
         product: MatronViewModels
       - package: MatronShared
         product: MatronDesignSystem
       - package: MatronShared
         product: MatronPush
-      # Phase 6 (Search): local FTS5 index + search UI. Platform-agnostic
-      # library; both apps link it directly.
+      # This device's key for sealed notification content, and the buttons
+      # on an item's notification. Shared with the notification extension.
+      - package: MatronShared
+        product: MatronPushContent
+      # Local FTS5 search index + search UI. Platform-agnostic library;
+      # both apps link it directly.
       - package: MatronShared
         product: MatronSearch
       # Voice mode (spec 2026-10-03): the engine, player and capture.
       - package: MatronShared
         product: MatronVoice
-      # Phase 4 Task 1: embed the NSE app-extension target inside the
-      # iOS host bundle so APNs can invoke it on incoming silent push.
-      # Without `embed: true`, the .appex builds standalone but is
-      # never copied into Matron.app/PlugIns/, so iOS has no extension
-      # to wake on push delivery and the encrypted notif decryption
-      # path (Tasks 2-8) is unreachable end-to-end.
+      # Embed the notification service extension inside the iOS host
+      # bundle so iOS runs it on each incoming alert push (the journal
+      # sends them with `mutable-content`). Without `embed: true`, the
+      # .appex builds standalone but is never copied into
+      # Matron.app/PlugIns/, so iOS has no extension to run.
       - target: MatronNSE
         embed: true
         codeSign: true
@@ -261,10 +273,22 @@ targets:
       - path: Shared/ChatTimeline
       # The native item thread's row model, shared by both apps.
       - path: Shared/ItemThread
+      # App code that is the same on iOS and Mac but needs each app's own
+      # types (`AppDependencies`), so it can't live in MatronShared.
+      - path: Shared/App
+      - path: Shared/Chat
     info:
       path: MatronMac/App/Info.plist
       properties:
         CFBundleDisplayName: Matron
+        # The matron:// scheme, so an invite link for a contact on another
+        # Matron (matron://contact?...) opens the app from the camera, a
+        # message or a browser. Only invite links do anything when they
+        # arrive from outside; the app ignores every other matron:// link.
+        CFBundleURLTypes:
+          - CFBundleURLName: chat.matron.app.link
+            CFBundleURLSchemes:
+              - matron
         # Developer Tools, not Social Networking (which this was until
         # 2026-07-16 — a leftover from "it's a chat UI"). Matron drives a
         # coding agent; its audience is developers, and Xcode itself declares
@@ -324,8 +348,8 @@ targets:
           # OUTSIDE the store), but it's the default for new macOS targets
           # and a prerequisite if Matron ever ships direct. Debug must stay
           # off: XCUITest's runner injects into the host app, which the
-          # hardened runtime blocks — and the Debug/Debug.AdHoc configs are
-          # what the integration harness builds. Verified on an ad-hoc
+          # hardened runtime blocks — and Debug is what the UI and
+          # integration tests build. Verified on an ad-hoc
           # signed Release build: `codesign -d --verbose` reports
           # `flags=0x10002(adhoc,runtime)`.
           ENABLE_HARDENED_RUNTIME: YES
@@ -350,14 +374,12 @@ targets:
       - package: MatronShared
         product: MatronStorage
       - package: MatronShared
-        product: MatronSync
-      - package: MatronShared
         product: MatronViewModels
       - package: MatronShared
         product: MatronDesignSystem
       - package: MatronShared
         product: MatronPush
-      # Phase 6 (Search): same platform-agnostic library as iOS.
+      # Search: same platform-agnostic library as iOS.
       - package: MatronShared
         product: MatronSearch
 
@@ -424,7 +446,7 @@ targets:
         product: MatronModels
       - package: MatronShared
         product: MatronViewModels
-      # Phase 6 (Search): MacSearchViewSnapshotTests renders MacSearchResultsView
+      # MacSearchViewSnapshotTests renders MacSearchResultsView
       # and imports MatronSearch (SearchHit) + the shared SearchViewModel.
       - package: MatronShared
         product: MatronSearch
@@ -437,10 +459,8 @@ targets:
       - package: swift-snapshot-testing
         product: SnapshotTesting
 
-  # Phase 3.5 — XCUITest target for driving the Mac app through real UI
-  # flows without a human in the loop. Task 14 purged the Matrix-era
-  # verification/recovery scenarios; currently empty pending Task 15's
-  # journal-protocol scenario.
+  # XCUITest target for driving the Mac app through real UI flows
+  # without a human in the loop (the marketing-screenshot run lives here).
   MatronMacUITests:
     type: bundle.ui-testing
     platform: macOS
@@ -453,9 +473,8 @@ targets:
     dependencies:
       - target: MatronMac
 
-  # Phase 3.5+ — iOS XCUITest target, mirrors MatronMacUITests. iOS sim
-  # doesn't have App Sandbox so no entitlement carve-outs needed. Task 14
-  # purged the Matrix-era scenarios; currently empty pending Task 15.
+  # iOS XCUITest target, mirrors MatronMacUITests. iOS sim doesn't have
+  # App Sandbox so no entitlement carve-outs needed.
   MatronUITests:
     type: bundle.ui-testing
     platform: iOS
@@ -469,11 +488,9 @@ targets:
     dependencies:
       - target: Matron
 
-  # Phase 3.5 — integration tests driving `MatronShared`'s public surface
-  # directly against a live server, bypassing the UI + XCUITest complexity.
-  # Task 14 purged the Matrix-era verification/chat-list scenarios; Task 15
-  # replaced them with journal-protocol coverage against a real
-  # matron-journal server subprocess (see JournalServerHarness.swift).
+  # Integration tests driving `MatronShared`'s public surface directly
+  # against a real matron-journal server subprocess (see
+  # JournalServerHarness.swift), bypassing the UI + XCUITest complexity.
   MatronIntegrationTests:
     type: bundle.unit-test
     platform: macOS
@@ -492,13 +509,9 @@ targets:
       - package: MatronShared
         product: MatronStorage
       - package: MatronShared
-        product: MatronSync
-      - package: MatronShared
-        product: MatronChat
+        product: MatronJournal
       - package: MatronShared
         product: MatronViewModels
-      - package: MatronShared
-        product: MatronJournal
 
   MatronNSE:
     type: app-extension
@@ -529,7 +542,12 @@ targets:
     # losing the manually-maintained `keychain-access-groups` entry.
     # `CODE_SIGN_ENTITLEMENTS` above points the build system at the
     # plist; same pattern as `MatronMac` (see its comment).
-    dependencies: []
+    dependencies:
+      # Opening a push's sealed content: the key, the box, the buttons.
+      # Deliberately not the journal client: the extension has a tight
+      # memory limit.
+      - package: MatronShared
+        product: MatronPushContent
 
   # Share extension: "Matron" in the iOS share sheet. Sends files, photos,
   # links and text into a conversation. The logic lives in the MatronShare
@@ -551,6 +569,9 @@ targets:
         CFBundleDisplayName: Matron
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        # The sheet asks for Face ID itself when the app lock is on, and
+        # the extension needs its own usage string for that.
+        NSFaceIDUsageDescription: Face ID unlocks Matron.
         NSExtension:
           NSExtensionPointIdentifier: com.apple.share-services
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ShareViewController
@@ -569,7 +590,7 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: chat.matron.app.share
         CODE_SIGN_ENTITLEMENTS: MatronShareExtension/MatronShareExtension.entitlements
         SUPPORTED_PLATFORMS: "iphoneos iphonesimulator"
-        TARGETED_DEVICE_FAMILY: "1"
+        TARGETED_DEVICE_FAMILY: "1,2"
         # An extension may only call API that is safe outside an app.
         APPLICATION_EXTENSION_API_ONLY: YES
     dependencies:

@@ -11,10 +11,10 @@ import MatronModels
 ///   `SyncBannerState`. Was duplicated as `bannerState(from:)` on iOS
 ///   `ChatListView` and Mac `MacChatListView`.
 /// - `SendStateGlyph.from(_:)` — `TimelineSendState` (MatronModels) →
-///   `SendStateGlyph`. Was duplicated as `sendStateGlyph(for:)` on iOS
-///   `TimelineItemView` and Mac `MacTimelineItemView`. The source enum
-///   is `MatronModels`-resident specifically to keep the design-system
-///   target free of any `MatrixRustSDK` transitive dep.
+///   `SendStateGlyph`. Was duplicated as `sendStateGlyph(for:)` in the
+///   iOS and Mac timeline item views. The source enum
+///   is `MatronModels`-resident so the design-system target needn't
+///   depend on `MatronChat`.
 
 public extension SyncBannerState {
     /// Translate from the service-layer connection state to the

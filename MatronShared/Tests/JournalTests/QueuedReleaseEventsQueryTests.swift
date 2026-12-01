@@ -13,7 +13,7 @@ final class QueuedReleaseEventsQueryTests: XCTestCase {
     }
 
     func testQueuedReleaseRowsOnlyThisConversationOldestFirstAndLive() async throws {
-        let store = try JournalStore(databaseURL: nil, ownSender: "user:alice")
+        let store = try makeTestStore(.pool)
         try store.insertHistory([
             event(1, type: "prompt", payload: ["kind": "queued_release", "prompt_id": "pr_a", "item": ["item_id": "it_1", "comment_id": "ic_1"]]),
             event(2, type: "prompt", payload: ["question": "A or B?"]),

@@ -1,5 +1,7 @@
 import Foundation
 import Observation
+import AVFoundation
+import os
 
 /// The app's one voice-note recording, owned above every page (a note used to die the moment you moved to another page
 /// inside Matron, because each composer owned its own `VoiceRecorder` and
@@ -20,8 +22,8 @@ import Observation
 @Observable
 public final class VoiceNoteSession {
     /// Where a note goes. `title` is what the indicator shows.
-    public struct Target: Equatable, Sendable {
-        public enum Kind: Hashable, Sendable {
+    public struct Target: Equatable, Sendable, Codable {
+        public enum Kind: Hashable, Sendable, Codable {
             case conversation(String)
             case item(String)
         }
@@ -87,10 +89,33 @@ public final class VoiceNoteSession {
     private var deliveries: [UUID: Task<Void, Never>] = [:]
 
     private var deliver: Deliver?
-    /// Set across `start`'s permission await, so a second start for
-    /// another place can't race it and overwrite the target.
-    private var startingTarget: Target?
+    /// Set across `start`'s permission await and the microphone's
+    /// warm-up, so a second start for another place can't race it and
+    /// overwrite the target. The indicator shows it as "Starting
+    /// microphone…".
+    public private(set) var startingTarget: Target?
+    /// Each retryable failure's file and the delivery that started it.
     private var failedNotes: [UUID: (url: URL, duration: TimeInterval, deliver: Deliver)] = [:]
+    /// Retryable failures read back from disk at launch, whose delivery
+    /// didn't survive the restart: Retry asks `resolveDeliver` for it.
+    private var savedNotes: [UUID: (url: URL, duration: TimeInterval)] = [:]
+    /// Kept failures being sent again: still on the saved list until the
+    /// send settles, so a restart mid-retry doesn't lose the recording.
+    private var retrying: [UUID: SavedFailure] = [:]
+
+    /// Builds the delivery for a target whose original closure didn't
+    /// survive a relaunch (`restoreSavedFailures`).
+    private var resolveDeliver: ((Target) -> Deliver?)?
+    /// Set once `restoreSavedFailures` has read the saved list: until
+    /// then nothing writes it, so a failure can't overwrite rows not yet
+    /// read back.
+    private var restoredSavedFailures = false
+
+    /// Where failures that can be retried are kept, with their files, so
+    /// Retry survives the app restarting. `nil` keeps them in memory only
+    /// (tests, and the stand-in sessions views make when none is in their
+    /// environment).
+    private let failedNotesDirectory: URL?
     /// Bumped by `reset()`: a send still uploading for the signed-out
     /// account settles into nothing rather than into the next account's
     /// failures.
@@ -100,12 +125,107 @@ public final class VoiceNoteSession {
     /// screen rather than doubling up the controls.
     private var ownerSurfaces: [UUID: Target.Kind] = [:]
 
-    public init(recorder: VoiceRecorder) {
+    /// Shortest note worth sending, in seconds of audio in the file.
+    public static let minimumAudio: TimeInterval = 1
+    public static let nothingRecordedMessage = "Nothing was recorded, try again"
+    private static let logger = os.Logger(subsystem: "chat.matron", category: "voice-recorder")
+    static let shortFileRechecks = 6
+    static let brokenMessage = "The recorder reported an error saving this note. Retry sends what was saved."
+
+    /// The file holds under half of a note over 2 s long.
+    static func isShort(_ audio: TimeInterval?, of duration: TimeInterval) -> Bool {
+        guard let audio else { return false }
+        return duration >= 2 && audio >= minimumAudio && audio < duration / 2
+    }
+
+    static func shortMessage(saved: TimeInterval, of duration: TimeInterval) -> String {
+        func clock(_ seconds: TimeInterval) -> String {
+            Duration.seconds(seconds.rounded()).formatted(.time(pattern: .minuteSecond))
+        }
+        return "Only \(clock(saved)) of \(clock(duration)) was saved. Retry sends what was saved."
+    }
+
+    /// How a short file waits before it is measured again (500 ms).
+    private let settle: @Sendable () async -> Void
+
+    /// Seconds of audio in a finished file; `nil` when it can't be read
+    /// as audio at all. Injectable so tests can send placeholder files.
+    private let measureAudio: @Sendable (URL) async -> TimeInterval?
+
+    public init(recorder: VoiceRecorder,
+                failedNotesDirectory: URL? = nil,
+                measureAudio: @escaping @Sendable (URL) async -> TimeInterval? = { await VoiceNoteSession.audioDuration(of: $0) },
+                settle: @escaping @Sendable () async -> Void = { try? await Task.sleep(for: .milliseconds(500)) }) {
         self.recorder = recorder
+        self.measureAudio = measureAudio
+        self.settle = settle
+        self.failedNotesDirectory = failedNotesDirectory
+        recorder.onCaptureLost = { [weak self] lost in self?.captureLost(lost) }
+    }
+
+    /// Signed in: puts back the failures an earlier launch saved, each with
+    /// Retry, which sends through `resolveDeliver` (the closure that
+    /// started the note didn't survive the restart). Reads the saved list
+    /// once; later calls (a new account) only replace `resolveDeliver`.
+    public func restoreSavedFailures(resolveDeliver: @escaping (Target) -> Deliver?) {
+        self.resolveDeliver = resolveDeliver
+        guard !restoredSavedFailures else { return }
+        // A list that can't be read yet (protected before the first unlock)
+        // leaves everything on disk, unsaved over, for the next call.
+        restoredSavedFailures = loadSavedFailures()
     }
 
     public convenience init() {
         self.init(recorder: VoiceRecorder())
+    }
+
+    /// The length of the audio actually in `url`, read from the file.
+    public static func audioDuration(of url: URL) async -> TimeInterval? {
+        await Task.detached(priority: .userInitiated) {
+            guard let file = try? AVAudioFile(forReading: url), file.processingFormat.sampleRate > 0 else { return nil }
+            return Double(file.length) / file.processingFormat.sampleRate
+        }.value
+    }
+
+    /// The microphone stopped delivering while the note showed as
+    /// recording: the recorder has stopped it. What did reach the file
+    /// is kept as a failure row, so the user sees what happened and can
+    /// still send it; a note with nothing in it is just reported.
+    private func captureLost(_ lost: VoiceRecorder.CaptureLost) {
+        guard let target, let deliver else { return }
+        self.target = nil
+        self.deliver = nil
+        let generation = self.generation
+        let micName = lost.microphone?.name
+        Task { @MainActor in
+            await lost.stopped.finished()
+            guard generation == self.generation else {
+                try? FileManager.default.removeItem(at: lost.stopped.url)
+                return
+            }
+            let url = lost.stopped.url
+            let seconds = await measureAudio(url) ?? 0
+            // Signed out while the file was measured: the old account's
+            // note never reaches the next account's rows.
+            guard generation == self.generation else {
+                try? FileManager.default.removeItem(at: url)
+                return
+            }
+            let id = UUID()
+            let mic = micName ?? "The microphone"
+            if seconds >= Self.minimumAudio {
+                let length = Duration.seconds(seconds.rounded()).formatted(.time(pattern: .minuteSecond))
+                keepForRetry(id, url: url, duration: seconds, deliver: deliver,
+                             failure: Failure(id: id, target: target,
+                                              message: "\(mic) stopped at \(length). Retry sends what was recorded.",
+                                              canRetry: true))
+            } else {
+                try? FileManager.default.removeItem(at: url)
+                failures.append(Failure(id: id, target: target,
+                                        message: "\(mic) stopped. \(Self.nothingRecordedMessage).",
+                                        canRetry: false))
+            }
+        }
     }
 
     /// When the live note began, for the elapsed-time display.
@@ -120,12 +240,23 @@ public final class VoiceNoteSession {
         isRecording && target?.kind == kind
     }
 
+    /// A note for `kind` has been asked for but the microphone isn't
+    /// delivering sound yet (the permission prompt, or input hardware
+    /// still coming up). The composer shows "Starting microphone…" rather
+    /// than the recording bar, so nobody talks into a mic that isn't on.
+    public func isStarting(for kind: Target.Kind) -> Bool {
+        startingTarget?.kind == kind
+    }
+
     /// Whether the app-wide indicator should show: something is recording
     /// and the composer it belongs to isn't on screen showing its own bar.
     public var showsIndicator: Bool {
-        guard let target, isRecording else { return false }
-        return !ownerSurfaces.values.contains(target.kind)
+        guard let shown = isRecording ? target : startingTarget else { return false }
+        return !ownerSurfaces.values.contains(shown.kind)
     }
+
+    /// A note has been asked for anywhere and isn't live yet.
+    public var isStarting: Bool { startingTarget != nil }
 
     /// Starts a note for `target`. Throws `busyElsewhere` while another
     /// place's note is recording or starting, `VoiceRecorder.RecorderError`
@@ -159,15 +290,40 @@ public final class VoiceNoteSession {
         return nil
     }
 
+    /// What a composer's send does for `kind`.
+    public enum ComposerSend: Equatable {
+        /// Nothing is recording here: send the typed text and the tray.
+        case draft
+        /// A note is recording here: finish it and send it. Its delivery
+        /// takes the typed text and the tray with it, as one message.
+        case note
+        /// The microphone is still starting here: send nothing yet, so the
+        /// text doesn't leave without the note.
+        case wait
+    }
+
+    /// The composer's one send for `kind`. With a note recording there,
+    /// the send button (or Return) finishes it and sends everything
+    /// together, the same as the recording bar's own Stop would; it never
+    /// sends the text alone and leaves the note running.
+    public func composerSend(for kind: Target.Kind) -> ComposerSend {
+        if isRecording(for: kind) { return .note }
+        if isStarting(for: kind) { return .wait }
+        return .draft
+    }
+
     /// Stops the live note and sends it to the place it was started for.
     /// Returns the upload task (tests await it), or `nil` when nothing was
     /// recording.
     @discardableResult
     public func stopAndSend() -> Task<Void, Never>? {
-        guard let target, let deliver, let result = recorder.stop() else { return nil }
+        guard let target, let deliver, let stopped = recorder.stop() else { return nil }
         self.target = nil
         self.deliver = nil
-        return send(url: result.url, duration: result.duration, to: target, via: deliver)
+        // The recorder may still be finishing the file: the delivery waits
+        // for it, off the tap, so the bar goes and "Sending…" shows at once.
+        return send(url: stopped.url, duration: stopped.duration, to: target, via: deliver,
+                    waitForFile: stopped.finishedCleanly)
     }
 
     /// Aborts the live note and discards its file.
@@ -187,14 +343,29 @@ public final class VoiceNoteSession {
     @discardableResult
     public func retry(_ id: Failure.ID) -> Task<Void, Never>? {
         guard let failure = failures.first(where: { $0.id == id }), failure.canRetry,
-              let note = failedNotes[id] else { return nil }
+              let note = retryableNote(id, for: failure.target) else { return nil }
+        if let failedNotesDirectory,
+           note.url.deletingLastPathComponent().standardizedFileURL == failedNotesDirectory.standardizedFileURL {
+            retrying[id] = SavedFailure(id: id, target: failure.target, message: failure.message,
+                                        duration: note.duration, file: note.url.lastPathComponent)
+        }
         forget(id)
-        return send(url: note.url, duration: note.duration, to: failure.target, via: note.deliver)
+        // The user has seen what the file holds: a short one goes as it is.
+        return send(url: note.url, duration: note.duration, to: failure.target, via: note.deliver,
+                    acceptShort: true, retrying: id)
+    }
+
+    /// A failed note's file and how to send it again, if it can be.
+    private func retryableNote(_ id: UUID, for target: Target) -> (url: URL, duration: TimeInterval, deliver: Deliver)? {
+        if let note = failedNotes[id] { return note }
+        guard let saved = savedNotes[id], let resolveDeliver, let deliver = resolveDeliver(target) else { return nil }
+        return (saved.url, saved.duration, deliver)
     }
 
     /// Gives up on a failed note and deletes its file.
     public func discard(_ id: Failure.ID) {
         if let note = failedNotes[id] { try? FileManager.default.removeItem(at: note.url) }
+        if let saved = savedNotes[id] { try? FileManager.default.removeItem(at: saved.url) }
         forget(id)
     }
 
@@ -202,6 +373,14 @@ public final class VoiceNoteSession {
     public func reset() {
         cancel()
         failures.map(\.id).forEach(discard)
+        // Including any saved rows not read back yet: the next account
+        // must not get them.
+        if let failedNotesDirectory {
+            for file in (try? FileManager.default.contentsOfDirectory(at: failedNotesDirectory, includingPropertiesForKeys: nil)) ?? [] {
+                try? FileManager.default.removeItem(at: file)
+            }
+        }
+        resolveDeliver = nil
         generation &+= 1
         deliveries.values.forEach { $0.cancel() }
         deliveries = [:]
@@ -211,7 +390,100 @@ public final class VoiceNoteSession {
 
     private func forget(_ id: Failure.ID) {
         failedNotes[id] = nil
+        savedNotes[id] = nil
         failures.removeAll { $0.id == id }
+        saveFailures()
+    }
+
+    /// Records a failure whose file can be sent again. With a
+    /// `failedNotesDirectory` the file moves there (out of tmp, which the
+    /// system may empty) and the row is saved, so Retry is still there
+    /// after the app restarts.
+    private func keepForRetry(_ id: UUID, url: URL, duration: TimeInterval, deliver: @escaping Deliver, failure: Failure) {
+        var kept = url
+        if let failedNotesDirectory {
+            let destination = failedNotesDirectory.appendingPathComponent("\(id.uuidString).\(url.pathExtension.isEmpty ? "m4a" : url.pathExtension)")
+            try? FileManager.default.createDirectory(at: failedNotesDirectory, withIntermediateDirectories: true)
+            if (try? FileManager.default.moveItem(at: url, to: destination)) != nil { kept = destination }
+        }
+        failedNotes[id] = (kept, duration, deliver)
+        failures.append(failure)
+        saveFailures()
+    }
+
+    // MARK: Saved failures
+
+    private struct SavedFailure: Codable {
+        var id: UUID
+        var target: Target
+        var message: String
+        var duration: TimeInterval
+        /// The file's name inside `failedNotesDirectory`.
+        var file: String
+    }
+
+    private var failuresFile: URL? {
+        failedNotesDirectory?.appendingPathComponent("failures.json")
+    }
+
+    /// Writes the retryable failures whose files are in
+    /// `failedNotesDirectory`; deletes the list when there are none.
+    private func saveFailures() {
+        guard restoredSavedFailures, let failedNotesDirectory, let failuresFile else { return }
+        let saved: [SavedFailure] = failures.compactMap { failure in
+            guard failure.canRetry,
+                  let note = failedNotes[failure.id].map({ (url: $0.url, duration: $0.duration) }) ?? savedNotes[failure.id],
+                  note.url.deletingLastPathComponent().standardizedFileURL == failedNotesDirectory.standardizedFileURL
+            else { return nil }
+            return SavedFailure(id: failure.id, target: failure.target, message: failure.message,
+                                duration: note.duration, file: note.url.lastPathComponent)
+        } + retrying.values.filter { entry in
+            FileManager.default.fileExists(atPath: failedNotesDirectory.appendingPathComponent(entry.file).path)
+        }
+        if saved.isEmpty {
+            try? FileManager.default.removeItem(at: failuresFile)
+            return
+        }
+        guard let data = try? JSONEncoder().encode(saved) else { return }
+        try? FileManager.default.createDirectory(at: failedNotesDirectory, withIntermediateDirectories: true)
+        try? data.write(to: failuresFile, options: .atomic)
+    }
+
+    /// The failures an earlier launch left, each with Retry. A file that
+    /// has gone drops its row; a file no row names is deleted.
+    @discardableResult
+    private func loadSavedFailures() -> Bool {
+        guard let failedNotesDirectory, let failuresFile else { return true }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: failedNotesDirectory, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        var dir = failedNotesDirectory
+        try? dir.setResourceValues(values)
+        let saved: [SavedFailure]
+        if fm.fileExists(atPath: failuresFile.path) {
+            guard let data = try? Data(contentsOf: failuresFile),
+                  let decoded = try? JSONDecoder().decode([SavedFailure].self, from: data) else { return false }
+            saved = decoded
+        } else {
+            saved = []
+        }
+        // Files this launch has already kept count as named too.
+        var named = Set(failedNotes.values.map(\.url.lastPathComponent))
+        for entry in saved {
+            let url = failedNotesDirectory.appendingPathComponent(entry.file)
+            guard fm.fileExists(atPath: url.path), failedNotes[entry.id] == nil, savedNotes[entry.id] == nil else { continue }
+            named.insert(entry.file)
+            savedNotes[entry.id] = (url, entry.duration)
+            failures.append(Failure(id: entry.id, target: entry.target, message: entry.message, canRetry: true))
+        }
+        for file in (try? fm.contentsOfDirectory(at: failedNotesDirectory, includingPropertiesForKeys: nil)) ?? []
+        where file.lastPathComponent != failuresFile.lastPathComponent && !named.contains(file.lastPathComponent) {
+            try? fm.removeItem(at: file)
+        }
+        restoredSavedFailures = true
+        saveFailures()
+        return true
     }
 
     /// A composer for `kind` is on screen with its own recording bar.
@@ -225,14 +497,39 @@ public final class VoiceNoteSession {
         ownerSurfaces[id] = nil
     }
 
-    private func send(url: URL, duration: TimeInterval, to target: Target, via deliver: @escaping Deliver) -> Task<Void, Never> {
+    private func send(url: URL, duration: TimeInterval, to target: Target, via deliver: @escaping Deliver,
+                      waitForFile: @escaping @MainActor () async -> Bool = { true },
+                      acceptShort: Bool = false, retrying retryID: UUID? = nil) -> Task<Void, Never> {
         sendingTarget = target
         let generation = self.generation
         let deliveryID = UUID()
         let task = Task { @MainActor in
             // Cancelled by `reset()` before it began: never reaches the
             // signed-out account's upload at all.
-            let error = Task.isCancelled ? "Cancelled" : await deliver(url, duration)
+            let clean = await waitForFile()
+            // A file with (almost) no audio in it is never sent: it would
+            // arrive as a note nobody can play or transcribe.
+            var audio = Task.isCancelled ? nil : await measureAudio(url)
+            // Much less audio than the clock showed: give a late writer a
+            // moment to finish, then measure again.
+            var waited = 0
+            while !acceptShort, !Task.isCancelled, Self.isShort(audio, of: duration), waited < Self.shortFileRechecks {
+                await settle()
+                waited += 1
+                audio = await measureAudio(url)
+            }
+            Self.logger.notice("send: clock=\(duration, format: .fixed(precision: 2))s audio=\(audio ?? -1, format: .fixed(precision: 2))s rechecks=\(waited)")
+            let empty = !Task.isCancelled && (audio ?? 0) < Self.minimumAudio
+            let short = !acceptShort && !Task.isCancelled && !empty && Self.isShort(audio, of: duration)
+            // The recorder reported an error finishing the file: what is
+            // in it may be incomplete, so the user decides.
+            let broken = !acceptShort && !Task.isCancelled && !empty && !short && !clean
+            if empty { try? FileManager.default.removeItem(at: url) }
+            let error = Task.isCancelled ? "Cancelled"
+                : empty ? Self.nothingRecordedMessage
+                : short ? Self.shortMessage(saved: audio ?? 0, of: duration)
+                : broken ? Self.brokenMessage
+                : await deliver(url, duration)
             guard generation == self.generation, !Task.isCancelled else {
                 // Signed out meanwhile: the old account's note is dropped.
                 try? FileManager.default.removeItem(at: url)
@@ -240,14 +537,22 @@ public final class VoiceNoteSession {
             }
             deliveries[deliveryID] = nil
             if deliveries.isEmpty { sendingTarget = nil }
+            // Settled: a new failure row (below) or a sent note replaces
+            // the saved entry it was retried from.
+            if let retryID { retrying[retryID] = nil }
             if let error {
                 let id = UUID()
                 let canRetry = FileManager.default.fileExists(atPath: url.path)
-                if canRetry { failedNotes[id] = (url, duration, deliver) }
-                failures.append(Failure(id: id, target: target, message: error, canRetry: canRetry))
+                let failure = Failure(id: id, target: target, message: error, canRetry: canRetry)
+                if canRetry {
+                    keepForRetry(id, url: url, duration: duration, deliver: deliver, failure: failure)
+                } else {
+                    failures.append(failure)
+                }
             } else {
                 try? FileManager.default.removeItem(at: url)
             }
+            if retryID != nil { saveFailures() }
         }
         deliveries[deliveryID] = task
         return task

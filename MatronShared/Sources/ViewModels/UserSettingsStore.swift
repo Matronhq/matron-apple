@@ -5,8 +5,8 @@ import MatronJournal
 import MatronModels
 
 /// The user's journal settings (`GET` / `PATCH /settings`): today only the
-/// "Send things I need to read to For you" switch. Reads `GET /settings` on
-/// every connect (the live frame has no replay, so one missed while offline
+/// "Send things I need to read to For you" switch. Reads `GET /settings`
+/// on reconnect and on return to the front, paced by `RefreshPacer` (the live frame has no replay, so one missed while offline
 /// is caught there) and applies live `settings` control frames as they land.
 /// A write shows at once; a failed `PATCH` puts the switch back. Mirrors
 /// `NotifySettingsStore`, without its overlapping-writes replay: there is
@@ -24,6 +24,8 @@ public final class UserSettingsStore {
     /// The last failed write, for the screen to show. Cleared by the next
     /// success.
     public private(set) var errorMessage: String?
+    /// The last failed auto-archive write, shown under that choice.
+    public private(set) var autoArchiveErrorMessage: String?
 
     /// The switch's words, in one place so the iPhone and the Mac say the
     /// same thing.
@@ -32,6 +34,22 @@ public final class UserSettingsStore {
 
     /// Whether the settings screens show the switch at all.
     public var showsNoticesSwitch: Bool { isSupported != false && settings != nil }
+
+    /// The auto-archive choice's words, shared by the iPhone and the Mac.
+    public static let autoArchiveTitle = "Archive idle conversations"
+    public static let autoArchiveFooter = "Conversations with no messages for this long move to Archived. Pinned conversations, running sessions and anything with an open item or mission stay. Nothing is deleted, and a new message brings a conversation back."
+
+    /// Whether the settings screens offer the auto-archive choice: only on a
+    /// journal that reports it.
+    public var showsAutoArchive: Bool { isSupported != false && settings?.autoArchiveDays != nil }
+
+    /// The choices to offer: the standard ones, plus the stored value when
+    /// it is not one of them (set on another device or by an agent).
+    public var autoArchiveChoices: [Int] {
+        let standard = UserSettings.autoArchiveChoices
+        guard let current = settings?.autoArchiveDays, !standard.contains(current) else { return standard }
+        return (standard + [current]).sorted()
+    }
 
     private let api: any UserSettingsProviding
     private let updates: @Sendable () -> AsyncStream<UserSettings>
@@ -49,13 +67,20 @@ public final class UserSettingsStore {
     private var writesLanded = 0
     private var updatesTask: Task<Void, Never>?
     private var statesTask: Task<Void, Never>?
+    private var foregroundTask: Task<Void, Never>?
+    /// Paces the re-reads on reconnect and on return to the front.
+    private let pacer: RefreshPacer
+    private let reader: PacedReader
 
     public init(api: any UserSettingsProviding,
                 updates: @escaping @Sendable () -> AsyncStream<UserSettings>,
-                connectionStates: @escaping @Sendable () -> AsyncStream<SyncConnectionState>) {
+                connectionStates: @escaping @Sendable () -> AsyncStream<SyncConnectionState>,
+                pacer: RefreshPacer = RefreshPacer()) {
         self.api = api
         self.updates = updates
         self.connectionStates = connectionStates
+        self.pacer = pacer
+        self.reader = PacedReader(pacer: pacer)
     }
 
     public func start() {
@@ -73,7 +98,15 @@ public final class UserSettingsStore {
         statesTask = Task { [weak self] in
             for await state in states {
                 guard !Task.isCancelled else { return }
-                if case .running = state { await self?.refresh() }
+                // Paced: a phone reconnects each time it is opened or woken.
+                if case .running = state { await self?.requestRead() }
+            }
+        }
+        let foreground = pacer.foregroundSignals()
+        foregroundTask = Task { [weak self] in
+            for await _ in foreground {
+                guard !Task.isCancelled else { return }
+                await self?.requestRead()
             }
         }
     }
@@ -81,10 +114,19 @@ public final class UserSettingsStore {
     public func stop() {
         updatesTask?.cancel()
         statesTask?.cancel()
+        foregroundTask?.cancel()
+        foregroundTask = nil
+        reader.cancel()
         updatesTask = nil
         statesTask = nil
         // A `GET` still in flight must not land after this.
         epoch += 1
+    }
+
+    /// A reconnect or a return to the front asks for a re-read
+    /// (`PacedReader`).
+    private func requestRead() async {
+        await reader.request { [weak self] in await self?.refresh() }
     }
 
     /// `GET /settings`. A transport failure keeps what is shown. The answer
@@ -109,6 +151,7 @@ public final class UserSettingsStore {
             isSupported = false
         } catch {
             Self.logger.warning("GET /settings failed: \(error.localizedDescription, privacy: .public)")
+            pacer.reset()
         }
     }
 
@@ -119,6 +162,26 @@ public final class UserSettingsStore {
         guard before.notices != on else { return }
         var shown = before
         shown.notices = on
+        await write(shown, before: before, error: \.errorMessage) { try await $0.updateUserSettings(notices: on) }
+    }
+
+    /// The auto-archive choice (days, 0 = off). Same optimistic shape as
+    /// the For you switch.
+    public func setAutoArchiveDays(_ days: Int) async {
+        let before = settings ?? .defaults
+        guard before.autoArchiveDays != days else { return }
+        var shown = before
+        shown.autoArchiveDays = days
+        await write(shown, before: before, error: \.autoArchiveErrorMessage) {
+            try await $0.updateUserSettings(autoArchiveDays: days)
+        }
+    }
+
+    /// Shows `shown` at once, then sends it; a failure puts back `before`
+    /// and says why in `error`, unless a newer word has landed meanwhile.
+    private func write(_ shown: UserSettings, before: UserSettings,
+                       error errorKey: ReferenceWritableKeyPath<UserSettingsStore, String?>,
+                       _ send: (any UserSettingsProviding) async throws -> UserSettings) async {
         settings = shown
         epoch += 1
         let writeEpoch = epoch
@@ -128,15 +191,15 @@ public final class UserSettingsStore {
             writesLanded += 1
         }
         do {
-            let answer = try await api.updateUserSettings(notices: on)
+            let answer = try await send(api)
             isSupported = true
-            errorMessage = nil
+            self[keyPath: errorKey] = nil
             // A newer write or frame landed meanwhile: it is the user's or
             // the journal's latest word, so this answer does not override it.
             guard epoch == writeEpoch else { return }
             settings = answer
         } catch {
-            errorMessage = "Couldn't save the setting — \(error.localizedDescription)"
+            self[keyPath: errorKey] = "Couldn't save the setting — \(error.localizedDescription)"
             Self.logger.warning("PATCH /settings failed: \(error.localizedDescription, privacy: .public)")
             guard epoch == writeEpoch else { return }
             settings = before
@@ -153,5 +216,7 @@ public final class UserSettingsStore {
         isSupported = true
         // The journal's word is in: a failed write's message is stale now.
         errorMessage = nil
+        autoArchiveErrorMessage = nil
+
     }
 }

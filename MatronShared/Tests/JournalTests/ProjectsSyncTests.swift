@@ -1,4 +1,5 @@
 import XCTest
+import GRDB
 import MatronModels
 import MatronEvents
 @testable import MatronJournal
@@ -11,8 +12,10 @@ private final class FakeProjects: ProjectsProviding, @unchecked Sendable {
     private var _details: [String: ProjectDetail] = [:]
     private var _links: [String: [ConversationMissionLink]] = [:]
     private var _linkCalls: [String] = []
-    private var _created: [(String, String?, String)] = []
     private var _merged: [(String, String)] = []
+    private var _renamed: [(String, String)] = []
+    private var _closed: [(String, String)] = []
+    private var _closeError: Error?
     private var _filed: [(String, String?)] = []
     private var _listGate: CheckedContinuation<Void, Never>?
     private var _blockNextList = false
@@ -33,8 +36,10 @@ private final class FakeProjects: ProjectsProviding, @unchecked Sendable {
     /// `projectFeed` answers, keyed by `before` ("" for the first page).
     var feedPages: [String: ProjectFeedSlice] { get { lock.withLock { _feedPages } } set { lock.withLock { _feedPages = newValue } } }
     var feedCalls: [(String, ProjectFeedKind, String?, Int?)] { lock.withLock { _feedCalls } }
-    var created: [(String, String?, String)] { lock.withLock { _created } }
     var merged: [(String, String)] { lock.withLock { _merged } }
+    var renamed: [(String, String)] { lock.withLock { _renamed } }
+    var closed: [(String, String)] { lock.withLock { _closed } }
+    var closeError: Error? { get { lock.withLock { _closeError } } set { lock.withLock { _closeError = newValue } } }
     var filed: [(String, String?)] { lock.withLock { _filed } }
     var blockNextList: Bool { get { lock.withLock { _blockNextList } } set { lock.withLock { _blockNextList = newValue } } }
     var isListGated: Bool { lock.withLock { _listGate != nil } }
@@ -84,12 +89,12 @@ private final class FakeProjects: ProjectsProviding, @unchecked Sendable {
         guard let d = details[id] else { throw JournalAPIError.notFound }
         return d
     }
-    func createProject(title: String, body: String?, idempotencyKey: String) async throws -> Project {
-        lock.withLock { _created.append((title, body, idempotencyKey)) }
-        return Project(id: "pj_new", num: 9000, title: title, createdAt: Date(timeIntervalSince1970: 1),
-                       updatedAt: Date(timeIntervalSince1970: 1))
-    }
     func mergeProject(id: String, into: String) async throws { lock.withLock { _merged.append((id, into)) } }
+    func renameProject(id: String, title: String) async throws { lock.withLock { _renamed.append((id, title)) } }
+    func closeProject(id: String, summary: String) async throws {
+        lock.withLock { _closed.append((id, summary)) }
+        if let e = closeError { throw e }
+    }
     func setMissionProject(missionID: String, project: String?) async throws -> Mission {
         lock.withLock { _filed.append((missionID, project)) }
         return Mission(id: missionID, num: 61, title: "M61", originConvoID: "c1",
@@ -327,29 +332,42 @@ final class ProjectsSyncTests: XCTestCase {
     func testWritesLandInTheStore() async throws {
         let api = FakeProjects()
         let (sync, store, _, _) = try make(api: api)
-        let created = try await sync.createProject(title: "Promo", body: nil)
-        XCTAssertEqual(created.id, "pj_new")
-        XCTAssertEqual(try store.project(id: "pj_new")?.title, "Promo")
-        XCTAssertFalse(api.created[0].2.isEmpty, "an idempotency key is always sent")
-        let filed = try await sync.setMissionProject(missionID: "ms_1", project: "pj_new")
-        XCTAssertEqual(filed.projectID, "pj_new")
-        XCTAssertEqual(try store.mission(id: "ms_1")?.projectID, "pj_new")
+        let filed = try await sync.setMissionProject(missionID: "ms_1", project: "pj_a")
+        XCTAssertEqual(filed.projectID, "pj_a")
+        XCTAssertEqual(try store.mission(id: "ms_1")?.projectID, "pj_a")
         try await sync.mergeProject(id: "pj_a", into: "pj_b")
         XCTAssertEqual(api.merged.map(\.1), ["pj_b"])
     }
 
-    /// A created project must survive a list GET that left before it existed.
-    func testACreateDuringAListFetchSurvivesTheReplace() async throws {
+    /// A rename and a close are written, then the list and the project
+    /// are read again: the journal's rows are the ones the store keeps.
+    func testRenameAndCloseReadTheProjectAgain() async throws {
         let api = FakeProjects()
-        api.list = []
-        api.blockNextList = true
-        let (sync, store, _, _) = try make(api: api)
-        let list = Task { await sync.refresh() }
-        try await waitUntil { api.isListGated }
-        _ = try await sync.createProject(title: "Fresh", body: nil)
-        api.releaseListGate()
-        _ = await list.value
-        XCTAssertNotNil(try store.project(id: "pj_new"))
+        let (sync, _, _, _) = try make(api: api)
+        let lists = api.listCalls
+        try await sync.renameProject(id: "pj_a", title: "Docs site launch")
+        XCTAssertEqual(api.renamed.map(\.1), ["Docs site launch"])
+        XCTAssertEqual(api.listCalls, lists + 1)
+        XCTAssertEqual(api.detailCalls.last, "pj_a")
+        try await sync.closeProject(id: "pj_a", summary: "Closed from the app.")
+        XCTAssertEqual(api.closed.map(\.1), ["Closed from the app."])
+        XCTAssertEqual(api.listCalls, lists + 2)
+    }
+
+    /// Open missions refuse the close: the error reaches the caller. A
+    /// project closed elsewhere already is what was asked for: no error,
+    /// and the list is read again to catch up.
+    func testCloseRefusedOrAlreadyDone() async throws {
+        let api = FakeProjects()
+        let (sync, _, _, _) = try make(api: api)
+        api.closeError = ProjectCloseError.openMissions
+        let lists = api.listCalls
+        do { try await sync.closeProject(id: "pj_a", summary: "s"); XCTFail("expected a throw") }
+        catch { XCTAssertEqual(error as? ProjectCloseError, .openMissions) }
+        XCTAssertEqual(api.listCalls, lists, "nothing changed, nothing to read")
+        api.closeError = ProjectCloseError.alreadyClosed
+        try await sync.closeProject(id: "pj_a", summary: "s")
+        XCTAssertEqual(api.listCalls, lists + 1)
     }
 
     /// Fix round 1: the fixed 50ms sleep was a guess at how long `stop()`
@@ -583,5 +601,136 @@ final class ProjectsSyncTests: XCTestCase {
         XCTAssertEqual(api.detailCalls, ["pj_b"], "merge refreshes the target's detail")
         XCTAssertEqual(try store.projects().map(\.id), ["pj_b"])
         await sync.stop()
+    }
+}
+
+/// The Projects tab's "SQLite error 4: Database is suspended - while
+/// executing UPDATE \"mission\" …" alert: a project detail fetch was in the
+/// network when the iPhone app went to the background, and its cache write
+/// landed on the suspended database. Runs against a real file-backed store
+/// observing GRDB's suspension, driven by a private controller.
+final class ProjectsSyncSuspensionTests: XCTestCase {
+    private var url: URL!
+    private var controller: DatabaseSuspensionController!
+
+    override func setUp() {
+        super.setUp()
+        url = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("projects-suspension-\(UUID().uuidString).sqlite")
+        controller = DatabaseSuspensionController()
+    }
+
+    override func tearDown() {
+        controller.setInBackground(false)
+        for suffix in ["", "-wal", "-shm"] {
+            try? FileManager.default.removeItem(atPath: url.path + suffix)
+        }
+        super.tearDown()
+    }
+
+    private func project(_ id: String, num: Int) -> Project {
+        Project(id: id, num: num, title: "P\(num)", createdAt: Date(timeIntervalSince1970: 1),
+                updatedAt: Date(timeIntervalSince1970: 2))
+    }
+
+    private func make(api: FakeProjects) throws -> (ProjectsSync, JournalStore) {
+        let store = try JournalStore(databaseURL: url, ownSender: "user:alice", observesSuspension: true)
+        let sync = ProjectsSync(api: api, store: store, markers: { AsyncStream { _ in } },
+                                connectionStates: { AsyncStream { _ in } })
+        return (sync, store)
+    }
+
+    private func waitUntil(timeout: TimeInterval = 2, _ condition: () async throws -> Bool) async throws {
+        let deadline = Date().addingTimeInterval(timeout)
+        while try await !condition() {
+            guard Date() < deadline else { return XCTFail("timed out") }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
+    func testDetailWriteRefusedBySuspensionIsDeferredNotReportedAndRefetchedOnResume() async throws {
+        let api = FakeProjects()
+        let (sync, store) = try make(api: api)
+        // Cached already, so the detail's write is the `UPDATE "mission"`
+        // from the report rather than an insert.
+        try store.upsertMissions([Mission(id: "ms_1", num: 61, title: "Old", originConvoID: "c1", projectID: "pj_1")])
+        api.details["pj_1"] = ProjectDetail(
+            project: project("pj_1", num: 1),
+            missions: [Mission(id: "ms_1", num: 61, title: "New", originConvoID: "c1", projectID: "pj_1")],
+            recentMilestones: [], sessionsByBox: [:])
+
+        api.blockNextDetail = true
+        let pending = Task { await sync.refreshProject(id: "pj_1") }
+        try await waitUntil { api.isDetailGated }
+        controller.setInBackground(true)   // the app goes to the background mid-fetch
+        api.releaseDetailGate()
+        let outcome = await pending.value
+
+        XCTAssertEqual(outcome, .stopped, "a suspension is deferred work, not a failure to show")
+        XCTAssertEqual(try store.mission(id: "ms_1")?.title, "Old", "nothing landed while suspended")
+
+        controller.setInBackground(false)
+        await sync.databasesResumed()
+        XCTAssertEqual(api.detailCalls, ["pj_1", "pj_1"], "the resume fetches the project again")
+        XCTAssertEqual(try store.mission(id: "ms_1")?.title, "New")
+        XCTAssertNotNil(try store.project(id: "pj_1"))
+
+        await sync.databasesResumed()
+        XCTAssertEqual(api.detailCalls.count, 2, "deferred work runs once, not on every resume")
+    }
+
+    func testListWriteRefusedBySuspensionIsDeferredAndRefetchedOnResume() async throws {
+        let api = FakeProjects()
+        api.list = [project("pj_1", num: 1)]
+        let (sync, store) = try make(api: api)
+
+        api.blockNextList = true
+        let pending = Task { await sync.refresh() }
+        try await waitUntil { api.isListGated }
+        controller.setInBackground(true)
+        api.releaseListGate()
+        let outcome = await pending.value
+        XCTAssertEqual(outcome, .stopped)
+        XCTAssertEqual(try store.projects().count, 0)
+
+        controller.setInBackground(false)
+        await sync.databasesResumed()
+        XCTAssertEqual(api.listCalls, 2)
+        XCTAssertEqual(try store.projects().map(\.id), ["pj_1"])
+    }
+
+    func testUnfilingWhileSuspendedLandsTheJournalsRowOnResume() async throws {
+        // Bugbot: an unfiled mission is in no project, so no project
+        // detail would ever carry its new row. The returned row is kept.
+        let api = FakeProjects()
+        let (sync, store) = try make(api: api)
+        try store.upsertMissions([Mission(id: "ms_1", num: 61, title: "M61", originConvoID: "c1", projectID: "pj_1")])
+        controller.setInBackground(true)
+        let returned = try await sync.setMissionProject(missionID: "ms_1", project: nil)
+        XCTAssertNil(returned.projectID, "the journal's answer is returned, not an error")
+        XCTAssertEqual(try store.mission(id: "ms_1")?.projectID, "pj_1")
+
+        controller.setInBackground(false)
+        await sync.databasesResumed()
+        XCTAssertNil(try store.mission(id: "ms_1")?.projectID)
+    }
+
+    func testResumeWithNothingDeferredFetchesNothing() async throws {
+        let api = FakeProjects()
+        let (sync, _) = try make(api: api)
+        await sync.databasesResumed()
+        XCTAssertEqual(api.listCalls, 0)
+        XCTAssertEqual(api.detailCalls, [])
+    }
+
+    func testFailureMessageNeverCarriesSQL() {
+        let sql = DatabaseError(resultCode: .SQLITE_ABORT, message: "Database is suspended",
+                                sql: "UPDATE \"mission\" SET \"num\"=? WHERE \"id\"=?")
+        let failure = MissionsRefreshFailure(sql)
+        XCTAssertFalse(failure.message.contains("SQL"), failure.message)
+        XCTAssertFalse(failure.message.contains("UPDATE"), failure.message)
+        XCTAssertEqual(failure.message, MissionsRefreshFailure.localSaveFailedMessage)
+        XCTAssertEqual(MissionsRefreshFailure(JournalAPIError.notFound).message,
+                       JournalAPIError.notFound.localizedDescription, "non-database errors keep their copy")
     }
 }

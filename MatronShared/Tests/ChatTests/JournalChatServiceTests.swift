@@ -98,47 +98,34 @@ final class JournalChatServiceTests: XCTestCase {
         XCTAssertLessThan(emissions, 5)
     }
 
-    func testCreateChatThrowsGracefully() async throws {
-        let service = makeService(try makeStore())
-        do {
-            _ = try await service.createChat(with: "claude")
-            XCTFail("expected throw")
-        } catch {
-            XCTAssertTrue(error is JournalChatError)
-        }
-    }
-
-    func testLeaveHidesConversation() async throws {
+    func testArchiveMovesTheConversationToArchivedAndUnarchiveBringsItBack() async throws {
         let store = try makeStore()
         try store.applyJournal(JournalEvent(
             seq: 1, convoID: "c1", ts: Date(), sender: "agent:a", type: "text",
             payloadData: Data(#"{"body":"x"}"#.utf8)))
         let service = makeService(store)
-        try await service.leave(roomID: "c1")
+        var archived = service.archivedChatSummaries().makeAsyncIterator()
+        let none = await archived.next()
+        XCTAssertEqual(none?.map(\.id), [])
+
+        await service.setArchived(["c1"], archived: true)
         XCTAssertEqual(try store.conversations().count, 0)
+        var shown = await archived.next()
+        while shown?.isEmpty == true { shown = await archived.next() }
+        XCTAssertEqual(shown?.map(\.id), ["c1"])
+        XCTAssertEqual(shown?.first?.snippet, "x")
+
+        await service.setArchived(["c1"], archived: false)
+        XCTAssertEqual(try store.conversations().map(\.id), ["c1"])
+        XCTAssertEqual(try store.archivedConversations().count, 0)
     }
+
 
     func testForceSnapshotIsBestEffortWhenOffline() async throws {
         // refreshSummaries is best-effort: unreachable API must not throw.
         let store = try makeStore()
         let service = makeService(store)
         try await service.forceSnapshot() // must not throw or hang
-    }
-
-    func testRefreshThrowsWhenEngineStopped() async throws {
-        let store = try makeStore()
-        let api = JournalAPI(serverURL: URL(string: "https://x")!)
-        let engine = JournalSyncEngine(api: api, store: store, connector: FakeChatConnector(),
-                                       token: "t", ownSender: "user:alice", search: nil,
-                                       backoffBaseSeconds: 0.01)
-        let service = JournalChatService(store: store, engine: engine)
-        await engine.beginSync()
-        try await Task.sleep(for: .milliseconds(30))
-        await engine.endSync()
-        do {
-            try await service.refresh()
-            XCTFail("expected refresh to throw once the engine is stopped")
-        } catch { }
     }
 
     func testBoxNameOnlyResolvesWhenTheUserHasTwoOrMoreBoxes() throws {

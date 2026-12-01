@@ -56,8 +56,13 @@ struct TimelineHostedEnvironment {
 }
 
 extension View {
+    /// Also installs the app's link policy (`inAppLinks()`): the scene
+    /// root's `\.openURL` override is not carried into a hosted cell either,
+    /// so a link tapped in a row would otherwise go straight to the system.
+    /// Inside the environment values below, so it reads them.
     func timelineHostedEnvironment(_ environment: TimelineHostedEnvironment) -> some View {
-        self.environment(\.openTrackerItem, environment.openTrackerItem)
+        self.inAppLinks()
+            .environment(\.openTrackerItem, environment.openTrackerItem)
             .environment(\.openConversation, environment.openConversation)
             .environment(\.openPageLink, environment.openPageLink)
             .environment(\.conversationLinkHost, environment.conversationLinkHost)
@@ -128,9 +133,11 @@ struct HostedTimelineRow: View {
                 TimelineItemView(
                     item: item,
                     resolveImage: { viewModel.image(for: $0) },
+                    resolveAnimation: { viewModel.imageAnimation(for: $0) },
                     onRetry: { id in viewModel.retrySend(itemID: id) },
+                    onDiscard: { id in viewModel.discardSend(itemID: id) },
                     onTapImage: actions.tapImage,
-                    onTapFile: { mxc, filename in
+                    onTapFile: { mxc, filename, _ in
                         Task {
                             if let url = await viewModel.writeTempFile(mxcURL: mxc, filename: filename) {
                                 actions.previewFile(url, filename)
@@ -159,10 +166,20 @@ struct HostedTimelineRow: View {
                                                                   decision: approve ? .approve : .deny)
                         }
                     },
-                    coordinatorBadge: { viewModel.coordinatorBadge($0, spawnRequest: $1) },
-                    onStopSession: { convoID in
-                        Task { await viewModel.stopSpawnedSession(convoID: convoID) }
+                    personHandoverState: { viewModel.handoverState($0, card: $1) },
+                    onAnswerHandover: { eventID, card, approve, exclude, keep in
+                        Task {
+                            await viewModel.answerHandover(eventID: eventID, card: card, approve: approve,
+                                                           excludeMedia: exclude, keepContributing: keep)
+                        }
                     },
+                    personHandoverExcludedMedia: { viewModel.handoverExcludedMedia($0) },
+                    onHandoverExcludedMediaChange: { viewModel.setHandoverExcludedMedia($0, $1) },
+                    personHandoverKeepContributing: { viewModel.handoverKeepContributing($0) },
+                    onHandoverKeepContributingChange: { viewModel.setHandoverKeepContributing($0, $1) },
+                    coordinatorBadge: { viewModel.coordinatorBadge($0, spawnRequest: $1) },
+                    // Only asks: the chat screen's confirmation sends it.
+                    onStopSession: { viewModel.requestStopSpawnedSession(convoID: $0) },
                     onOpenSpawnRoom: actions.openSpawnRoom,
                     onOpenItem: actions.openItem,
                     onOpenMission: actions.openMission,

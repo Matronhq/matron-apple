@@ -162,6 +162,26 @@ import MatronDesignSystem
         XCTAssertEqual(h.clipY, h.maxY, accuracy: 0.5)
     }
 
+    /// A hosted row whose SwiftUI can grow (a card ending in a `Spacer`, as
+    /// the ask card did) draws at its measured height. Stretched to the
+    /// cell, its surface covered the gap below it and the next bubble
+    /// touched it.
+    func test_aStretchyHostedRowDrawsAtItsMeasuredHeightNotOverTheGap() async throws {
+        let h = MacTimelineHarness()
+        let drawn = HostedHeightBox()
+        drawn.height = 0
+        h.controller.hostedRowOverrideForTesting = { content in
+            guard case .separator = content.row else { return nil }
+            return AnyView(StretchyHostedView(drawn: drawn))
+        }
+        try await h.start(with: h.texts(3))
+        let separator = try XCTUnwrap(h.controller.session.scrollModel.rows.firstIndex { $0.id.hasPrefix("sep:") })
+        XCTAssertEqual(h.controller.session.scrollModel.rows[separator].height,
+                       40 + MacTimelineController.rowSpacing, accuracy: 0.5)
+        try await waitUntil { drawn.height > 0 }
+        XCTAssertEqual(drawn.height, 40, accuracy: 0.5)
+    }
+
     /// Perf follow-ups S6: a pass over a window, width, footer and focus that
     /// are all already applied (an observed property set to an equal value,
     /// the open's duplicate pass) applies nothing and measures nothing. A
@@ -215,6 +235,40 @@ import MatronDesignSystem
         try await h.emit(h.texts(5) + [image, other])
         XCTAssertTrue(h.viewModel.hasMultipleSenders)
         assertContentsEqualAFullBuild(h)
+    }
+
+    /// A tracker link shows its target's kind and title after it once the
+    /// journal answers, with the row unchanged. The row must rebuild and
+    /// re-measure with the chip, which here wraps the text onto more lines.
+    func test_aTrackerLinkAnswerLandingReMeasuresItsRow() async throws {
+        let h = MacTimelineHarness()
+        let origin = TrackerLinkOrigin(serverURL: URL(string: "https://journal.example.com")!, user: "alice")!
+        let gate = AsyncGate()
+        let title = String(repeating: "A tracker item whose title is a good deal longer than the link that points at it. ", count: 4)
+        let titles = TrackerLinkTitles(origin: origin, lookup: { _, _ in
+            await gate.wait()
+            return .found(kind: "item", title: title)
+        })
+        var actions = MacTimelineActions.inert
+        actions.linkRouting.trackerNumberLinks = TrackerNumberLinks(origin: origin, find: { _ in .web }, titles: titles)
+        h.controller.update(actions: actions)
+        let linked = TimelineItem(
+            id: "6", sender: "@bot:s", timestamp: Date(timeIntervalSince1970: 1_700_000_006),
+            kind: .text(body: "Filed [#12](matron://item/12).", formattedHTML: nil), isOwn: false, sendState: .sent)
+        try await h.start(with: h.texts(5) + [linked])
+        let model = h.controller.session.scrollModel
+        guard let index = model.index(of: "6") else { return XCTFail("the linked row is not in the model") }
+        let shortHeight = model.rows[index].height
+        guard case .text(let before)? = h.controller.session.contents["6"] else { return XCTFail("not a text row") }
+        XCTAssertNil(before.trackerLinks, "nothing is drawn before the journal answers")
+
+        await gate.open()
+        try await waitUntil {
+            guard case .text(let text)? = h.controller.session.contents["6"] else { return false }
+            return text.trackerLinks?.answers[TrackerLinkTarget(user: "alice", num: 12)] == .found(kind: "item", title: title)
+        }
+        try await h.settle()
+        XCTAssertGreaterThan(h.controller.session.scrollModel.rows[index].height, shortHeight + 10)
     }
 
     /// A pill shows its link's own text until the conversation's title
@@ -299,7 +353,7 @@ import MatronDesignSystem
         try await h.start(with: items)
         XCTAssertTrue(h.controller.session.contents.values.contains { if case .hosted = $0 { return true } else { return false } })
 
-        h.cache.removeAllForTesting()
+        h.cache.removeAll()
         h.controller.resetCountersForTesting()
         // The end-of-live-resize resync: a forced pass (never skipped) at
         // the same width over the same rows.
@@ -308,7 +362,7 @@ import MatronDesignSystem
         XCTAssertEqual(h.controller.syncMeasuredRowCountForTesting, 0)
         XCTAssertEqual(h.controller.hostedMeasuredRowCountForTesting, 0)
 
-        h.cache.removeAllForTesting()
+        h.cache.removeAll()
         h.controller.resetCountersForTesting()
         let added = TimelineItem(id: "51", sender: "@bot:s", timestamp: Date(timeIntervalSince1970: 1_700_000_051),
                                  kind: .text(body: "One more", formattedHTML: nil), isOwn: false, sendState: .sent)
@@ -329,7 +383,7 @@ import MatronDesignSystem
         try await h.start(with: h.texts(3))
         let separator = try XCTUnwrap(h.controller.session.scrollModel.rows.firstIndex { $0.id.hasPrefix("sep:") })
         let cell = try XCTUnwrap(h.controller.tableView.view(atColumn: 0, row: separator + 1, makeIfNecessary: false)
-                                 as? MacHostedRowView)
+                                 as? MacTimelineController.HostedView)
         let writes = cell.rootViewWriteCountForTesting
         XCTAssertGreaterThan(writes, 0)
 
@@ -354,7 +408,7 @@ import MatronDesignSystem
         }.first)
         let other = HostedRowContent(row: .separator(date: Date(timeIntervalSince1970: 1_600_000_000)), subtaskChild: nil,
                                      hasMultipleSenders: false, imagePixelSize: nil)
-        let cell = MacHostedRowView(frame: NSRect(x: 0, y: 0, width: 700, height: 40))
+        let cell = MacTimelineController.HostedView(frame: NSRect(x: 0, y: 0, width: 700, height: 40))
         h.window.contentView?.addSubview(cell)
         cell.configure(rowID: "a", expectedHeight: 40, content: .row(separator), source: h.controller)
         cell.layoutSubtreeIfNeeded()
@@ -1192,9 +1246,27 @@ private final class PNGMediaFixture: MediaService, @unchecked Sendable {
     var height: CGFloat = 40
 }
 
+/// 40pt of content and then a `Spacer`: as tall as its content when
+/// measured, but it fills any taller frame it is given. Records the
+/// height it is drawn at.
+private struct StretchyHostedView: View {
+    let drawn: HostedHeightBox
+    var body: some View {
+        VStack(spacing: 0) {
+            Color.orange.frame(height: 40)
+            Spacer(minLength: 0)
+        }
+        .background(GeometryReader { proxy in
+            Color.clear.onAppear { drawn.height = proxy.size.height }
+                .onChange(of: proxy.size.height) { _, height in drawn.height = height }
+        })
+    }
+}
+
 private struct HostedHeightBoxView: View {
     let box: HostedHeightBox
     var body: some View {
         Color.orange.frame(height: box.height)
     }
 }
+

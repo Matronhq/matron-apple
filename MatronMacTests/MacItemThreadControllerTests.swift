@@ -71,6 +71,26 @@ final class MacItemThreadControllerTests: XCTestCase {
         settle()
     }
 
+    /// Opening a folded `collapsed` block grows its card's row to fit the
+    /// code; folding it again gives the height back.
+    func test_openingAFoldedBlockGrowsTheRow() throws {
+        let json = (0..<12).map { "\"key\($0)\": \"value \($0)\"" }.joined(separator: ",\n")
+        let body = "Send this?\n\n```json collapsed\n{\n\(json)\n}\n```\n\nAllow once or Decline."
+        let c = mount(MacItemThreadFixtures.model(comments: 1, body: body), height: 900)
+        func height() throws -> CGFloat {
+            c.tableView.rect(ofRow: try XCTUnwrap(c.rowIndex(of: ItemThreadRow.body.id))).height
+        }
+        let folded = try height()
+        let id = CollapsedFences.foldID(key: "\(ItemThreadRow.body.id)#0", index: 0)
+        c.handleFoldLink(.toggle(id))
+        settle()
+        let open = try height()
+        XCTAssertGreaterThan(open, folded + 12 * 10, "the open block's lines are in the row")
+        c.handleFoldLink(.toggle(id))
+        settle()
+        XCTAssertEqual(try height(), folded, accuracy: 0.5)
+    }
+
     func test_opensAtTopUnlessStartsAtBottom() {
         let top = mount(MacItemThreadFixtures.model(comments: 40))
         XCTAssertEqual(clip(top).bounds.minY, -top.scrollView.contentInsets.top, accuracy: 1)
@@ -81,6 +101,39 @@ final class MacItemThreadControllerTests: XCTestCase {
         XCTAssertTrue(bottom.geometry.atBottom)
         XCTAssertEqual(clip(bottom).bounds.maxY, bottom.tableView.frame.maxY + bottom.scrollView.contentInsets.bottom,
                        accuracy: 1)
+    }
+
+    func test_scrollToTopFromTheBottom() {
+        let c = mount(MacItemThreadFixtures.model(comments: 40), startsAtBottom: true)
+        XCTAssertTrue(c.geometry.scrollable)
+        XCTAssertFalse(c.geometry.atTop)
+        c.scrollToTop()
+        settle()
+        XCTAssertEqual(clip(c).bounds.minY, -c.scrollView.contentInsets.top, accuracy: 1)
+        XCTAssertTrue(c.geometry.atTop)
+        XCTAssertFalse(c.geometry.atBottom)
+    }
+
+    func test_atTopFollowsTheReader() throws {
+        let c = mount(MacItemThreadFixtures.model(comments: 40))
+        XCTAssertTrue(c.geometry.atTop)
+        try scroll(c, toTopOf: "comment:c10")
+        XCTAssertFalse(c.geometry.atTop)
+    }
+
+    func test_jumpToTopKeyIsOnlyForThisWindowAndNotWhileTyping() {
+        let c = mount(MacItemThreadFixtures.model(comments: 40))
+        XCTAssertTrue(c.takesJumpToTopKey(in: window))
+        XCTAssertFalse(c.takesJumpToTopKey(in: nil))
+        let other = NSWindow(contentRect: .zero, styleMask: [.titled], backing: .buffered, defer: true)
+        other.isReleasedWhenClosed = false
+        XCTAssertFalse(c.takesJumpToTopKey(in: other))
+        let field = NSTextView(frame: NSRect(x: 0, y: 0, width: 100, height: 20))
+        c.view.addSubview(field)
+        XCTAssertTrue(window.makeFirstResponder(field))
+        XCTAssertFalse(c.takesJumpToTopKey(in: window))
+        field.isEditable = false
+        XCTAssertTrue(c.takesJumpToTopKey(in: window))
     }
 
     func test_buildsOnlyRowsOnScreen() {

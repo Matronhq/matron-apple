@@ -1,19 +1,20 @@
 import Foundation
 import SwiftUI
 import ImageIO
+import MatronModels
 
-/// Resolves `mxc://` URLs (the only kind Matrix events carry for image and
-/// file attachments) into raw bytes the UI can decode. Image attachments
-/// in `TimelineItem.image(url:…)` carry an `mxc://` URL that must be
-/// downloaded through the SDK's authenticated-media endpoint — the bytes
-/// can't be fetched with a plain `URLSession`.
+/// Resolves attachment URLs (`<server>/media/<blob ref>`, as carried by
+/// `TimelineItem.image(url:…)` / `.file(url:…)`) into raw bytes the UI can
+/// decode. The bytes need the session's credentials (`JournalAPI`), so they
+/// can't be fetched with a plain `URLSession`. The `mxcURL:` parameter
+/// labels are historical; they take these URLs.
 ///
 /// Lives in `MatronChat` (next to `TimelineService`) rather than its own
-/// SPM target so the protocol-and-fake pattern matches the rest of Phase 1.
+/// SPM target, with the same protocol-and-fake pattern.
 public protocol MediaService: Sendable {
-    /// Resolve an `mxc://` URL to image data. Returns `nil` if the URL is
-    /// not an `mxc://` URL or if the SDK cannot fetch it (network error,
-    /// missing media, decryption failure).
+    /// Resolve an attachment URL to image data. Returns `nil` if the URL is
+    /// not one of this server's media URLs or the fetch fails (network
+    /// error, missing media).
     func image(for mxc: URL) async -> Data?
 
     /// Like `fetchBytes(mxcURL:)` but distinguishes a definitive "this blob
@@ -38,8 +39,7 @@ public enum MediaFetchOutcome: Sendable {
 
 public extension MediaService {
     /// Default: no status information available, so a nil byte result is a
-    /// plain (retryable) failure. Fakes and the SDK-backed service get this
-    /// for free; `JournalMediaService` overrides it to surface the 404.
+    /// plain (retryable) failure. Fakes get this for free; `JournalMediaService` overrides it to surface the 404.
     func fetchOutcome(mxcURL: URL) async -> MediaFetchOutcome {
         if let data = await image(for: mxcURL) { return .data(data) }
         return .failure
@@ -49,9 +49,9 @@ public extension MediaService {
 public extension MediaService {
     /// Generic bytes accessor used by the fullscreen-attachment
     /// preview path (file attachments → temp-file → QuickLook /
-    /// ShareLink). The underlying SDK call (`getMediaContent`) is
-    /// kind-agnostic; the existing `image(for:)` already returns the
-    /// raw bytes — `fetchBytes(mxcURL:)` exists as a clearer name
+    /// ShareLink). The media fetch is kind-agnostic; the existing
+    /// `image(for:)` already returns the raw bytes — `fetchBytes(mxcURL:)`
+    /// exists as a clearer name
     /// for non-image call sites so the public surface signals intent
     /// without needing two parallel implementations on the live
     /// service. Default implementation forwards to `image(for:)`.
@@ -71,10 +71,15 @@ public struct SizedImage {
     /// `NSImage.size` reports (a 144-DPI screenshot's point size is half
     /// its pixel size).
     public let pixelSize: CGSize
+    /// The frames to play when the file is an animated GIF, APNG or WebP;
+    /// `image` is then its first frame, the still shown under Reduce
+    /// Motion and until the first frame is decoded.
+    public let animation: AnimatedImageSource?
 
-    public init(image: Image, pixelSize: CGSize) {
+    public init(image: Image, pixelSize: CGSize, animation: AnimatedImageSource? = nil) {
         self.image = image
         self.pixelSize = pixelSize
+        self.animation = animation
     }
 }
 
@@ -126,10 +131,14 @@ public extension SizedImage {
               let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
         else { return nil }
         let pixels = CGSize(width: cg.width, height: cg.height)
+        // The player decodes its own frames at the size it draws them, so
+        // the thumbnail's limit doesn't apply to it.
+        let animation = AnimatedImageSource(data: data)
         #if canImport(UIKit) && !os(macOS)
-        return SizedImage(image: Image(uiImage: UIImage(cgImage: cg)), pixelSize: pixels)
+        return SizedImage(image: Image(uiImage: UIImage(cgImage: cg)), pixelSize: pixels, animation: animation)
         #elseif os(macOS)
-        return SizedImage(image: Image(nsImage: NSImage(cgImage: cg, size: .zero)), pixelSize: pixels)
+        return SizedImage(image: Image(nsImage: NSImage(cgImage: cg, size: .zero)), pixelSize: pixels,
+                          animation: animation)
         #else
         return nil
         #endif
@@ -146,7 +155,8 @@ public extension SizedImage {
         // so a future scale-aware decode keeps the pixel math right.
         let pixels = CGSize(width: ui.size.width * ui.scale,
                             height: ui.size.height * ui.scale)
-        return SizedImage(image: Image(uiImage: ui), pixelSize: pixels)
+        return SizedImage(image: Image(uiImage: ui), pixelSize: pixels,
+                          animation: AnimatedImageSource(data: data))
         #elseif os(macOS)
         guard let ns = NSImage(data: data) else { return nil }
         // `NSImage.size` is DPI-scaled points; the real resolution lives
@@ -162,7 +172,8 @@ public extension SizedImage {
             a.width * a.height < b.width * b.height
         }
         let pixels = largest ?? ns.size
-        return SizedImage(image: Image(nsImage: ns), pixelSize: pixels)
+        return SizedImage(image: Image(nsImage: ns), pixelSize: pixels,
+                          animation: AnimatedImageSource(data: data))
         #else
         return nil
         #endif

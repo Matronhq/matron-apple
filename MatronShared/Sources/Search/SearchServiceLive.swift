@@ -28,9 +28,9 @@ public final class SearchServiceLive: SearchService, @unchecked Sendable {
     /// gated on this service being non-nil, so it just never appeared).
     ///
     /// Recycling is deliberately NOT applied to a failure caused by iOS data
-    /// protection. `matron-search.sqlite` is `NSFileProtectionComplete`, so a
-    /// launch while the device is locked (background push wake) genuinely
-    /// cannot open it, and deleting a perfectly good index because the phone
+    /// protection. Before the first unlock after a reboot (and, for a store
+    /// still on the old `.complete` class, whenever the device is locked) a
+    /// launch genuinely cannot open it, and deleting a perfectly good index because the phone
     /// happened to be locked would throw away the whole index on every locked
     /// launch. That case is caught by trying to read a byte of the file
     /// directly: unreadable ⇒ protection ⇒ transient, rethrow and let the
@@ -71,7 +71,7 @@ public final class SearchServiceLive: SearchService, @unchecked Sendable {
     /// lock warning triggers) only stops the statement running at that
     /// moment — it neither cancels nor blocks closures queued behind it. A
     /// write admitted just before the warning could therefore be enqueued
-    /// after the interrupt and touch the `NSFileProtectionComplete` file
+    /// after the interrupt and touch a `.complete`-class file
     /// once its key was gone: the SIGBUS page-in fault (CodeRabbit). The
     /// flag flips BEFORE the interrupt is issued, so every closure that
     /// starts after the flip is refused here, and one already running is
@@ -117,7 +117,7 @@ public final class SearchServiceLive: SearchService, @unchecked Sendable {
     /// `SQLITE_INTERRUPT` to its caller and its transaction rolls back.
     /// Callable from any thread. `LockAwareSearchService` calls this when
     /// iOS announces protected data is about to become unavailable, so no
-    /// write is still paging the `NSFileProtectionComplete` file in when the
+    /// write is still paging a `.complete`-class file in when the
     /// key goes away.
     public func interrupt() {
         queue.interrupt()
@@ -256,7 +256,38 @@ public final class SearchServiceLive: SearchService, @unchecked Sendable {
         }
     }
 
+    public func removeRooms(_ roomIDs: [String]) async throws {
+        guard !roomIDs.isEmpty else { return }
+        // One room's rows can run to thousands, so each room is deleted in
+        // bounded chunks, one short transaction each, like `pruneRooms`.
+        // The DELETE on `messages` fires the AFTER DELETE trigger, so no
+        // FTS tokens are stranded.
+        for roomID in roomIDs {
+            while true {
+                try Task.checkCancellation()
+                let deleted = try await queue.write { db -> Int in
+                    try self.admit(db)
+                    try db.execute(sql: """
+                        DELETE FROM messages WHERE rowid IN (
+                            SELECT rowid FROM messages WHERE room_id = ? LIMIT ?)
+                    """, arguments: [roomID, Self.pruneChunkSize])
+                    return db.changesCount
+                }
+                if deleted < Self.pruneChunkSize { break }
+            }
+        }
+        try await queue.write { db in
+            try self.admit(db)
+            for chunk in Self.removalChunks(of: roomIDs) {
+                let placeholders = chunk.map { _ in "?" }.joined(separator: ",")
+                try db.execute(sql: "DELETE FROM indexed_rooms WHERE room_id IN (\(placeholders))",
+                               arguments: StatementArguments(chunk))
+            }
+        }
+    }
+
     public func query(_ text: String, limit: Int) async throws -> [SearchHit] {
+
         guard let parsed = SearchQuery(text) else { return [] }
         return try await queue.read { db in
             try self.admit(db)
@@ -409,59 +440,12 @@ public final class SearchServiceLive: SearchService, @unchecked Sendable {
         }
     }
 
-    public func recordBackfillProgress(roomID: String, indexedCount: Int, oldestEventID: String?, complete: Bool) async throws {
-        try await queue.write { db in
-            try self.admit(db)
-            try db.execute(sql: """
-                INSERT INTO indexed_rooms(room_id, backfill_complete, backfill_oldest_event_id, backfill_event_count)
-                VALUES (?, ?, ?, ?)
-                ON CONFLICT(room_id) DO UPDATE SET
-                    backfill_complete = excluded.backfill_complete,
-                    backfill_oldest_event_id = excluded.backfill_oldest_event_id,
-                    backfill_event_count = excluded.backfill_event_count
-            """, arguments: [roomID, complete ? 1 : 0, oldestEventID, indexedCount])
-        }
-    }
-
-    public func backfillOldestEventID(roomID: String) async throws -> String? {
-        try await queue.read { db in
-            try self.admit(db)
-            return try String.fetchOne(
-                db,
-                sql: "SELECT backfill_oldest_event_id FROM indexed_rooms WHERE room_id = ?",
-                arguments: [roomID]
-            )
-        }
-    }
-
     public func resetBackfill() async throws {
         try await queue.write { db in
             try self.admit(db)
             // Bookkeeping only — `messages`/`messages_fts` stay intact, so
             // existing hits keep working while rooms re-walk.
             try db.execute(sql: "DELETE FROM indexed_rooms")
-        }
-    }
-
-    public func backfillComplete(roomID: String) async throws -> Bool {
-        try await queue.read { db in
-            try self.admit(db)
-            let value = try Int.fetchOne(db, sql: "SELECT backfill_complete FROM indexed_rooms WHERE room_id = ?", arguments: [roomID]) ?? 0
-            return value == 1
-        }
-    }
-
-    public func eventCount(roomID: String) async throws -> Int {
-        try await queue.read { db in
-            try self.admit(db)
-            return try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM messages WHERE room_id = ?", arguments: [roomID]) ?? 0
-        }
-    }
-
-    public func contains(eventID: String) async throws -> Bool {
-        try await queue.read { db in
-            try self.admit(db)
-            return (try Int.fetchOne(db, sql: "SELECT 1 FROM messages WHERE event_id = ?", arguments: [eventID])) != nil
         }
     }
 }

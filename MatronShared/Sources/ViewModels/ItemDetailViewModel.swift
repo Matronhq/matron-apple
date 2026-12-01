@@ -26,13 +26,13 @@ public final class ItemDetailViewModel {
     /// Outbox replies Cancel has withdrawn (or is withdrawing) on this view
     /// model, by local id.
     private var withdrawnOutboxIDs: Set<String> = []
-    public var draft = ""
+    public var draft = "" { didSet { saveBox() } }
     /// Files dropped, pasted or picked into the reply composer but not yet
     /// sent, in the order they were added — the same tray the chat composer
     /// keeps (`ComposerViewModel.stagedAttachments`). They leave with the
     /// typed text as ONE comment on Send (`submitComment()`), rather than
     /// each posting on arrival as its own bodiless comment.
-    public private(set) var stagedAttachments: [StagedAttachment] = []
+    public private(set) var stagedAttachments: [StagedAttachment] = [] { didSet { saveBox() } }
     public var error: String?
     /// Replies between Send and the thread showing them, oldest first. Send
     /// clears the field and tray at the tap (as chat does), and a reply
@@ -77,6 +77,8 @@ public final class ItemDetailViewModel {
         public let localID: String
         public let body: String
         public let attachmentCount: Int
+        /// The cancelled reply this one stands in for, if it is an edit.
+        public var replaces: String?
         /// In the outbox (not just uploading) — only then can it settle.
         public internal(set) var isQueued = false
     }
@@ -109,6 +111,14 @@ public final class ItemDetailViewModel {
     private let store: any ItemsStoreReading
     private let api: any ItemsProviding
     private let sync: any ItemsSyncing
+    /// Signs the taps that need an approval key (step-up items and
+    /// follow-up questions). Set by the app; without it such a tap is
+    /// refused with a sentence rather than sent unsigned.
+    public var approvalSigner: ApprovalSigner?
+    /// The chat asks still waiting on the user, where Approve on a chat
+    /// ask aimed at a protected box finds the message it signs over. Set
+    /// by the app; without it such an Approve sends the user to the card.
+    public var chatAsks: (any AgentChatPendingReading)?
     /// The origin conversation's consent rows — the card's own payload and
     /// its outcome. Optional so existing call sites construct unchanged; a
     /// view model without it draws no card and so never answers.
@@ -138,12 +148,93 @@ public final class ItemDetailViewModel {
                 queuedCards: (any QueuedRepliesReading)? = nil, queuedRelease: (any QueuedReplySending)? = nil,
                 contextStore: (any ItemContextReading)? = nil,
                 refreshMission: (@Sendable (String) async -> Void)? = nil,
+                sessionLiveness: (any SessionStateLiveness)? = nil,
+                unsentReplies: UnsentReplyStore? = nil,
+                isStandIn: Bool = false,
                 now: @escaping @Sendable () -> Date = { Date() }) {
         self.itemID = itemID; self.store = store; self.api = api; self.sync = sync
         self.events = events; self.agentSpawn = agentSpawn; self.seen = seen
         self.queuedCards = queuedCards; self.queuedRelease = queuedRelease
         self.contextStore = contextStore; self.refreshMission = refreshMission
+        self.sessionLiveness = sessionLiveness
         self.now = now
+        self.unsentReplies = unsentReplies
+        self.unsentEpoch = unsentReplies?.epoch ?? 0
+        self.isStandIn = isStandIn
+        if !isStandIn { loadSavedBox() }
+        loadedBox = true
+    }
+
+    /// Reads the item's saved box into the reply.
+    private func loadSavedBox() {
+        guard let saved = unsentReplies?.reply(for: .item(itemID)) else { return }
+        draft = saved.text
+        stagedAttachments = saved.attachments
+    }
+
+    /// Made only to send a voice note again after a restart, while no page
+    /// shows the item: it starts empty, never saves the box, and a failure
+    /// goes back to the item's box (`giveBack`), so the note never carries
+    /// or duplicates what is waiting there.
+    private let isStandIn: Bool
+    /// Set by `stop()`: a later `start()` reads the saved box again.
+    private var hasStopped = false
+
+    // MARK: Unsent reply
+
+    /// Keeps the reply box on disk (text and staged files), so leaving the
+    /// item, or the app restarting, never loses a reply that hasn't been
+    /// sent. `nil` in tests and previews that don't need it: the box then
+    /// lives in memory only and `stop()` deletes its files.
+    private let unsentReplies: UnsentReplyStore?
+    private let unsentEpoch: Int
+    /// Set once `init` has read the saved box, so reading it doesn't
+    /// write it straight back.
+    private var loadedBox = false
+    private var unsentPlace: UnsentReplyStore.Place { .item(itemID) }
+
+    /// Saves the box after every change. While Edit has a queued reply's
+    /// text in the box, what was typed before Edit is saved instead: that
+    /// is what comes back if the edit is never sent.
+    private func saveBox() {
+        guard loadedBox, !isStopped, !isStandIn, let unsentReplies else { return }
+        // Another page shows this item now: that page owns the saved box.
+        if let live = unsentReplies.box(for: unsentPlace), live !== self { return }
+        let text = editingQueuedReplyID != nil ? preEditDraft : draft
+        let box = UnsentReplyStore.merge(heldDuringEdit, into: UnsentReply(text: text, attachments: stagedAttachments))
+        unsentReplies.save(box, for: unsentPlace, epoch: unsentEpoch)
+    }
+
+    /// A reply that came back while the box held an edit (`isEditing`):
+    /// kept aside, and saved with the box, so it is never sent as part of
+    /// the edit. It joins the box as soon as the edit ends, however it
+    /// ends: sent, cancelled, given up, or its queued reply gone.
+    private var heldDuringEdit = UnsentReply() { didSet { saveBox() } }
+
+    /// Edits `sendReply` is sending, each from before its original is
+    /// withdrawn until its send has settled. A count: a voice note can go
+    /// out while an edit is still being sent.
+    private var editSendsInFlight = 0
+
+    /// The box holds an edit of a queued or cancelled reply, or one is
+    /// being sent.
+    private var isEditing: Bool {
+        editingQueuedReplyID != nil || replacingCommentID != nil || editSendsInFlight > 0
+    }
+
+    /// The edit has ended: what came back meanwhile joins the box.
+    private func releaseHeldReply() {
+        guard !isEditing, !heldDuringEdit.isEmpty else { return }
+        let held = heldDuringEdit
+        heldDuringEdit = UnsentReply()
+        takeBack(held)
+    }
+
+    /// Whether this view model is the one showing its item's reply box now
+    /// (started, and not stopped since). A reply that comes back to one
+    /// that isn't goes to the store instead (`restoreUnsent`).
+    private var isLiveBox: Bool {
+        unsentReplies?.box(for: unsentPlace) === self
     }
 
     // MARK: Context
@@ -248,9 +339,12 @@ public final class ItemDetailViewModel {
     private func subscribeOwner(_ convoID: String) {
         ownerTask?.cancel(); ownerTask = nil
         ownerSessionTask?.cancel(); ownerSessionTask = nil
+        ownerLivenessTask?.cancel(); ownerLivenessTask = nil
         ownerSessionState = nil
+        ownerStateLive = sessionLiveness == nil
         guard let contextStore, !convoID.isEmpty else { return }
         let itemID = itemID
+        checkOwnerLiveness(convoID)
         ownerSessionTask = Task { [weak self] in
             for await state in contextStore.sessionStateStream(convoID: convoID) {
                 guard let self, !Task.isCancelled else { return }
@@ -258,10 +352,13 @@ public final class ItemDetailViewModel {
                 guard previous != state else { continue }
                 self.ownerSessionState = state
                 // The first value is the state the opening refetch already
-                // read the item under; every later one is a turn starting
-                // or ending, which changes `working` without touching the
-                // item. Not awaited here: the next state must not wait
-                // behind this one's read.
+                // read the item under; every later change is a turn
+                // starting or ending, which changes `working` without
+                // touching the item. A turn that started and ended between
+                // two values (one batch, or coalesced on a pool) shows no
+                // change, and the item's last read already holds its
+                // latest `working`. Not awaited here: the next state must
+                // not wait behind this one's read.
                 if previous != nil {
                     let sync = self.sync
                     Task { await sync.refreshItem(id: itemID) }
@@ -277,6 +374,20 @@ public final class ItemDetailViewModel {
         }
     }
 
+    /// Asks whether `convoID`'s stored session state is live. Asked again
+    /// on each re-read while the item shows its session busy, so a switch
+    /// of sync scope or of the Coordinator role while the page is open is
+    /// picked up within one re-read.
+    private func checkOwnerLiveness(_ convoID: String) {
+        guard let sessionLiveness, !convoID.isEmpty else { return }
+        ownerLivenessTask?.cancel()
+        ownerLivenessTask = Task { [weak self] in
+            let live = await sessionLiveness.followsSessionStateLive(convoID: convoID)
+            guard let self, !Task.isCancelled, self.contextOriginID == convoID else { return }
+            if self.ownerStateLive != live { self.ownerStateLive = live }
+        }
+    }
+
     // MARK: Working indicator
 
     /// The indicator to draw at the foot of the thread while the agent
@@ -289,19 +400,51 @@ public final class ItemDetailViewModel {
         guard let item, !item.originConvoID.isEmpty,
               let working = item.working, working.isCurrent(at: now()) else { return nil }
         switch working.state {
+        case .queued where working.behindTurn:
+            // The session is mid-turn on something else: as fresh as a
+            // `running` copy, so it is held to the same checks. It has no
+            // `until` to lapse at.
+            return runningIndicator.map { _ in .busyElsewhere }
         case .queued:
             return .starting
         case .running:
-            // The stored copy is as old as its last fetch. A device that
-            // has the owner conversation sets it against what it knows
-            // itself: once it has seen the turn end, the copy is stale,
-            // and the refetch that event started will say so. A device
-            // without the conversation waits for the opening read before
-            // it claims any work at all.
-            if ownerConvoID == item.originConvoID, ownerState.exists, let ownerSessionState {
-                return ownerSessionState == "running" ? .working : nil
+            // The bridge's own word on its queue: a reply of the user's on
+            // this item still has a live queued card, so the turn running
+            // is not about it. Said here too, for a journal that reports
+            // every turn as `running`.
+            return runningIndicator.map { $0 == .working && hasWaitingReply ? .busyElsewhere : $0 }
+        }
+    }
+
+    /// `.working` while the owner session is mid-turn as far as this device
+    /// can tell, before the queued cards have their say.
+    private var runningIndicator: ItemWorkingIndicator? {
+        guard let item else { return nil }
+        // The stored copy is as old as its last fetch. A device that has
+        // the owner conversation sets it against what it knows itself:
+        // once it has seen the turn end, the copy is stale, and the refetch
+        // that event started will say so. A device without the
+        // conversation waits for the opening read before it claims any
+        // work at all. So does one whose stored state is not kept current
+        // (a phone on "For you only" hears no other session's turns start
+        // or end): there the journal's copy is the fresher of the two, and
+        // the re-read in `start()` keeps it so.
+        if ownerStateLive, ownerConvoID == item.originConvoID, ownerState.exists, let ownerSessionState {
+            return ownerSessionState == "running" ? .working : nil
+        }
+        return loadedCommentCount != nil ? .working : nil
+    }
+
+    /// Whether one of the user's replies on this item still waits on the
+    /// agent's busy queue: its card has had no release. A Send now or
+    /// Cancel tapped here is still waiting until the bridge's release
+    /// arrives.
+    private var hasWaitingReply: Bool {
+        queuedReplies.values.contains { state in
+            switch state {
+            case .queued, .sendFailed, .sending, .cancelling: return true
+            case .cancelled, .notDelivered: return false
             }
-            return loadedCommentCount != nil ? .working : nil
         }
     }
 
@@ -310,6 +453,13 @@ public final class ItemDetailViewModel {
     /// its stream has delivered.
     private var ownerSessionState: String?
     private var ownerSessionTask: Task<Void, Never>?
+    /// Whether `ownerSessionState` follows the journal as it changes
+    /// (`SessionStateLiveness`). `false` until the answer arrives, so a
+    /// stale state never hides the journal's copy in between; always
+    /// `true` without a source to ask.
+    private var ownerStateLive = true
+    private let sessionLiveness: (any SessionStateLiveness)?
+    private var ownerLivenessTask: Task<Void, Never>?
     /// Counts `queued` states that have run out, so `workingIndicator`
     /// is read again when one does.
     private var workingLapses = 0
@@ -359,7 +509,49 @@ public final class ItemDetailViewModel {
     /// fails the attempt that started it, never a later tap on the same reply.
     private var sendNowAttempts: [String: UUID] = [:]
 
+    /// Queued replies whose card can be edited from here
+    /// (`ItemQueuedReplies.editable`).
+    public private(set) var editableQueuedReplies: Set<String> = []
+    /// The queued reply being edited in the reply box, held on the agent's
+    /// queue until the edited reply is sent or the edit is cancelled.
+    public private(set) var editingQueuedReplyID: String? {
+        didSet { saveBox(); if editingQueuedReplyID == nil { releaseHeldReply() } }
+    }
+    /// What the reply box held before Edit put the reply's text in it.
+    private var preEditDraft = "" { didSet { saveBox() } }
+    /// Whether Edit has put the reply's text in the box yet: not while its
+    /// hold is still on its way.
+    private var editTextInBox = false
+    /// The cancelled reply the text in the reply box is an edit of: the
+    /// next reply sent stands in for it (`replaces`), so the thread shows
+    /// one reply, not the cancelled copy and its edit. Set once an edited
+    /// reply's original is withdrawn, and by Edit and resend.
+    public private(set) var replacingCommentID: String? {
+        didSet { if replacingCommentID == nil { releaseHeldReply() } }
+    }
+
+    /// The cancelled replies an edit stands in for, whether that edit has
+    /// reached the journal, waits in the outbox or is still being queued.
+    public var replacedCommentIDs: Set<String> {
+        Set(comments.compactMap(\.replaces) + pendingComments.compactMap(\.commentReplaces)
+            + sendingReplies.compactMap(\.replaces))
+    }
+
+    /// `loadedCommentCount` in `threadComments`' terms, for the hosts that
+    /// show that list.
+    public var threadLoadedCommentCount: Int? {
+        loadedCommentCount.map { max(0, $0 - (comments.count - threadComments.count)) }
+    }
+
+    /// The thread as it is shown: `comments` without the cancelled replies
+    /// an edit replaced.
+    public var threadComments: [TrackerComment] {
+        ItemQueuedReplies.hidingReplaced(comments, replaced: replacedCommentIDs)
+    }
+
     private func refreshQueuedReplies() {
+        let editable = ItemQueuedReplies.editable(rows: queuedRows, itemID: itemID)
+        if editable != editableQueuedReplies { editableQueuedReplies = editable }
         let derived = ItemQueuedReplies.derive(rows: queuedRows, itemID: itemID)
         // A release (or the card vanishing) settles any tap made here.
         queuedTransient = queuedTransient.filter { id, _ in
@@ -368,6 +560,158 @@ public final class ItemDetailViewModel {
         }
         let next = derived.merging(queuedTransient) { _, transient in transient }
         if next != queuedReplies { queuedReplies = next }
+        // The reply being edited left the queue some other way (sent from
+        // the conversation, or its hold timed out and it went): the edit
+        // is now just text in the box, and sending it would be a new reply.
+        if let editing = editingQueuedReplyID {
+            switch next[editing] {
+            case .queued, .sendFailed: break
+            case .cancelled:
+                // Cancelled from the conversation or another device: it was
+                // withdrawn all the same, so the edit still takes its place.
+                // Its text goes in the box in the same step when Edit had not
+                // got that far, so a Send can never replace it with
+                // whatever was typed before.
+                let original = comments.first(where: { $0.id == editing })?.body ?? ""
+                if !editTextInBox { restoreToDraft(original) }
+                // A reply that was files alone has put nothing in the box,
+                // so there is no edit to take its place. Set before the edit
+                // ends, so a reply held aside stays apart from the edit.
+                if editTextInBox || !original.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    replacingCommentID = editing
+                }
+                editingQueuedReplyID = nil
+                error = "That reply was cancelled before the edit was sent. Your edit is still in the reply box."
+            default:
+                editingQueuedReplyID = nil
+                error = "That reply left the queue before the edit was sent. Your edit is still in the reply box."
+            }
+        }
+    }
+
+    /// Edit on a reply waiting on the busy queue: hold it there, then put
+    /// its text in the reply box (what was typed there comes back on
+    /// Cancel edit). Sending the reply replaces the original.
+    public func editQueuedReply(commentID: String) async {
+        guard editingQueuedReplyID == nil, editableQueuedReplies.contains(commentID),
+              let comment = comments.first(where: { $0.id == commentID }), let queuedRelease else { return }
+        let target: (convoID: String, seq: Int64)
+        switch queuedReplies[commentID] {
+        case .queued(let c, let s, _), .sendFailed(let c, let s, _, _): target = (c, s)
+        default: return
+        }
+        // Marked as being edited at the tap, so its Send now and Cancel go
+        // away while the hold is on its way and can't send the original.
+        editingQueuedReplyID = commentID
+        editTextInBox = false
+        preEditDraft = draft
+        do {
+            try await queuedRelease.sendQueuedRelease(convoID: target.convoID, targetSeq: target.seq,
+                                                      choice: ItemQueuedReplies.editChoice)
+        } catch {
+            if editingQueuedReplyID == commentID { editingQueuedReplyID = nil }
+            self.error = "Couldn't hold that reply for editing. Try again."
+            return
+        }
+        // Released (or the edit cancelled) while the hold was on its way.
+        // (A cancel from elsewhere has already put its text in the box.)
+        guard editingQueuedReplyID == commentID else { return }
+        switch queuedReplies[commentID] {
+        case .queued, .sendFailed: break
+        default:
+            editingQueuedReplyID = nil
+            return
+        }
+        draft = comment.body
+        editTextInBox = true
+    }
+
+    /// Cancel edit: the held reply goes as it was, and the reply box gets
+    /// back what was typed before Edit.
+    public func cancelQueuedReplyEdit() async {
+        guard let commentID = editingQueuedReplyID else { return }
+        // What was typed before Edit first, so a reply held during the edit
+        // joins that, not the edit text it replaces.
+        draft = preEditDraft
+        preEditDraft = ""
+        editingQueuedReplyID = nil
+        guard let queuedRelease else { return }
+        let target: (convoID: String, seq: Int64)
+        switch queuedReplies[commentID] {
+        case .queued(let c, let s, _), .sendFailed(let c, let s, _, _): target = (c, s)
+        default: return
+        }
+        do {
+            try await queuedRelease.sendQueuedRelease(convoID: target.convoID, targetSeq: target.seq,
+                                                      choice: ItemQueuedReplies.editCancelChoice)
+        } catch {
+            self.error = "Couldn't release that reply. It goes as it was within a few minutes."
+        }
+    }
+
+    /// Sending an edited reply: cancel the held original first, and wait
+    /// for the bridge's `cancel` release, which is what withdraws it, before
+    /// the edit goes. Posting on the strength of the request alone could
+    /// leave both replies to reach the agent if the cancel never lands.
+    /// Returns a failure's message, leaving the edit in the reply box and
+    /// the reply still being edited, so Send can be tried again.
+    private func withdrawEditedOriginal() async -> String? {
+        guard let commentID = editingQueuedReplyID else { return nil }
+        let target: (convoID: String, seq: Int64, sendOne: Bool)
+        switch queuedReplies[commentID] {
+        case .queued(let c, let s, let o), .sendFailed(let c, let s, let o, _): target = (c, s, o)
+        default:
+            editingQueuedReplyID = nil
+            return "That reply left the queue before the edit was sent. Your edit is still in the reply box."
+        }
+        guard let queuedRelease else { return "Couldn't replace the queued reply." }
+        busyCount += 1
+        defer { busyCount -= 1 }
+        do {
+            try await queuedRelease.sendQueuedRelease(convoID: target.convoID, targetSeq: target.seq,
+                                                      choice: ItemQueuedReplies.cancelChoice)
+        } catch {
+            return "Couldn't replace the queued reply. Try again."
+        }
+        // Not "being edited" while the cancel settles: its release would
+        // otherwise read as the reply leaving the queue mid-edit.
+        editingQueuedReplyID = nil
+        let attempt = UUID()
+        sendNowAttempts[commentID] = attempt
+        queuedTransient[commentID] = .cancelling
+        refreshQueuedReplies()
+        let deadline = ContinuousClock.now.advanced(by: sendNowConfirmTimeout)
+        while true {
+            switch ItemQueuedReplies.derive(rows: queuedRows, itemID: itemID)[commentID] {
+            case .cancelled?:
+                // Withdrawn: the edit replaces it, in the thread too.
+                preEditDraft = ""
+                replacingCommentID = commentID
+                return nil
+            case .notDelivered?:
+                // Never going to be delivered, but not withdrawn: the edit
+                // goes as a reply of its own.
+                preEditDraft = ""
+                return nil
+            case nil:
+                // Delivered after all (sent from the conversation first).
+                return "That reply reached the agent before the edit was sent. Your edit is still in the reply box."
+            default:
+                break
+            }
+            if ContinuousClock.now >= deadline || sendNowAttempts[commentID] != attempt { break }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        // Unconfirmed: the original may still be queued (and held), so the
+        // edit must not go yet.
+        if queuedTransient[commentID] == .cancelling {
+            queuedTransient[commentID] = .sendFailed(
+                convoID: target.convoID, targetSeq: target.seq, offersSendOne: target.sendOne,
+                reason: "The session hasn't confirmed the cancel. Try again, or check the conversation.")
+        }
+        editingQueuedReplyID = commentID
+        refreshQueuedReplies()
+        return "The session hasn't confirmed it replaced the queued reply. Your edit is still in the reply box; try again."
     }
 
     /// Follows the origin conversation's queue cards — the conversation the
@@ -487,8 +831,13 @@ public final class ItemDetailViewModel {
                 : "Couldn't cancel that reply. Try again."
             return
         }
-        // A queued tap's body is just its button's label, nothing to edit.
-        if row.commentAction == nil, let body = row.commentBody { restoreToDraft(body) }
+        // A queued tap's body is just its button's label, and a queued
+        // multi-select answer's just its labels: nothing to edit.
+        if row.commentAction == nil, row.commentSelected == nil, let body = row.commentBody {
+            restoreToDraft(body)
+            // Still an edit of the reply it stood in for.
+            if replacingCommentID == nil { replacingCommentID = row.commentReplaces }
+        }
         // An earlier attempt that failed on this side may still have reached
         // the journal: refetch, so a reply that landed shows in the thread
         // now rather than whenever the item next refreshes.
@@ -497,8 +846,8 @@ public final class ItemDetailViewModel {
 
     /// Edit and resend on a reply that never reached the agent (cancelled,
     /// or its session ended first): its text goes into the reply box to
-    /// edit and send as a new reply. The original stays in the thread,
-    /// marked as not sent.
+    /// edit and send. A cancelled reply's resend takes its place in the
+    /// thread; one whose session ended stays, marked as not sent.
     public func editAndResend(commentID: String) {
         switch queuedReplies[commentID] {
         case .cancelled, .notDelivered: break
@@ -506,6 +855,13 @@ public final class ItemDetailViewModel {
         }
         guard let comment = comments.first(where: { $0.id == commentID }) else { return }
         restoreToDraft(comment.body)
+        // A cancelled reply was withdrawn, so its resend can stand in for
+        // it. One whose session ended is still the agent's to read.
+        // Only with its text in the box to send: a reply that was files
+        // alone puts nothing there, and must not be replaced by whatever
+        // is typed next.
+        let hasText = !comment.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        if queuedReplies[commentID] == .cancelled, hasText { replacingCommentID = commentID }
     }
 
     /// Puts a withdrawn reply's text into the reply box — after whatever is
@@ -549,6 +905,14 @@ public final class ItemDetailViewModel {
     public func start() {
         cancelSubscriptions()
         isStopped = false
+        if unsentReplies != nil, hasStopped {
+            // The box was saved when this stopped, and may have changed
+            // since (a reply that failed meanwhile went there).
+            loadedBox = false
+            loadSavedBox()
+            loadedBox = true
+        }
+        unsentReplies?.register(self, for: unsentPlace)
         let id = itemID
         tasks.append(Task { [weak self] in
             guard let s = self?.store.itemStream(id: id) else { return }
@@ -556,6 +920,7 @@ public final class ItemDetailViewModel {
                 guard let self, !Task.isCancelled else { return }
                 self.item = v
                 self.settleEnqueueingAction(with: v)
+                self.settleEnqueueingSelections(item: v)
                 self.subscribeConsentRows()
                 self.subscribeQueuedRows()
                 self.subscribeContext()
@@ -563,6 +928,29 @@ public final class ItemDetailViewModel {
             }
         })
         subscribeComments()
+        // A change that reached this device only through a list read (a
+        // catch-up, or the background) brought the item row, not its
+        // thread: refetch it.
+        tasks.append(Task { [weak self] in
+            guard let deferred = await self?.sync.deferredItemsRead() else { return }
+            for await ids in deferred where ids.contains(id) {
+                guard let self, !Task.isCancelled else { return }
+                await self.sync.refreshItem(id: id)
+            }
+        })
+        // While the item shows its session working, re-read it now and
+        // then: a phone on "For you only" does not hear the session start
+        // and stop (`subscribeOwner`), so the indicator would otherwise
+        // stay up until the item changes or the page is opened again.
+        tasks.append(Task { [weak self] in
+            while !Task.isCancelled {
+                try? await Task.sleep(for: self?.workingRecheckInterval ?? .seconds(30))
+                guard let self, !Task.isCancelled else { return }
+                guard self.item?.working != nil, AppActivity.shared.isActive else { continue }
+                if let origin = self.contextOriginID { self.checkOwnerLiveness(origin) }
+                await self.sync.refreshItem(id: id)
+            }
+        })
         tasks.append(Task { [weak self] in
             guard let s = self?.store.itemOutboxStream(itemID: id) else { return }
             for await v in s {
@@ -570,6 +958,7 @@ public final class ItemDetailViewModel {
                 self.pendingComments = v
                 self.settleEnqueueingAction(outbox: v)
                 self.settleEnqueueingCommentActions(outbox: v)
+                self.settleEnqueueingSelections(outbox: v)
                 self.settleSendingReplies()
             }
         })
@@ -592,15 +981,37 @@ public final class ItemDetailViewModel {
         }
     }
 
+    /// How often an open item that shows its session working is re-read.
+    var workingRecheckInterval: Duration = .seconds(30)
+
     /// The item is closing (its view went away, or the Mac pane released
-    /// its slot): stop observing, and delete the reply's staged copies —
-    /// nothing will send them now, and they are our files to clean up.
+    /// its slot): stop observing. With an `UnsentReplyStore` the reply box
+    /// is already saved and stays for the next time the item opens;
+    /// without one nothing will send the staged copies now, so they are
+    /// deleted.
     public func stop() {
         onScreenHosts.removeAll()
         seen?.removeItem(itemID)
         cancelSubscriptions()
         isStopped = true
-        discardAttachments()
+        hasStopped = true
+        if let unsentReplies {
+            unsentReplies.unregister(self, for: unsentPlace)
+            // The box is on disk. Emptied here (unsaved: this has stopped)
+            // so a voice note this page still sends goes alone, never
+            // re-sends what waits in the box, and never stands in for a
+            // queued reply this page was editing (that reply goes as it
+            // was once its hold lapses).
+            draft = ""
+            stagedAttachments = []
+            heldDuringEdit = UnsentReply()
+            editingQueuedReplyID = nil
+            editTextInBox = false
+            preEditDraft = ""
+            replacingCommentID = nil
+        } else {
+            discardAttachments()
+        }
         // Safety: nothing will settle them once the streams are gone.
         sendingReplies = []
     }
@@ -623,6 +1034,7 @@ public final class ItemDetailViewModel {
         contextTask?.cancel(); contextTask = nil
         ownerTask?.cancel(); ownerTask = nil
         ownerSessionTask?.cancel(); ownerSessionTask = nil; ownerSessionState = nil
+        ownerLivenessTask?.cancel(); ownerLivenessTask = nil
         workingLapseTask?.cancel(); workingLapseTask = nil; workingLapseDate = nil
         contextSubscribed = false; contextOriginID = nil
         commentConvosTask?.cancel(); commentConvosTask = nil; commentConvoIDs = []
@@ -637,6 +1049,7 @@ public final class ItemDetailViewModel {
                 guard let self, !Task.isCancelled else { return }
                 self.comments = v
                 self.settleEnqueueingCommentActions(with: v)
+                self.settleEnqueueingSelections(thread: v)
                 self.refreshSpawnConsent()
                 self.settleSendingReplies()
             }
@@ -750,12 +1163,19 @@ public final class ItemDetailViewModel {
         spawnTransient = .sending
         refreshSpawnConsent()
         do {
-            try await agentSpawn.answerAgentSpawn(requestID: consent.requestID, decision: approve ? .approve : .deny)
+            let request = consent.request
+            try await agentSpawn.answerAgentSpawn(
+                SpawnAsk(requestID: consent.requestID, targetDeviceID: request?.targetDeviceID,
+                         workdir: request?.workdir, task: request?.task, headline: request?.headline),
+                decision: approve ? .approve : .deny)
             spawnTransient = .resolved(approve
                 ? .approved(requestID: consent.requestID)
                 : SpawnOutcome(requestID: consent.requestID, outcome: SpawnOutcome.Kind.declined.rawValue))
             await sync.refreshItem(id: itemID)
         } catch is CancellationError {
+            spawnTransient = nil
+        } catch ApprovalKeyFailure.cancelled {
+            // Backed out of the approval: the card is answerable again.
             spawnTransient = nil
         } catch JournalAPIError.conflict {
             spawnTransient = .resolved(.expired(requestID: consent.requestID))
@@ -843,38 +1263,64 @@ public final class ItemDetailViewModel {
     /// turn. Returns `nil` once queued, or the failure's message with
     /// everything already back in the composer for its caller to report.
     private func sendReply(leading note: LeadingVoiceNote?) async -> String? {
+        // An edit being sent holds back any reply that comes back meanwhile
+        // until the send has settled (`heldDuringEdit`).
+        let sendsAnEdit = editingQueuedReplyID != nil || replacingCommentID != nil
+        if sendsAnEdit { editSendsInFlight += 1 }
+        defer {
+            if sendsAnEdit { editSendsInFlight -= 1 }
+            releaseHeldReply()
+        }
+        // An edited queued reply (typed or spoken) replaces the held
+        // original, so the original is withdrawn first; if that fails the
+        // reply stays here, the note back in the tray.
+        if editingQueuedReplyID != nil, let failure = await withdrawEditedOriginal() {
+            if let note { restoreUnsent([note.attachment], text: "", note: note, localID: "") }
+            return failure
+        }
         let text = draft.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = (note.map { [$0.attachment] } ?? []) + stagedAttachments
         busyCount += 1
         defer { busyCount -= 1 }
         let pending = draft
         let localID = UUID().uuidString
+        let replaces = replacingCommentID
+        replacingCommentID = nil
         draft = ""
         stagedAttachments = []
-        sendingReplies.append(SendingReply(localID: localID, body: text, attachmentCount: attachments.count))
+        // Kept on disk until it is queued or back in a box: if the app
+        // stops while it uploads, the next launch puts it back.
+        unsentReplies?.beginSend(localID, UnsentReply(text: pending, attachments: attachments),
+                                 for: unsentPlace, epoch: unsentEpoch)
+        // The reply it stands in for leaves the thread, so its files go
+        // with the edit: already uploaded, they are named again, not re-sent.
+        let carried = replaces.flatMap { id in comments.first { $0.id == id } }?.attachments ?? []
+        sendingReplies.append(SendingReply(localID: localID, body: text, attachmentCount: carried.count + attachments.count, replaces: replaces))
         var uploaded: [TrackerAttachment] = []
         do {
             for a in attachments {
-                let url = a.url
-                let data = try await Task.detached(priority: .userInitiated) { try Data(contentsOf: url) }.value
-                let ref = try await api.uploadMedia(data, contentType: a.mimeType)
-                uploaded.append(TrackerAttachment(blobRef: ref, mime: a.mimeType, name: a.filename, size: Int64(data.count)))
+                // Streamed from the staged file: a 100 MB video is never read into memory.
+                let ref = try await api.uploadMedia(fileAt: a.url, contentType: a.mimeType)
+                uploaded.append(TrackerAttachment(blobRef: ref, mime: a.mimeType, name: a.filename, size: Int64(a.sizeBytes)))
             }
         } catch {
             restoreUnsent(attachments, text: pending, note: note, localID: localID)
+            restoreReplacing(replaces, with: pending)
             return "Couldn't upload an attachment: \(error.localizedDescription)"
         }
         // Returns once the outbox row is durable; delivery is the drain's.
-        let queued = await sync.queueComment(itemID: itemID, localID: localID, body: text, attachments: uploaded)
+        let queued = await sync.queueComment(itemID: itemID, localID: localID, body: text, attachments: carried + uploaded, replaces: replaces)
         guard queued else {
             // Nothing was queued (sync stopped, or the local write failed):
             // the reply comes back whole — text and tray, staged copies
             // intact — as on an upload failure. Its uploaded blobs are
             // orphaned; a retry uploads again.
             restoreUnsent(attachments, text: pending, note: note, localID: localID)
+            restoreReplacing(replaces, with: pending)
             return "Couldn't queue your reply."
         }
         attachments.forEach { $0.deleteStagedCopy() }
+        unsentReplies?.endSend(localID, for: unsentPlace, epoch: unsentEpoch)
         // The sending row stays until the thread can show the reply itself.
         if let index = sendingReplies.firstIndex(where: { $0.localID == localID }) {
             sendingReplies[index].isQueued = true
@@ -883,15 +1329,36 @@ public final class ItemDetailViewModel {
         return nil
     }
 
+    /// An edit that didn't go out is an edit again only when its own text
+    /// came back to the reply box: something typed meanwhile is a reply of
+    /// its own and must not take the cancelled reply's place.
+    private func restoreReplacing(_ replaces: String?, with pending: String) {
+        guard let replaces, replacingCommentID == nil, draft == pending else { return }
+        replacingCommentID = replaces
+    }
+
     /// Puts a reply that didn't go out back in the composer: its
     /// attachments at the front of the tray, ahead of anything attached
-    /// meanwhile, and its text unless something new has been typed. A
-    /// closed item has no tray to go back to: its staged copies are
-    /// deleted, and a leading voice note is moved back to the recorder's
-    /// file instead, for `VoiceNoteSession`'s Retry.
+    /// meanwhile, and its text unless something new has been typed.
+    ///
+    /// When this view model no longer shows the item (its page closed
+    /// while the reply uploaded), the reply goes to the item's saved box
+    /// instead (`UnsentReplyStore.giveBack`) — into the page showing the
+    /// item now, if one is, or onto disk for the next time it opens.
+    /// Without a store a closed item has no tray to go back to: its staged
+    /// copies are deleted, and a leading voice note is moved back to the
+    /// recorder's file instead, for `VoiceNoteSession`'s Retry.
     private func restoreUnsent(_ attachments: [StagedAttachment], text pending: String,
                                note: LeadingVoiceNote?, localID: String) {
         removeSendingReply(localID)
+        if let unsentReplies {
+            defer { unsentReplies.endSend(localID, for: unsentPlace, epoch: unsentEpoch) }
+            if isStopped || isStandIn || (!isLiveBox && unsentReplies.box(for: unsentPlace) != nil) {
+                unsentReplies.giveBack(UnsentReply(text: pending, attachments: attachments),
+                                       to: unsentPlace, epoch: unsentEpoch)
+                return
+            }
+        }
         if draft.isEmpty { draft = pending }
         guard isStopped else {
             stagedAttachments = attachments + stagedAttachments
@@ -909,12 +1376,12 @@ public final class ItemDetailViewModel {
     /// capped here (the Mac pane's old attach path enforced it); the check
     /// runs at attach time so an oversized file is refused while the user
     /// is still looking at what they picked, not at Send.
-    public nonisolated static let maxAttachmentBytes = 25 * 1024 * 1024
+    public nonisolated static let maxAttachmentBytes = AttachmentLimits.maxBytes
 
     /// The refusal for a file over `maxAttachmentBytes`, shared with the
     /// iOS host's pre-read check so both say the same thing.
     public nonisolated static func oversizeMessage(filename: String) -> String {
-        "\(filename) is larger than 25 MB and wasn't attached."
+        "\(filename) is larger than 100 MB and wasn't attached."
     }
 
     // MARK: Staged attachments
@@ -940,13 +1407,20 @@ public final class ItemDetailViewModel {
     /// flicker back to unselected and take a duplicate second tap
     /// (review, PR #242).
     private var enqueueingAction: String?
-    /// Whether the outbox stream has shown the in-flight tap's row — only
-    /// then does the row's later absence mean it left the outbox.
+    /// Whether the in-flight tap's row has been seen queued, by the outbox
+    /// stream or by `chooseAction`'s own read once the enqueue returned —
+    /// only then does the row's later absence mean it left the outbox.
     private var sawEnqueuedRow = false
 
     /// The action buttons to draw: the item's actions while it is open,
-    /// none once it is closed.
-    public var offeredActions: [String] { item?.offeredActions ?? [] }
+    /// none once it is closed. A spawn ask whose card is drawn answers on
+    /// the card's own buttons; the item's Approve and Decline (the same
+    /// answer on the journal) would only repeat them. Without the card the
+    /// item's own buttons answer it.
+    public var offeredActions: [String] {
+        if spawnConsent?.request != nil { return [] }
+        return item?.offeredActions ?? []
+    }
 
     /// Which offered action shows as chosen: a tap still on its way (in
     /// flight, then the newest queued one) outranks the journal's
@@ -974,9 +1448,24 @@ public final class ItemDetailViewModel {
     /// its way, and while another write is in flight (`isBusy` — a tap
     /// racing a close would reopen the item).
     public func chooseAction(_ label: String) async {
-        guard !isBusy, offeredActions.contains(label), label != selectedAction else { return }
+        // A multi-select question is answered with `sendSelection`.
+        guard !isBusy, item?.multiSelect != true, offeredActions.contains(label), label != selectedAction else { return }
         enqueueingAction = label
         sawEnqueuedRow = false
+        // A step-up item's tap is confirmed, signed and posted at once; it
+        // never waits in the outbox.
+        if let item, let sent = await sendSigned(item: item, comment: nil, label: label) {
+            if let fresh = try? store.item(id: itemID) {
+                self.item = fresh
+                subscribeConsentRows()
+                refreshSpawnConsent()
+            }
+            // Sent: the marker stays until the item stream shows the
+            // choice, as for a queued tap (a snapshot from before the tap
+            // can still arrive). Not sent: the button is free again.
+            if !sent, enqueueingAction == label { enqueueingAction = nil }
+            return
+        }
         await sync.enqueueComment(itemID: itemID, localID: UUID().uuidString, body: label, attachments: [], action: label, replyTo: nil)
         // Take the store's answer now rather than waiting on the streams:
         // the row still queued (offline) or the item the posted tap
@@ -999,6 +1488,7 @@ public final class ItemDetailViewModel {
         // queued row, no recorded choice — clears it now.
         // A refused tap is not on its way: it lets go too.
         let queued = rows?.contains { !$0.isRejected && $0.commentAction == label && $0.commentReplyTo == nil } ?? false
+        if queued, enqueueingAction == label { sawEnqueuedRow = true }
         if !queued, fresh?.chosenAction != label, enqueueingAction == label { enqueueingAction = nil }
     }
 
@@ -1009,14 +1499,20 @@ public final class ItemDetailViewModel {
     /// A queued tap leaves the outbox either posted — the item carrying
     /// the choice is written in the same transaction as the row's delete —
     /// or dropped as poison, which writes no item (Bugbot, PR #242). Once
-    /// the stream has shown the row and then stops showing it, the store's
+    /// the row has been seen and a snapshot stops showing it, the store's
     /// item says which: confirmed, or gone, and the marker yields either way.
+    /// The store is asked first whether the row has really gone: on a pool
+    /// the stream coalesces commits, so the snapshot that first lacks the
+    /// row may be one from before the enqueue, or may be the only one after
+    /// a queue-and-drop the stream never showed the row for.
     private func settleEnqueueingAction(outbox rows: [ItemOutboxRecord]) {
         guard let pending = enqueueingAction else { return }
         // A refused row stays in the outbox but has left delivery: it
         // counts as gone, so the marker yields.
-        if rows.contains(where: { !$0.isRejected && $0.commentAction == pending && $0.commentReplyTo == nil }) { sawEnqueuedRow = true; return }
+        let isTap: (ItemOutboxRecord) -> Bool = { !$0.isRejected && $0.commentAction == pending && $0.commentReplyTo == nil }
+        if rows.contains(where: isTap) { sawEnqueuedRow = true; return }
         guard sawEnqueuedRow else { return }
+        if let stored = try? store.itemOutboxRows(itemID: itemID), stored.contains(where: isTap) { return }
         if let fresh = try? store.item(id: itemID) { item = fresh }
         enqueueingAction = nil
         sawEnqueuedRow = false
@@ -1036,7 +1532,8 @@ public final class ItemDetailViewModel {
     /// same reason and until the same kind of proof: the outbox row, or
     /// the asking comment carrying the choice.
     private var enqueueingCommentActions: [String: String] = [:]
-    /// The asking comments whose in-flight tap the outbox stream has shown.
+    /// The asking comments whose in-flight tap has been seen queued, by the
+    /// outbox stream or by `chooseCommentAction`'s own read.
     private var sawEnqueuedCommentRows: Set<String> = []
 
     /// Which label shows as chosen under each comment that offers buttons,
@@ -1063,11 +1560,18 @@ public final class ItemDetailViewModel {
     /// label the thread doesn't offer, for the one already chosen or on
     /// its way, on a closed item, and while another write is in flight.
     public func chooseCommentAction(commentID: String, label: String) async {
-        guard !isBusy, let item, let asking = comments.first(where: { $0.id == commentID }),
+        guard !isBusy, let item, let asking = comments.first(where: { $0.id == commentID }), !asking.multiSelect,
               asking.offeredActions(itemIsOpen: item.state == .open).contains(label),
               label != selectedCommentActions[commentID] else { return }
         enqueueingCommentActions[commentID] = label
         sawEnqueuedCommentRows.remove(commentID)
+        if let sent = await sendSigned(item: item, comment: asking, label: label) {
+            if let fresh = try? store.item(id: itemID) { self.item = fresh }
+            if let thread = try? store.comments(itemID: itemID) { comments = thread }
+            // As above: a sent tap's marker waits for the comments stream.
+            if !sent, enqueueingCommentActions[commentID] == label { clearEnqueueingCommentAction(commentID) }
+            return
+        }
         await sync.enqueueComment(itemID: itemID, localID: UUID().uuidString, body: label, attachments: [], action: label, replyTo: commentID)
         // The store's answer now, as in `chooseAction`: the row still
         // queued (offline), or the thread the posted tap updated — the
@@ -1087,7 +1591,26 @@ public final class ItemDetailViewModel {
         // nowhere — no queued row, no recorded choice — clears now.
         let queued = rows?.contains { !$0.isRejected && $0.commentAction == label && $0.commentReplyTo == commentID } ?? false
         let recorded = thread?.first { $0.id == commentID }?.chosenAction == label
+        if queued, enqueueingCommentActions[commentID] == label { sawEnqueuedCommentRows.insert(commentID) }
         if !queued, !recorded, enqueueingCommentActions[commentID] == label { clearEnqueueingCommentAction(commentID) }
+    }
+
+    /// Sends a tap that needs a signature. `nil` when no signature applies
+    /// and the outbox should take it; otherwise whether it was sent (not
+    /// sent: cancelled, or refused with `error` saying why).
+    private func sendSigned(item: TrackerItem, comment: TrackerComment?, label: String) async -> Bool? {
+        // A spawn ask's task, as its card carries it: the only text a
+        // consent approval for it may be signed over.
+        let task = comment == nil ? spawnConsent?.request?.task : nil
+        switch await StepUpTap.send(item: item, comment: comment, label: label, verifiedText: task, chatAsks: chatAsks, api: api, sync: sync,
+                                    signer: approvalSigner) {
+        case .unsigned: return nil
+        case .sent: return true
+        case .cancelled: return false
+        case .failed(let message):
+            error = message
+            return false
+        }
     }
 
     private func clearEnqueueingCommentAction(_ commentID: String) {
@@ -1095,15 +1618,20 @@ public final class ItemDetailViewModel {
         sawEnqueuedCommentRows.remove(commentID)
     }
 
-    /// `settleEnqueueingAction(outbox:)` for the comment taps: once the
-    /// stream has shown a tap's row and then stops showing it, the row was
-    /// posted or dropped, and the store's thread says which.
+    /// `settleEnqueueingAction(outbox:)` for the comment taps: once a tap's
+    /// row has been seen and a snapshot stops showing it (the store
+    /// agreeing, for the same reason), the row was posted or dropped, and
+    /// the store's thread says which.
     private func settleEnqueueingCommentActions(outbox rows: [ItemOutboxRecord]) {
         var left = false
+        var stored: [ItemOutboxRecord]?
         for (commentID, pending) in enqueueingCommentActions {
-            if rows.contains(where: { !$0.isRejected && $0.commentAction == pending && $0.commentReplyTo == commentID }) {
+            let isTap: (ItemOutboxRecord) -> Bool = { !$0.isRejected && $0.commentAction == pending && $0.commentReplyTo == commentID }
+            if rows.contains(where: isTap) {
                 sawEnqueuedCommentRows.insert(commentID)
             } else if sawEnqueuedCommentRows.contains(commentID) {
+                if stored == nil { stored = (try? store.itemOutboxRows(itemID: itemID)) ?? [] }
+                if stored?.contains(where: isTap) == true { continue }
                 clearEnqueueingCommentAction(commentID)
                 left = true
             }
@@ -1119,6 +1647,177 @@ public final class ItemDetailViewModel {
         for (commentID, pending) in enqueueingCommentActions {
             guard let asking = thread.first(where: { $0.id == commentID }) else { continue }
             if asking.chosenAction == pending || !asking.actions.contains(pending) { clearEnqueueingCommentAction(commentID) }
+        }
+    }
+
+    // MARK: Multi-select answers
+
+    /// The labels ticked on each multi-select question but not sent yet,
+    /// keyed by asking comment id (`""` for the item's own question). A
+    /// question with no entry shows its latest answer ticked.
+    private var tickDrafts: [String: Set<String>] = [:]
+    /// The answers being enqueued right now, by question — held, as
+    /// `enqueueingAction` is, until the outbox row or the journal's
+    /// `chosen_actions` proves the answer, so the ticks never flick back.
+    private var enqueueingSelections: [String: [String]] = [:]
+    /// The questions whose in-flight answer has been seen queued.
+    private var sawEnqueuedSelectionRows: Set<String> = []
+
+    private static func selectionKey(_ commentID: String?) -> String { commentID ?? "" }
+    private static func commentID(ofSelectionKey key: String) -> String? { key.isEmpty ? nil : key }
+
+    /// The labels a multi-select question offers: the item's own when
+    /// `commentID` is `nil`, else that comment's. Empty for a one-tap
+    /// question, a closed item, and a spawn ask whose card answers it.
+    public func multiSelectLabels(commentID: String?) -> [String] {
+        guard let item else { return [] }
+        guard let commentID else { return item.multiSelect ? offeredActions : [] }
+        guard let asking = comments.first(where: { $0.id == commentID }), asking.multiSelect else { return [] }
+        return asking.offeredActions(itemIsOpen: item.state == .open)
+    }
+
+    /// The labels of a multi-select question's latest answer, in offered
+    /// order: one on its way (in flight, then the newest queued) outranks
+    /// the journal's `chosen_actions`, as a tap does. Labels the question
+    /// no longer offers are left out. Empty before any answer.
+    public func answeredSelection(commentID: String?) -> [String] {
+        let offered = multiSelectLabels(commentID: commentID)
+        guard !offered.isEmpty else { return [] }
+        let queued = pendingComments.last(where: { !$0.isRejected && $0.commentSelected != nil && $0.commentReplyTo == commentID })?
+            .commentSelected
+        let recorded = commentID == nil ? item?.chosenActions : comments.first(where: { $0.id == commentID })?.chosenActions
+        for candidate in [enqueueingSelections[Self.selectionKey(commentID)], queued, recorded] {
+            guard let candidate else { continue }
+            let kept = offered.filter(candidate.contains)
+            if !kept.isEmpty { return kept }
+        }
+        return []
+    }
+
+    /// What a multi-select question draws, or `nil` for any other.
+    public func multiSelectState(commentID: String?) -> ItemMultiSelectState? {
+        let offered = multiSelectLabels(commentID: commentID)
+        guard !offered.isEmpty else { return nil }
+        let answered = Set(answeredSelection(commentID: commentID))
+        let ticked = (tickDrafts[Self.selectionKey(commentID)] ?? answered).intersection(offered)
+        return ItemMultiSelectState(labels: offered, ticked: ticked, answered: answered,
+                                    canSend: !isBusy && !ticked.isEmpty && ticked != answered)
+    }
+
+    /// The item's own multi-select question, or `nil`.
+    public var itemMultiSelect: ItemMultiSelectState? { multiSelectState(commentID: nil) }
+
+    /// Each follow-up comment's multi-select question, by comment id.
+    public var commentMultiSelects: [String: ItemMultiSelectState] {
+        var states: [String: ItemMultiSelectState] = [:]
+        for comment in comments where comment.multiSelect {
+            if let state = multiSelectState(commentID: comment.id) { states[comment.id] = state }
+        }
+        return states
+    }
+
+    /// Ticks or unticks one label of a multi-select question. Nothing is
+    /// sent until `sendSelection`; ticking back to the latest answer drops
+    /// the edit.
+    public func toggleTick(_ label: String, commentID: String?) {
+        guard let state = multiSelectState(commentID: commentID), state.labels.contains(label) else { return }
+        var ticked = state.ticked
+        if ticked.contains(label) { ticked.remove(label) } else { ticked.insert(label) }
+        tickDrafts[Self.selectionKey(commentID)] = ticked == state.answered ? nil : ticked
+    }
+
+    /// Ticks every label of a multi-select question (`all` true), or
+    /// unticks them all. Like `toggleTick`, nothing is sent, and landing on
+    /// the latest answer drops the edit.
+    public func setAllTicked(_ all: Bool, commentID: String?) {
+        guard let state = multiSelectState(commentID: commentID) else { return }
+        let ticked: Set<String> = all ? Set(state.labels) : []
+        tickDrafts[Self.selectionKey(commentID)] = ticked == state.answered ? nil : ticked
+    }
+
+    /// Sends the ticked labels as the answer to a multi-select question —
+    /// `selected`, with `reply_to` for a follow-up comment's — through the
+    /// same offline-safe outbox as a tap. The labels go in offered order
+    /// and, as the body, joined the way the journal joins them, so the
+    /// answer reads the same while it waits. Ignored while Send is not
+    /// live (nothing ticked, the answer unchanged, a write in flight).
+    public func sendSelection(commentID: String?) async {
+        guard let state = multiSelectState(commentID: commentID), state.canSend else { return }
+        // The journal never pairs multi-select with step-up; should a
+        // step-up question ever carry it, refuse rather than send an
+        // answer unsigned.
+        let asking = commentID.flatMap { id in comments.first { $0.id == id } }
+        if item?.stepUp == true || asking?.stepUp == true {
+            error = "This answer needs a signature from your approval key, which multi-select answers can't carry."
+            return
+        }
+        let key = Self.selectionKey(commentID)
+        let labels = state.labels.filter(state.ticked.contains)
+        enqueueingSelections[key] = labels
+        sawEnqueuedSelectionRows.remove(key)
+        tickDrafts[key] = nil
+        await sync.enqueueSelection(itemID: itemID, localID: UUID().uuidString, selected: labels,
+                                    body: labels.joined(separator: ", "), replyTo: commentID)
+        // The store's answer now, as after a tap: the row still queued, or
+        // the item / thread the posted answer updated.
+        let rows = try? store.itemOutboxRows(itemID: itemID)
+        if let rows { pendingComments = rows }
+        let fresh = try? store.item(id: itemID)
+        if let fresh { item = fresh }
+        let thread = try? store.comments(itemID: itemID)
+        if let thread { comments = thread }
+        let queued = rows?.contains(where: Self.isSelectionRow(labels, commentID: commentID)) ?? false
+        let recorded = commentID == nil ? fresh?.chosenActions : thread?.first(where: { $0.id == commentID })?.chosenActions
+        if queued, enqueueingSelections[key] == labels { sawEnqueuedSelectionRows.insert(key) }
+        if !queued, Set(recorded ?? []) != Set(labels), enqueueingSelections[key] == labels { clearEnqueueingSelection(key) }
+    }
+
+    private static func isSelectionRow(_ labels: [String], commentID: String?) -> (ItemOutboxRecord) -> Bool {
+        { !$0.isRejected && $0.commentSelected == labels && $0.commentReplyTo == commentID }
+    }
+
+    private func clearEnqueueingSelection(_ key: String) {
+        enqueueingSelections[key] = nil
+        sawEnqueuedSelectionRows.remove(key)
+    }
+
+    /// Once an in-flight answer's row has been seen and has left the
+    /// outbox (the store agreeing), it was posted or dropped: the marker
+    /// yields, and the store's item and thread say which.
+    private func settleEnqueueingSelections(outbox rows: [ItemOutboxRecord]) {
+        guard !enqueueingSelections.isEmpty else { return }
+        var left = false
+        var stored: [ItemOutboxRecord]?
+        for (key, pending) in enqueueingSelections {
+            let isRow = Self.isSelectionRow(pending, commentID: Self.commentID(ofSelectionKey: key))
+            if rows.contains(where: isRow) {
+                sawEnqueuedSelectionRows.insert(key)
+            } else if sawEnqueuedSelectionRows.contains(key) {
+                if stored == nil { stored = (try? store.itemOutboxRows(itemID: itemID)) ?? [] }
+                if stored?.contains(where: isRow) == true { continue }
+                clearEnqueueingSelection(key)
+                left = true
+            }
+        }
+        guard left else { return }
+        if let fresh = try? store.item(id: itemID) { item = fresh }
+        if let thread = try? store.comments(itemID: itemID) { comments = thread }
+    }
+
+    /// The item's own answer is handed over once the item stream records
+    /// it, or dropped once the item stops offering one of its labels.
+    private func settleEnqueueingSelections(item fresh: TrackerItem?) {
+        guard let pending = enqueueingSelections[""] else { return }
+        let offered = fresh?.offeredActions ?? []
+        if Set(fresh?.chosenActions ?? []) == Set(pending) || !pending.allSatisfy(offered.contains) { clearEnqueueingSelection("") }
+    }
+
+    /// The same for each follow-up comment's answer, from the comments
+    /// stream. A snapshot without the asking comment proves nothing.
+    private func settleEnqueueingSelections(thread: [TrackerComment]) {
+        for (key, pending) in enqueueingSelections where !key.isEmpty {
+            guard let asking = thread.first(where: { $0.id == key }) else { continue }
+            if Set(asking.chosenActions) == Set(pending) || !pending.allSatisfy(asking.actions.contains) { clearEnqueueingSelection(key) }
         }
     }
 
@@ -1196,7 +1895,9 @@ public final class ItemDetailViewModel {
         guard let failure = await sendReply(leading: LeadingVoiceNote(attachment: staged, recording: url)) else {
             return nil
         }
-        return isStopped ? failure : "\(failure) — it's back in the reply."
+        // With a store the note is always back in the item's reply box,
+        // even when this page has closed.
+        return isStopped && unsentReplies == nil ? failure : "\(failure) — it's back in the reply."
     }
 
     /// The note alone, from the recorder's own file, which is deleted once
@@ -1227,6 +1928,22 @@ public final class ItemDetailViewModel {
         defer { busyCount -= 1 }
         do { try await op(); await sync.refreshItem(id: itemID) }
         catch { self.error = error.localizedDescription }
+    }
+}
+
+extension ItemDetailViewModel: UnsentReplyBox {
+    /// A reply an earlier page for this item couldn't send, back in this
+    /// box: its files ahead of the tray, its text after what is typed.
+    public func takeBack(_ reply: UnsentReply) {
+        // While Edit has a queued reply's text in the box, the returned
+        // reply is held aside, not sent with the edit (`heldDuringEdit`).
+        if isEditing {
+            heldDuringEdit = UnsentReplyStore.merge(reply, into: heldDuringEdit)
+            return
+        }
+        let merged = UnsentReplyStore.merge(reply, into: UnsentReply(text: draft, attachments: stagedAttachments))
+        draft = merged.text
+        stagedAttachments = merged.attachments
     }
 }
 
@@ -1275,9 +1992,20 @@ extension ItemDetailViewModel: AttachmentStaging {
             }.value
             switch staged {
             case .success(let attachment):
-                // The item closed while this was copying: nothing will
-                // show or send it.
-                if isStopped { attachment.deleteStagedCopy() } else { stagedAttachments.append(attachment) }
+                // The item closed (or another page took it over) while this
+                // was copying: it goes to the item's box, or, without a
+                // store, nothing will show or send it.
+                if let unsentReplies, unsentReplies.epoch != unsentEpoch {
+                    // Signed out while this was copying.
+                    attachment.deleteStagedCopy()
+                } else if !isStopped, !isStandIn,
+                          unsentReplies?.box(for: unsentPlace).map({ $0 === self }) ?? true {
+                    stagedAttachments.append(attachment)
+                } else if let unsentReplies {
+                    unsentReplies.giveBack(UnsentReply(attachments: [attachment]), to: unsentPlace, epoch: unsentEpoch)
+                } else {
+                    attachment.deleteStagedCopy()
+                }
             case .failure(let failure):
                 error = failure.message
             }

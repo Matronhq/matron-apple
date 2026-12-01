@@ -190,6 +190,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate, 
     let rowScanMemo = TimelineRowScanMemo()
     private let heights: TimelineHeightProvider
     private lazy var coalescer = FrameCoalescer { [weak self] in self?.sync() }
+    private var selectionAutoscroller: TimelineSelectionAutoscroller?
 
     private var contents: [String: TimelineRowContent] { session.contents }
     private var measurements: [String: TimelineMeasurement] = [:]
@@ -239,10 +240,12 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate, 
 
     func update(actions: ChatTimelineActions, environment: TimelineHostedEnvironment) {
         let linkHostChanged = factory.environment.conversationLinkHost !== environment.conversationLinkHost
+            || factory.environment.trackerNumberLinks?.titles !== environment.trackerNumberLinks?.titles
         factory.actions = actions
         factory.environment = environment
         measurer.factory = factory
-        // The pills' labels are read from the host: another host, other labels.
+        // The pills' labels and the tracker links' chips are read from the
+        // hosts: another host, other labels.
         if linkHostChanged { requestSync() }
     }
 
@@ -252,6 +255,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate, 
         // The session stores the position (Review F6) and latches torn down.
         session.tearDown()
         coalescer.invalidate()
+        selectionAutoscroller?.invalidate()
         cancelPrecompute()
         viewModel.endSeenReporting(surface: seenSurface)
         lastSeenRowIDs = nil
@@ -278,6 +282,15 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate, 
         collectionView.didAttachToWindow = { [weak self] in self?.resume() }
         view.addSubview(collectionView)
         self.collectionView = collectionView
+        selectionAutoscroller = TimelineSelectionAutoscroller(
+            scrollView: collectionView,
+            selectingTextView: { [weak collectionView] in
+                collectionView?.visibleCells.lazy.compactMap { ($0 as? TextMessageCell)?.selectingTextView }.first
+            },
+            // The selection drag stands in for the reader's finger: it
+            // leaves the tail like a drag does, and settles like one.
+            onScrollBegan: { [weak self] in self?.session.userDragBegan() },
+            onScrollEnded: { [weak self] in self?.session.userScrollSettled() })
         configureDataSource()
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) {
             (controller: ChatTimelineController, _: UITraitCollection) in
@@ -432,7 +445,9 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate, 
                 assertionFailure("text cell \(id) configured without a .text measurement")
                 return
             }
-            cell.configure(render: render, factory: self.factory) { [weak self] itemID in
+            cell.configure(render: render, factory: self.factory, onDiscard: { [weak self] itemID in
+                self?.viewModel.discardSend(itemID: itemID)
+            }) { [weak self] itemID in
                 self?.viewModel.retrySend(itemID: itemID)
             }
         }
@@ -469,10 +484,12 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate, 
     // MARK: Observation → apply
 
     private func observeViewModel() {
-        withObservationTracking { [viewModel, stripViewModel, linkHost = factory.environment.conversationLinkHost] in
+        withObservationTracking { [viewModel, stripViewModel, linkHost = factory.environment.conversationLinkHost,
+                                   linkTitles = factory.environment.trackerNumberLinks?.titles] in
             // A pill's title loading changes what the pill draws, and so
-            // the height of its row.
+            // the height of its row; so does a tracker link's chip.
             _ = linkHost?.titles
+            _ = linkTitles?.answers
             _ = viewModel.windowedRows
             _ = viewModel.activityLabel
             _ = viewModel.hasMultipleSenders
@@ -507,12 +524,14 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate, 
         observeViewModel()
         guard width > 0 else { return }
         let pillTitles = factory.environment.conversationLinkHost?.titles ?? [:]
+        let linkTitles = factory.environment.trackerNumberLinks?.titles
         let built = TimelineRowContentBuilder.build(TimelineRowSource(
             rows: viewModel.windowedRows,
             hasMultipleSenders: viewModel.hasMultipleSenders,
             children: stripViewModel.children,
             imagePixelSize: { [viewModel] url in viewModel.imagePixelSize(for: url) },
-            pillTitle: { pillTitles[$0] }), memo: rowScanMemo)
+            pillTitle: { pillTitles[$0] },
+            trackerLinks: { linkTitles?.lookups(for: $0) }), memo: rowScanMemo)
         if !built.droppedDuplicates.isEmpty {
             timelineLogger.breadcrumb("timeline dropped duplicate row ids \(built.droppedDuplicates.prefix(5).joined(separator: ","))")
         }

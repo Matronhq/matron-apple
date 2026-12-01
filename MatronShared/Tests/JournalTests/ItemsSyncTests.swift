@@ -62,6 +62,8 @@ private final class FakeItems: ItemsProviding, @unchecked Sendable {
     private var _blockNextItem = false
     private var _itemGate: CheckedContinuation<Void, Never>?
     private var _itemCalls = 0
+    /// Every id `item(id:)` was asked for, in order.
+    private var _itemIDsFetched: [String] = []
     /// Fix round 3: the gate for `listItems`, so a test can hold one
     /// `refresh(scope:)` open inside its network call and prove a second,
     /// concurrent refresh of the same scope joins it instead of issuing a
@@ -144,6 +146,7 @@ private final class FakeItems: ItemsProviding, @unchecked Sendable {
         cont?.resume()
     }
     var itemCalls: Int { lock.withLock { _itemCalls } }
+    var itemIDsFetched: [String] { lock.withLock { _itemIDsFetched } }
     func releaseItemGate() {
         let cont = lock.withLock { () -> CheckedContinuation<Void, Never>? in
             let c = _itemGate; _itemGate = nil; return c
@@ -208,6 +211,7 @@ private final class FakeItems: ItemsProviding, @unchecked Sendable {
         try Task.checkCancellation()
         let shouldGate = lock.withLock { () -> Bool in
             _itemCalls += 1
+            _itemIDsFetched.append(id)
             guard _blockNextItem else { return false }
             _blockNextItem = false
             return true
@@ -230,7 +234,7 @@ private final class FakeItems: ItemsProviding, @unchecked Sendable {
         return TrackerItem(id: "it_new", num: 9, kind: new.kind, title: new.title, originConvoID: new.convoID)
     }
     func updateItem(id: String, _ patch: ItemPatch) async throws -> TrackerItem { fatalError() }
-    func commentItem(id: String, body: String, attachments: [TrackerAttachment], action: String?, replyTo: String?, idempotencyKey: String?) async throws -> (item: TrackerItem, comment: TrackerComment) {
+    func commentItem(id: String, body: String, attachments: [TrackerAttachment], action: String?, replyTo: String?, idempotencyKey: String?) async throws -> (item: TrackerItem, comment: TrackerComment?) {
         try Task.checkCancellation()
         let shouldGate = lock.withLock { () -> Bool in
             guard _blockNextComment else { return false }
@@ -257,12 +261,126 @@ class ItemsSyncTests: XCTestCase {
     /// `ItemsSyncPoolTests` runs the whole suite again on a pool.
     class var writerKind: StoreWriterKind { .queue }
 
-    private func make(api: FakeItems, retryBase: TimeInterval = 2) throws -> (ItemsSync, JournalStore, AsyncStream<(convoID: String, marker: ItemMarkerEvent)>.Continuation, AsyncStream<SyncConnectionState>.Continuation) {
+    private func make(api: FakeItems, retryBase: TimeInterval = 2,
+                      reconcileInterval: TimeInterval? = 6 * 60 * 60,
+                      listPacer: RefreshPacer = RefreshPacer(interval: .seconds(30), activity: AppActivity())) throws -> (ItemsSync, JournalStore, AsyncStream<(convoID: String, marker: ItemMarkerEvent)>.Continuation, AsyncStream<SyncConnectionState>.Continuation) {
         let store = try makeTestStore(Self.writerKind)
         let (markers, mc) = AsyncStream<(convoID: String, marker: ItemMarkerEvent)>.makeStream()
         let (states, sc) = AsyncStream<SyncConnectionState>.makeStream()
-        let sync = ItemsSync(api: api, store: store, markers: { markers }, connectionStates: { states }, retryBase: retryBase)
+        let sync = ItemsSync(api: api, store: store, markers: { markers }, connectionStates: { states }, retryBase: retryBase,
+                             reconcileInterval: reconcileInterval, listPacer: listPacer)
         return (sync, store, mc, sc)
+    }
+
+    private func marker(_ id: String) -> (convoID: String, marker: ItemMarkerEvent) {
+        (convoID: "c1", marker: ItemMarkerEvent(itemID: id, num: 1, kind: .task, title: "T", action: .commented, by: .user))
+    }
+
+    // MARK: Reconnect and catch-up pacing
+
+    func testMarkersReplayedInACatchUpAreCoveredByOneListRead() async throws {
+        let api = FakeItems()
+        api.detail["it_1"] = (item("it_1", num: 1, updated: 5), [])
+        api.detail["it_2"] = (item("it_2", num: 2, updated: 6), [])
+        let (sync, _, markers, states) = try make(api: api, reconcileInterval: nil)
+        await sync.start()
+        states.yield(.catchingUp)
+        try await waitUntil { api.listQueries.count == 1 }
+        markers.yield(marker("it_1"))
+        markers.yield(marker("it_2"))
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(api.itemCalls, 0, "a replayed marker is not fetched on its own")
+        states.yield(.running)
+        try await waitUntil { api.listQueries.count == 2 }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(api.itemCalls, 0)
+        XCTAssertEqual(api.listQueries.count, 2, "one list read when the catch-up ends covers them")
+    }
+
+    func testAReconnectRightAfterTheReturnReadDoesNotReadAgain() async throws {
+        let api = FakeItems()
+        let (sync, _, _, states) = try make(api: api, reconcileInterval: nil)
+        await sync.start()
+        await sync.refreshOnReturn()
+        XCTAssertEqual(api.listQueries.count, 1)
+        states.yield(.catchingUp)
+        states.yield(.running)
+        try? await Task.sleep(nanoseconds: 150_000_000)
+        XCTAssertEqual(api.listQueries.count, 1, "the catch-up does not repeat the read the return just made")
+    }
+
+    func testAnAlreadyCaughtUpSocketReadsTheListWhenNothingReadItRecently() async throws {
+        let api = FakeItems()
+        let (sync, _, _, states) = try make(api: api, reconcileInterval: nil)
+        await sync.start()
+        states.yield(.running)
+        try await waitUntil { api.listQueries.count == 1 }
+    }
+
+    func testInTheBackgroundOnlyAChangedListIsRead() async throws {
+        let api = FakeItems()
+        api.detail["it_1"] = (item("it_1", num: 1, updated: 5), [])
+        let activity = AppActivity(active: false)
+        let (sync, _, markers, states) = try make(api: api, reconcileInterval: nil, listPacer: RefreshPacer(interval: .seconds(30), activity: activity))
+        await sync.start()
+        states.yield(.catchingUp)
+        states.yield(.running)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(api.listQueries.count, 0, "a wake with nothing new reads nothing")
+        states.yield(.catchingUp)
+        markers.yield(marker("it_1"))
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        states.yield(.running)
+        try await waitUntil { api.listQueries.count == 1 }
+        XCTAssertEqual(api.itemCalls, 0)
+    }
+
+    func testItemsChangedInACatchUpArePublishedOnceTheListHasCoveredThem() async throws {
+        let api = FakeItems()
+        let (sync, _, markers, states) = try make(api: api, reconcileInterval: nil)
+        await sync.start()
+        let stream = await sync.deferredItemsRead()
+        let deferred = Task { await firstValue(of: stream) }
+        states.yield(.catchingUp)
+        try await waitUntil { api.listQueries.count == 1 }
+        markers.yield(marker("it_1"))
+        markers.yield(marker("it_2"))
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        try await waitUntilAsync { await sync.hasDeferredChangesForTesting }
+        states.yield(.running)
+        let ids = await deferred.value
+        XCTAssertEqual(ids, ["it_1", "it_2"])
+        XCTAssertEqual(api.listQueries.count, 2)
+    }
+
+    func testACatchUpsChangesAreNotCoveredByAReadThatStartedBeforeThem() async throws {
+        let api = FakeItems()
+        let (sync, _, markers, states) = try make(api: api, reconcileInterval: nil)
+        await sync.start()
+        api.blockNextList = true
+        let early = Task { await sync.refreshOnReturn() }
+        try await waitUntil { api.listQueries.count == 1 }
+        states.yield(.catchingUp)
+        try await waitUntilAsync { await sync.isCatchingUpForTesting }
+        markers.yield(marker("it_1"))
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        states.yield(.running)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        api.releaseListGate()
+        await early.value
+        try await waitUntil({ api.listQueries.count == 2 }, timeout: 5)
+    }
+
+    func testALiveMarkerInFrontStillFetchesItsItem() async throws {
+        let api = FakeItems()
+        api.detail["it_1"] = (item("it_1", num: 1, updated: 5), [])
+        let (sync, store, markers, states) = try make(api: api, reconcileInterval: nil)
+        await sync.start()
+        states.yield(.running)
+        try await waitUntil { api.listQueries.count == 1 }
+        markers.yield(marker("it_1"))
+        try await waitUntil { try store.item(id: "it_1") != nil }
+        XCTAssertEqual(api.itemCalls, 1)
     }
     private func item(_ id: String, num: Int, updated: TimeInterval) -> TrackerItem {
         TrackerItem(id: id, num: num, kind: .task, title: "T", originConvoID: "c1", updatedAt: Date(timeIntervalSince1970: updated))
@@ -946,6 +1064,10 @@ class ItemsSyncTests: XCTestCase {
                        "The journal refused this reply: it has more attachments than the journal accepts on one reply.")
         XCTAssertEqual(ItemsSync.rejectionReason(for: JournalAPIError.http(status: 422, message: "Body too long")),
                        "The journal refused this reply (error 422: Body too long).")
+        XCTAssertEqual(ItemsSync.rejectionReason(for: JournalAPIError.conflict(message: "Already answered: this request was approved.")),
+                       "Already answered: this request was approved.")
+        XCTAssertEqual(ItemsSync.rejectionReason(for: JournalAPIError.conflict()),
+                       "The journal refused this reply: it conflicts with the item's current state.")
     }
 
     func testCommentBatchesKeepTheTextAndActionOnTheFirstOnly() {
@@ -1064,16 +1186,6 @@ class ItemsSyncTests: XCTestCase {
         let created = await sync.enqueueCreate(localID: "L2", NewItem(kind: .task, title: "T", convoID: "c1"))
         XCTAssertFalse(created, "fix wave, item I3: enqueueCreate must report failure when stopped")
         XCTAssertTrue(try store.itemOutboxPending().isEmpty, "an enqueue racing sign-out must not insert after stop()")
-    }
-
-    /// Fix wave, item I3: the insert succeeding is what `enqueueCreate`
-    /// reports — callers use this to know their task is durably queued.
-    func testEnqueueCreateReturnsTrueOnSuccessfulInsert() async throws {
-        let api = FakeItems()
-        let (sync, store, _, _) = try make(api: api)
-        let created = await sync.enqueueCreate(localID: "L1", NewItem(kind: .task, title: "T", convoID: "c1"))
-        XCTAssertTrue(created)
-        XCTAssertEqual(try store.itemOutboxPending().map(\.localID), ["L1"])
     }
 
     /// Fix wave, item I2: `enqueueCreate` must return once the row is
@@ -1236,8 +1348,61 @@ class ItemsSyncTests: XCTestCase {
             markers.yield((convoID: "c1", marker: ItemMarkerEvent(itemID: "it_1", num: 1, kind: .question, title: "Q",
                                                                   action: .commented, by: .user, comment: comment)))
         }
-        try await waitUntil { api.itemCalls == 3 }
+        // Markers for one item share a refetch, so the fetch count does not
+        // say all three were read. A marker for another item does: markers
+        // are taken in order, and its refetch is the last to start.
+        markers.yield((convoID: "c1", marker: ItemMarkerEvent(itemID: "it_last", num: 2, kind: .question, title: "Last",
+                                                              action: .created, by: .agent)))
+        try await waitUntil { api.itemIDsFetched.contains("it_last") }
         XCTAssertNil(try store.comments(itemID: "it_1").first?.chosenAction)
+    }
+
+    /// A reconnect replays every marker the device missed, often several
+    /// for one item. They share one refetch, so a new item's refetch does
+    /// not wait behind a request per marker.
+    func testMarkersWaitingForOneItemShareARefetch() async throws {
+        let api = FakeItems()
+        let (sync, _, markers, _) = try make(api: api)
+        await sync.start()
+        func marker(_ id: String) -> (convoID: String, marker: ItemMarkerEvent) {
+            (convoID: "c1", marker: ItemMarkerEvent(itemID: id, num: 1, kind: .question, title: "Q",
+                                                    action: .updated, by: .agent))
+        }
+        api.blockNextItem = true
+        markers.yield(marker("it_first"))
+        try await waitUntil { api.isItemGated }
+        for _ in 0..<5 { markers.yield(marker("it_busy")) }
+        markers.yield(marker("it_new"))
+        // Let the six markers be read while the first refetch is held.
+        try await Task.sleep(nanoseconds: 100_000_000)
+        api.releaseItemGate()
+        // Both ride the same batch, in either order.
+        try await waitUntil { api.itemIDsFetched.contains("it_new") && api.itemIDsFetched.contains("it_busy") }
+        XCTAssertEqual(api.itemIDsFetched.filter { $0 == "it_busy" }.count, 1,
+                       "five markers waiting for one item cost one request")
+    }
+
+    /// The tracker list is fetched as soon as the socket is up, not once
+    /// the replay of what the device missed has ended.
+    func testTheListIsRefreshedWhenTheSocketComesUp() async throws {
+        let api = FakeItems()
+        let (sync, _, _, states) = try make(api: api)
+        await sync.start()
+        states.yield(.connecting)
+        states.yield(.catchingUp)
+        try await waitUntil { api.listQueries.count == 1 }
+        XCTAssertNil(api.listQueries[0].convoID)
+    }
+
+    /// The app's launch timings hear how each list refresh went.
+    func testTheRefreshObserverHearsEachListRefresh() async throws {
+        let api = FakeItems()
+        let (sync, _, _, _) = try make(api: api)
+        let heard = HeardRefreshes()
+        await sync.setRefreshObserver { scope, outcome, _ in heard.add(scope, outcome) }
+        _ = await sync.refresh(scope: .all)
+        XCTAssertEqual(heard.all.map(\.0), [.all])
+        XCTAssertEqual(heard.all.map(\.1), [.succeeded])
     }
 
     /// A reply sent from the composer with staged attachments is ONE
@@ -1329,6 +1494,32 @@ class ItemsSyncTests: XCTestCase {
         try await waitUntil { Set(asked.recorded) == ["ms_old", "ms_new"] }
     }
 
+    /// Bugbot: an item whose marker waited for the list read (a catch-up)
+    /// and that left a mission meanwhile changes the counts of the mission
+    /// it left as well as the one it is on now.
+    func testAnItemMovedDuringACatchUpRefetchesBothMissions() async throws {
+        let api = FakeItems()
+        let (sync, store, markers, states) = try make(api: api, reconcileInterval: nil)
+        let before = TrackerItem(id: "it_1", num: 1, kind: .question, awaiting: .user, title: "Q",
+                                 originConvoID: "c1", updatedAt: Date(timeIntervalSince1970: 4),
+                                 missionID: "ms_old", missionNum: 60)
+        try store.upsertItems([before])
+        let moved = TrackerItem(id: "it_1", num: 1, kind: .question, awaiting: .user, title: "Q",
+                                originConvoID: "c1", updatedAt: Date(timeIntervalSince1970: 5),
+                                missionID: "ms_new", missionNum: 61)
+        api.listResponses = [ItemsPage(items: [before], nextCursor: nil), ItemsPage(items: [moved], nextCursor: nil)]
+        let asked = IDRecorder()
+        await sync.setMissionRefetcher { asked.record($0) }
+        await sync.start()
+        states.yield(.catchingUp)
+        try await waitUntil { api.listQueries.count == 1 }
+        markers.yield(marker("it_1"))
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        states.yield(.running)
+        try await waitUntil { Set(asked.recorded) == ["ms_old", "ms_new"] }
+        XCTAssertEqual(api.itemCalls, 0, "the list read covered the item")
+    }
+
     func testAnItemOnNoMissionRefetchesNothing() async throws {
         let api = FakeItems()
         api.detail["it_1"] = (item("it_1", num: 1, updated: 5), [])
@@ -1402,6 +1593,15 @@ class ItemsSyncTests: XCTestCase {
         XCTAssertEqual(cancelled, .alreadySent)
     }
 
+    private func waitUntilAsync(_ cond: () async -> Bool, timeout: TimeInterval = 5) async throws {
+        struct TimeoutError: Error, CustomStringConvertible { var description: String { "waitUntilAsync timed out" } }
+        let start = Date()
+        while !(await cond()) {
+            if Date().timeIntervalSince(start) > timeout { throw TimeoutError() }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
     private func waitUntil(_ cond: @escaping () throws -> Bool, timeout: TimeInterval = 2) async throws {
         struct TimeoutError: Error, CustomStringConvertible { var description: String { "waitUntil timed out" } }
         let start = Date()
@@ -1410,6 +1610,13 @@ class ItemsSyncTests: XCTestCase {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
     }
+}
+
+private final class HeardRefreshes: @unchecked Sendable {
+    private let lock = NSLock()
+    private var heard: [(ItemsScope, ItemsRefreshOutcome)] = []
+    func add(_ scope: ItemsScope, _ outcome: ItemsRefreshOutcome) { lock.withLock { heard.append((scope, outcome)) } }
+    var all: [(ItemsScope, ItemsRefreshOutcome)] { lock.withLock { heard } }
 }
 
 final class ItemsSyncPoolTests: ItemsSyncTests {

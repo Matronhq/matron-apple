@@ -98,7 +98,7 @@ public struct ItemWorking: Equatable, Hashable, Sendable, Codable {
         /// The user wrote something on the item that reaches the agent as
         /// a turn, and no turn has started since: the box is being
         /// started, the session resumed, or the reply is waiting behind
-        /// the turn in flight.
+        /// the turn in flight (`behindTurn`).
         case queued
     }
 
@@ -107,16 +107,32 @@ public struct ItemWorking: Equatable, Hashable, Sendable, Codable {
     /// the user wrote (`queued`).
     public let since: Date?
     /// When a `queued` state lapses if nothing else happens; `nil` while
-    /// `running`.
+    /// `running`, and while `behindTurn`.
     public let until: Date?
+    /// `queued` only: the session is mid-turn on something that started
+    /// before the user wrote, so the reply waits for that turn to end.
+    /// The journal's `behind_turn`; `false` from a journal without it.
+    public let behindTurn: Bool
 
-    public init(state: State, since: Date? = nil, until: Date? = nil) {
+    public init(state: State, since: Date? = nil, until: Date? = nil, behindTurn: Bool = false) {
         self.state = state; self.since = since; self.until = until
+        self.behindTurn = state == .queued && behindTurn
     }
 
     public init?(json: [String: Any]?) {
         guard let json, let state = (json["state"] as? String).flatMap(State.init(rawValue:)) else { return nil }
-        self.init(state: state, since: msDate(json["since"]), until: msDate(json["until"]))
+        self.init(state: state, since: msDate(json["since"]), until: msDate(json["until"]),
+                  behindTurn: json["behind_turn"] as? Bool ?? false)
+    }
+
+    private enum CodingKeys: String, CodingKey { case state, since, until, behindTurn }
+
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        self.init(state: try c.decode(State.self, forKey: .state),
+                  since: try c.decodeIfPresent(Date.self, forKey: .since),
+                  until: try c.decodeIfPresent(Date.self, forKey: .until),
+                  behindTurn: try c.decodeIfPresent(Bool.self, forKey: .behindTurn) ?? false)
     }
 
     /// Whether the state still stands at `now`: a `queued` state stops
@@ -132,12 +148,16 @@ public struct ItemWorking: Equatable, Hashable, Sendable, Codable {
 public enum ItemWorkingIndicator: Equatable, Hashable, Sendable {
     /// The reply is on its way to the agent; its turn has not started.
     case starting
+    /// The agent is mid-turn on something that started before the reply,
+    /// which waits for that turn to end and then goes next.
+    case busyElsewhere
     /// The agent is mid-turn.
     case working
 
     public var label: String {
         switch self {
         case .starting: return "Starting…"
+        case .busyElsewhere: return "Busy with something else. Yours is next."
         case .working: return "Working…"
         }
     }
@@ -187,6 +207,36 @@ public struct ItemHandover: Equatable, Hashable, Sendable, Codable {
     }
 }
 
+/// Who wrote something into another person's mission (the journal's
+/// `contributor: {name, via}`): a person the owner shares the mission with
+/// at `contribute` level, or one of that person's agents. Absent on
+/// everything the owner's own side wrote.
+public struct Contributor: Equatable, Hashable, Sendable, Codable {
+    public enum Via: String, Equatable, Hashable, Sendable, Codable { case user, agent }
+    public let name: String
+    public let via: Via
+
+    public init(name: String, via: Via = .user) {
+        self.name = name; self.via = via
+    }
+
+    /// `nil` unless the object names someone. An unknown `via` reads as the
+    /// person themselves rather than dropping the name.
+    public init?(json: Any?) {
+        guard let json = json as? [String: Any],
+              let name = (json["name"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+              !name.isEmpty else { return nil }
+        self.init(name: name, via: (json["via"] as? String).flatMap(Via.init(rawValue:)) ?? .user)
+    }
+
+    /// "bob", or "bob's agent" when one of their agents wrote it — the same
+    /// words as the journal's own `attribution` string.
+    public var label: String { via == .agent ? "\(name)'s agent" : name }
+
+    /// "by bob" / "by bob's agent".
+    public var byline: String { "by \(label)" }
+}
+
 public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
     public struct StatusSnapshot: Equatable, Hashable, Sendable {
         public let state: ItemState?
@@ -203,61 +253,142 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
         }
     }
 
-    public let id: String
-    public let num: Int
-    public let kind: ItemKind
-    public let state: ItemState
-    public let resolution: ItemResolution?
-    public let awaiting: ItemAwaiting?
-    public let rank: Double
-    public let title: String
-    public let body: String
-    public let labels: [String]
-    public let links: [TrackerLink]
-    public let attachments: [TrackerAttachment]
-    public let supersedes: String?
-    public let originConvoID: String
-    public let createdBy: ItemAuthor
-    public let createdAt: Date
-    public let updatedAt: Date
-    public let closedAt: Date?
-    public let commentCount: Int
-    public let lastCommentAt: Date?
-    public let hasImage: Bool
-    /// The mission this item belongs to, defaulted by the journal from the
-    /// origin conversation and repointable by an agent (`item_move`). The
-    /// apps only ever DISPLAY it. Both are `nil` for an item filed in a
-    /// conversation with no mission — and `missionID` can be present while
-    /// the mission itself is invisible to this caller (protocol, "Accepted
-    /// exception"), so never assume a local `mission` row exists for it.
-    public let missionID: String?
-    public let missionNum: Int?
-    /// The origin conversation's title as the journal has it (at most 200
-    /// characters), so the item detail can name where the item came from
-    /// when this device has no row for that conversation. `nil` when the
-    /// conversation is untitled or gone, for a granted item (whose
-    /// `originConvoID` is `""`), and from a journal that predates it.
-    public let originConvoTitle: String?
-    /// One-tap answers an agent attached to the item (item action buttons,
-    /// contract 2026-09-24) — tapping one posts it as the user's reply.
-    /// `[]` from a journal that predates the field.
-    public let actions: [String]
-    /// The label of the most recent action the user tapped, as the journal
-    /// records it; `nil` when none has been, or `actions` changed since.
-    public let chosenAction: String?
-    /// When the user last acted on the item, as the journal derives it:
-    /// their latest comment, action tap, close or reopen, else the filing
-    /// time of an item they filed. `nil` when only agents have touched
-    /// it, and from a journal that predates the field.
-    public let lastUserInputAt: Date?
-    /// Whether the session that owns the item is busy, as the journal
-    /// derives it when the item is read; `nil` when there is nothing to
-    /// show, for an item another person shares, and from a journal that
-    /// predates the field. See `ItemWorking`.
-    public let working: ItemWorking?
-    /// A pending offer to move the item to another conversation; `nil`
-    /// when none waits, and from a journal that predates handovers.
-    public let handover: ItemHandover?
+    /// The fields, in one immutable box shared by every copy: an item has
+    /// about twenty-five reference-counted fields, and lists copy items
+    /// in bulk (each publish, each minute's re-render), so a copy costs
+    /// one retain instead of one per field.
+    private let storage: Storage
+
+    private final class Storage: Sendable {
+        let fields: Fields
+        init(_ fields: Fields) { self.fields = fields }
+    }
+
+    private struct Fields: Hashable, Sendable {
+        let id: String
+        let num: Int
+        let kind: ItemKind
+        let state: ItemState
+        let resolution: ItemResolution?
+        let awaiting: ItemAwaiting?
+        let rank: Double
+        let title: String
+        let body: String
+        let labels: [String]
+        let links: [TrackerLink]
+        let attachments: [TrackerAttachment]
+        let supersedes: String?
+        let originConvoID: String
+        let createdBy: ItemAuthor
+        let createdAt: Date
+        let updatedAt: Date
+        let closedAt: Date?
+        let commentCount: Int
+        let lastCommentAt: Date?
+        let hasImage: Bool
+        /// The mission this item belongs to, defaulted by the journal from the
+        /// origin conversation and repointable by an agent (`item_move`). The
+        /// apps only ever DISPLAY it. Both are `nil` for an item filed in a
+        /// conversation with no mission — and `missionID` can be present while
+        /// the mission itself is invisible to this caller (protocol, "Accepted
+        /// exception"), so never assume a local `mission` row exists for it.
+        let missionID: String?
+        let missionNum: Int?
+        /// The origin conversation's title as the journal has it (at most 200
+        /// characters), so the item detail can name where the item came from
+        /// when this device has no row for that conversation. `nil` when the
+        /// conversation is untitled or gone, for a granted item (whose
+        /// `originConvoID` is `""`), and from a journal that predates it.
+        let originConvoTitle: String?
+        /// One-tap answers an agent attached to the item (item action buttons,
+        /// contract 2026-09-24) — tapping one posts it as the user's reply.
+        /// `[]` from a journal that predates the field.
+        let actions: [String]
+        /// The label of the most recent action the user tapped, as the journal
+        /// records it; `nil` when none has been, or `actions` changed since.
+        let chosenAction: String?
+        /// Whether `actions` is a multi-select list (multi-select answers):
+        /// the user ticks any of them and sends them as one answer. False
+        /// from a journal that predates the field.
+        let multiSelect: Bool
+        /// Every label of the latest answer, as the journal records it: the
+        /// ticked labels of a multi-select answer, `[label]` after a tap,
+        /// `[]` before any. Read from `chosen_action` alone on a journal
+        /// that predates the field.
+        let chosenActions: [String]
+        /// When the user last acted on the item, as the journal derives it:
+        /// their latest comment, action tap, close or reopen, else the filing
+        /// time of an item they filed. `nil` when only agents have touched
+        /// it, and from a journal that predates the field.
+        let lastUserInputAt: Date?
+        /// Whether the session that owns the item is busy, as the journal
+        /// derives it when the item is read; `nil` when there is nothing to
+        /// show, for an item another person shares, and from a journal that
+        /// predates the field. See `ItemWorking`.
+        let working: ItemWorking?
+        /// A pending offer to move the item to another conversation; `nil`
+        /// when none waits, and from a journal that predates handovers.
+        let handover: ItemHandover?
+        /// The person who filed this item into the user's mission, when it was
+        /// a contributor rather than the user's own side; `nil` otherwise and
+        /// from a journal that predates contributors.
+        let contributor: Contributor?
+        /// The box whose session filed an agent's item, as the journal names
+        /// it — what the item's own post is headed with, as an agent's comment
+        /// is headed with its box. `nil` on the user's own items, a
+        /// contributor's, another person's, and from a journal that predates
+        /// the field.
+        let deviceName: String?
+        /// A tap on this item's buttons, or on any button in its thread,
+        /// needs a signature from one of the user's approval keys (once the
+        /// account has one). False from a journal that predates step-up.
+        let stepUp: Bool
+        /// What the action is about, shown with the question and signed
+        /// over; `nil` when none was given (the subject signed is then `{}`).
+        let subject: [String: String]?
+        /// What kind of consent ask the journal says this item stands for
+        /// ("spawn", "chat", "transfer", …); `nil` for every other item.
+        /// Set by the journal alone (an agent cannot), and read only from
+        /// a fresh fetch: the local store does not keep it.
+        let consentKind: String?
+    }
+
+    public var id: String { storage.fields.id }
+    public var consentKind: String? { storage.fields.consentKind }
+    public var stepUp: Bool { storage.fields.stepUp }
+    public var subject: [String: String]? { storage.fields.subject }
+    public var num: Int { storage.fields.num }
+    public var kind: ItemKind { storage.fields.kind }
+    public var state: ItemState { storage.fields.state }
+    public var resolution: ItemResolution? { storage.fields.resolution }
+    public var awaiting: ItemAwaiting? { storage.fields.awaiting }
+    public var rank: Double { storage.fields.rank }
+    public var title: String { storage.fields.title }
+    public var body: String { storage.fields.body }
+    public var labels: [String] { storage.fields.labels }
+    public var links: [TrackerLink] { storage.fields.links }
+    public var attachments: [TrackerAttachment] { storage.fields.attachments }
+    public var supersedes: String? { storage.fields.supersedes }
+    public var originConvoID: String { storage.fields.originConvoID }
+    public var createdBy: ItemAuthor { storage.fields.createdBy }
+    public var createdAt: Date { storage.fields.createdAt }
+    public var updatedAt: Date { storage.fields.updatedAt }
+    public var closedAt: Date? { storage.fields.closedAt }
+    public var commentCount: Int { storage.fields.commentCount }
+    public var lastCommentAt: Date? { storage.fields.lastCommentAt }
+    public var hasImage: Bool { storage.fields.hasImage }
+    public var missionID: String? { storage.fields.missionID }
+    public var missionNum: Int? { storage.fields.missionNum }
+    public var originConvoTitle: String? { storage.fields.originConvoTitle }
+    public var actions: [String] { storage.fields.actions }
+    public var chosenAction: String? { storage.fields.chosenAction }
+    public var multiSelect: Bool { storage.fields.multiSelect }
+    public var chosenActions: [String] { storage.fields.chosenActions }
+    public var lastUserInputAt: Date? { storage.fields.lastUserInputAt }
+    public var working: ItemWorking? { storage.fields.working }
+    public var handover: ItemHandover? { storage.fields.handover }
+    public var contributor: Contributor? { storage.fields.contributor }
+    public var deviceName: String? { storage.fields.deviceName }
 
     public init(id: String, num: Int, kind: ItemKind, state: ItemState = .open, resolution: ItemResolution? = nil,
                 awaiting: ItemAwaiting? = nil, rank: Double = 1024, title: String, body: String = "",
@@ -267,20 +398,30 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
                 commentCount: Int = 0, lastCommentAt: Date? = nil, hasImage: Bool = false,
                 missionID: String? = nil, missionNum: Int? = nil, actions: [String] = [], chosenAction: String? = nil,
                 originConvoTitle: String? = nil, lastUserInputAt: Date? = nil,
-                working: ItemWorking? = nil, handover: ItemHandover? = nil) {
-        self.id = id; self.num = num; self.kind = kind; self.state = state; self.resolution = resolution
-        self.awaiting = awaiting; self.rank = rank; self.title = title; self.body = body; self.labels = labels
-        self.links = links; self.attachments = attachments; self.supersedes = supersedes
-        self.originConvoID = originConvoID; self.createdBy = createdBy; self.createdAt = createdAt
-        self.updatedAt = updatedAt; self.closedAt = closedAt; self.commentCount = commentCount
-        self.lastCommentAt = lastCommentAt; self.hasImage = hasImage
-        self.missionID = missionID; self.missionNum = missionNum
-        self.actions = actions; self.chosenAction = chosenAction
-        self.originConvoTitle = originConvoTitle
-        self.lastUserInputAt = lastUserInputAt
-        self.working = working
-        self.handover = handover
+                working: ItemWorking? = nil, handover: ItemHandover? = nil, contributor: Contributor? = nil,
+                deviceName: String? = nil, stepUp: Bool = false, subject: [String: String]? = nil,
+                consentKind: String? = nil, multiSelect: Bool = false, chosenActions: [String]? = nil) {
+        storage = Storage(Fields(
+            id: id, num: num, kind: kind, state: state, resolution: resolution, awaiting: awaiting, rank: rank,
+            title: title, body: body, labels: labels, links: links, attachments: attachments,
+            supersedes: supersedes, originConvoID: originConvoID, createdBy: createdBy, createdAt: createdAt,
+            updatedAt: updatedAt, closedAt: closedAt, commentCount: commentCount, lastCommentAt: lastCommentAt,
+            hasImage: hasImage, missionID: missionID, missionNum: missionNum,
+            originConvoTitle: originConvoTitle, actions: actions, chosenAction: chosenAction,
+            multiSelect: multiSelect, chosenActions: chosenActions ?? chosenAction.map { [$0] } ?? [],
+            lastUserInputAt: lastUserInputAt, working: working, handover: handover, contributor: contributor,
+            deviceName: deviceName.flatMap {
+                let t = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+                return t.isEmpty ? nil : t
+            },
+            stepUp: stepUp, subject: subject, consentKind: consentKind))
     }
+
+    public static func == (lhs: TrackerItem, rhs: TrackerItem) -> Bool {
+        lhs.storage === rhs.storage || lhs.storage.fields == rhs.storage.fields
+    }
+
+    public func hash(into hasher: inout Hasher) { hasher.combine(storage.fields) }
 
     public init?(json: [String: Any]) {
         guard let id = json["id"] as? String, let num = (json["num"] as? NSNumber)?.intValue,
@@ -311,7 +452,14 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
             originConvoTitle: (json["origin_convo_title"] as? String).flatMap { $0.isEmpty ? nil : $0 },
             lastUserInputAt: msDate(json["last_user_input_at"]),
             working: ItemWorking(json: json["working"] as? [String: Any]),
-            handover: ItemHandover(json: json["handover"] as? [String: Any]))
+            handover: ItemHandover(json: json["handover"] as? [String: Any]),
+            contributor: Contributor(json: json["contributor"]),
+            deviceName: json["device_name"] as? String,
+            stepUp: json["step_up"] as? Bool ?? false,
+            subject: json["subject"] as? [String: String],
+            consentKind: json["consent"] as? String,
+            multiSelect: json["multi_select"] as? Bool ?? false,
+            chosenActions: json["chosen_actions"] as? [String])
     }
 
     /// Where a closed item sorts in the For you list's Closed tab, and the
@@ -319,9 +467,32 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
     /// reports one, else when it was closed. An agent often closes an item
     /// long after the user answered it, so the close time alone buries a
     /// decision the user has just made.
+    /// The name the item's own post is headed with: the contributor who
+    /// filed it into the user's mission, else "You", else the box that
+    /// filed it — as an agent's comment is headed with its box — and
+    /// "Agent" only when the journal names none.
+    public var filerName: String {
+        if let contributor { return contributor.label }
+        if createdBy == .user { return "You" }
+        return deviceName ?? "Agent"
+    }
+
+    /// Whether the user wrote the post themselves: a contributor's post
+    /// is theirs, whichever side of them wrote it.
+    public var isMine: Bool { createdBy == .user && contributor == nil }
+
     public var closedSortDate: Date { lastUserInputAt ?? closedAt ?? updatedAt }
 
     public var needsUser: Bool { state == .open && awaiting == .user }
+
+    /// The label that puts a task in the spare-allowance backlog (journal
+    /// `BACKLOG_LABEL`).
+    public static let spareAllowanceLabel = "spare-allowance"
+
+    /// An open task in the spare-allowance backlog.
+    public var isSpareAllowanceTask: Bool {
+        kind == .task && state == .open && labels.contains(Self.spareAllowanceLabel)
+    }
 
     /// Whether the item belongs on For you's Done tab: a question,
     /// decision or notice that is closed, or still open but answered —
@@ -344,10 +515,43 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
     /// — the For you row's one-tap button and swipe action.
     public var offersSeen: Bool { kind == .notice && offeredActions.contains(Self.seenAction) }
 
+    /// The label that marks a consent ask's item (the journal's
+    /// `CONSENT_LABEL`).
+    public static let consentLabel = "consent"
+
+    /// The labels a consent ask answers with in one tap. A label outside
+    /// these (a hand-over's "Pick a box") needs the item's own screen.
+    public static let oneTapConsentAnswers: Set<String> = ["Approve", "Accept", "Decline"]
+
+    /// Whether `label` is a consent ask's yes, drawn filled as the request
+    /// card draws its Approve.
+    public static func isAffirmativeAnswer(_ label: String) -> Bool { label == "Approve" || label == "Accept" }
+
+    /// The answers a For you row carries under it: an open question
+    /// awaiting the user, labelled `consent`, whose every action is a
+    /// one-tap answer. Empty for everything else. A tap answers the ask
+    /// exactly as its card does (the journal runs the same path).
+    public var rowConsentAnswers: [String] {
+        guard kind == .question, needsUser, !multiSelect, labels.contains(Self.consentLabel), !actions.isEmpty,
+              actions.allSatisfy(Self.oneTapConsentAnswers.contains) else { return [] }
+        return actions
+    }
+
     /// The action buttons the detail view offers: all of them while the
     /// item is open, none once it is closed (the contract hides them — a
     /// closed item takes a reply, not a button press).
     public var offeredActions: [String] { state == .open ? actions : [] }
+}
+
+extension TrackerItem {
+    /// Every image in this item's thread, in the order the thread shows
+    /// them: the item's own attachments, then each comment's, oldest
+    /// comment first. The fullscreen viewer steps through this list (Mac
+    /// ←/→, iOS sideways swipe), so both apps page through the same images
+    /// in the same order.
+    public func threadImageAttachments(comments: [TrackerComment]) -> [TrackerAttachment] {
+        (attachments + comments.flatMap(\.attachments)).filter(\.isImage)
+    }
 }
 
 public struct TrackerComment: Identifiable, Equatable, Hashable, Sendable {
@@ -374,6 +578,17 @@ public struct TrackerComment: Identifiable, Equatable, Hashable, Sendable {
     /// The label of the most recent tap on `actions`, as the journal
     /// records it; `nil` when none has been tapped.
     public let chosenAction: String?
+    /// Whether this comment's `actions` are a multi-select list (a
+    /// follow-up question answered with any number of them). False on
+    /// every other comment and from a journal that predates the field.
+    public let multiSelect: Bool
+    /// Every label of the latest answer to this comment's `actions`: the
+    /// ticked ones of a multi-select answer, `[label]` after a tap, `[]`
+    /// before any. Read from `chosen_action` alone on an older journal.
+    public let chosenActions: [String]
+    /// The labels this reply ticked, when it is a multi-select answer
+    /// (`action` is then the first of them); `[]` for every other comment.
+    public let selected: [String]
     /// The comment whose buttons this tap answered; `nil` for a tap on the
     /// item's own buttons and for every reply that is not a tap.
     public let replyTo: String?
@@ -384,22 +599,71 @@ public struct TrackerComment: Identifiable, Equatable, Hashable, Sendable {
     public let deviceName: String?
     public let convoID: String?
     public let convoTitle: String?
+    /// The contributor who wrote this comment (or closed / reopened the
+    /// item) in the user's mission; `nil` otherwise.
+    public let contributor: Contributor?
+    /// The journal's own words for who wrote it, when the comment came from
+    /// another person: "bob" or "bob's agent" — set on a contributor's
+    /// comments and on every comment copied over by a hand-over. `nil` on
+    /// everything written in the user's own log.
+    public let attribution: String?
+    /// The cancelled reply this one is the edited version of: the user
+    /// withdrew that reply before it reached the agent and sent this in its
+    /// place. The thread shows this reply alone. `nil` on every other
+    /// comment.
+    public let replaces: String?
+    /// A tap on this comment's buttons needs a signature (a follow-up
+    /// question an agent marked step-up). False on every other comment.
+    public let stepUp: Bool
+    /// The subject signed with a tap on this comment's buttons, when it is
+    /// step-up and carries one of its own.
+    public let subject: [String: String]?
+    /// Whether this tap was accepted with a signed approval, and the key
+    /// that signed it (from the stored statement).
+    public let signedKeyID: String?
 
     public init(id: String, itemID: String, author: ItemAuthor, deviceID: Int64 = 0, kind: Kind = .comment,
                 body: String, attachments: [TrackerAttachment] = [], statusFrom: TrackerItem.StatusSnapshot? = nil,
                 statusTo: TrackerItem.StatusSnapshot? = nil, createdAt: Date = Date(), action: String? = nil,
                 actions: [String] = [], chosenAction: String? = nil, replyTo: String? = nil,
-                deviceName: String? = nil, convoID: String? = nil, convoTitle: String? = nil) {
+                deviceName: String? = nil, convoID: String? = nil, convoTitle: String? = nil,
+                contributor: Contributor? = nil, attribution: String? = nil, replaces: String? = nil,
+                stepUp: Bool = false, subject: [String: String]? = nil, signedKeyID: String? = nil,
+                multiSelect: Bool = false, chosenActions: [String]? = nil, selected: [String] = []) {
+        self.multiSelect = multiSelect
+        self.chosenActions = chosenActions ?? chosenAction.map { [$0] } ?? []
+        self.selected = selected
+        self.replaces = replaces
+        self.stepUp = stepUp
+        self.subject = subject
+        self.signedKeyID = signedKeyID
         self.id = id; self.itemID = itemID; self.author = author; self.deviceID = deviceID; self.kind = kind
         self.body = body; self.attachments = attachments; self.statusFrom = statusFrom; self.statusTo = statusTo
         self.createdAt = createdAt; self.action = action
         self.actions = actions; self.chosenAction = chosenAction; self.replyTo = replyTo
         self.deviceName = deviceName; self.convoID = convoID; self.convoTitle = convoTitle
+        self.contributor = contributor
+        self.attribution = attribution.flatMap {
+            let t = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            return t.isEmpty ? nil : t
+        }
     }
+
+    /// Another person's words for who wrote this: the journal's
+    /// `attribution`, else the contributor's label. `nil` for the user's own
+    /// side.
+    public var personAttribution: String? { attribution ?? contributor?.label }
+
+    /// Whether the user wrote this themselves, not another person writing
+    /// into the user's mission (nor a comment a hand-over copied).
+    public var isMine: Bool { author == .user && personAttribution == nil }
 
     /// The name a comment is headed with: "You", the box that wrote an
     /// agent's comment, or "Agent" when the journal names no box.
     public var authorName: String {
+        // Another person (or their agent) wrote it: their name, never "You"
+        // nor a box of the user's — it came from neither.
+        if let person = personAttribution { return person }
         if author == .user { return "You" }
         let box = deviceName?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
         return box.isEmpty ? "Agent" : box
@@ -430,7 +694,24 @@ public struct TrackerComment: Identifiable, Equatable, Hashable, Sendable {
                   chosenAction: json["chosen_action"] as? String,
                   replyTo: json["reply_to"] as? String ?? meta?["reply_to"] as? String,
                   deviceName: json["device_name"] as? String, convoID: json["convo_id"] as? String,
-                  convoTitle: json["convo_title"] as? String)
+                  convoTitle: json["convo_title"] as? String,
+                  contributor: Contributor(json: json["contributor"]),
+                  attribution: json["attribution"] as? String,
+                  replaces: json["replaces"] as? String ?? meta?["replaces"] as? String,
+                  stepUp: json["step_up"] as? Bool ?? false,
+                  subject: json["subject"] as? [String: String],
+                  signedKeyID: Self.signingKeyID(json["approval"]),
+                  multiSelect: json["multi_select"] as? Bool ?? false,
+                  chosenActions: json["chosen_actions"] as? [String],
+                  selected: json["selected"] as? [String] ?? meta?["selected"] as? [String] ?? [])
+    }
+
+    /// The `key_id` inside a stored approval's statement.
+    private static func signingKeyID(_ raw: Any?) -> String? {
+        guard let approval = raw as? [String: Any], let statement = approval["statement"] as? String,
+              let obj = (try? JSONSerialization.jsonObject(with: Data(statement.utf8))) as? [String: Any]
+        else { return nil }
+        return obj["key_id"] as? String
     }
 
     /// The action buttons the thread offers under this comment: its
@@ -440,10 +721,28 @@ public struct TrackerComment: Identifiable, Equatable, Hashable, Sendable {
 
     /// This comment with `label` recorded as the tap on its buttons — what
     /// the journal's `chosen_action` will say once the thread is refetched.
-    public func choosing(_ label: String) -> TrackerComment {
+    public func choosing(_ label: String) -> TrackerComment { choosing([label]) }
+
+    /// This comment with `labels` recorded as the latest answer to its
+    /// buttons — a multi-select answer's ticked labels, or one tap's label.
+    public func choosing(_ labels: [String]) -> TrackerComment {
         TrackerComment(id: id, itemID: itemID, author: author, deviceID: deviceID, kind: kind, body: body,
                        attachments: attachments, statusFrom: statusFrom, statusTo: statusTo, createdAt: createdAt,
-                       action: action, actions: actions, chosenAction: label, replyTo: replyTo,
-                       deviceName: deviceName, convoID: convoID, convoTitle: convoTitle)
+                       action: action, actions: actions, chosenAction: labels.first, replyTo: replyTo,
+                       deviceName: deviceName, convoID: convoID, convoTitle: convoTitle,
+                       contributor: contributor, attribution: attribution, replaces: replaces,
+                       stepUp: stepUp, subject: subject, signedKeyID: signedKeyID,
+                       multiSelect: multiSelect, chosenActions: labels, selected: selected)
+    }
+
+    /// The text a thread card draws for this comment: its body, led by
+    /// every label it ticked when it is a multi-select answer whose body
+    /// does not already list them (an answer sent with a note of its own).
+    public var threadBody: String {
+        guard !selected.isEmpty else { return body }
+        let labels = selected.joined(separator: ", ")
+        let note = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        if note.isEmpty { return labels }
+        return note == labels ? body : labels + "\n\n" + body
     }
 }

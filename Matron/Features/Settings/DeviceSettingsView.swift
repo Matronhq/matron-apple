@@ -5,25 +5,23 @@ import MatronViewModels
 import MatronJournal
 import MatronVoice
 
-/// Settings → Device surface. Task 11 strips the verification / recovery-key
-/// sections (Matrix-SDK-only concepts the journal stack has no equivalent
-/// for yet) down to a read-only account summary: userID, deviceID, and
-/// homeserver host. The Devices row (journal PR #19) pushes the roster +
+/// Settings → Device surface: a read-only account summary (userID,
+/// deviceID, and server host). The Devices row pushes the roster +
 /// pairing screen; `devicesAPI`, `linkAPI`, and `onSignOut` are all optional
 /// so previews / tests keep rendering the summary without a live API or
 /// sign-out wiring.
 struct DeviceSettingsView: View {
     let session: UserSession
-    var devicesAPI: (any DevicesProviding)? = nil
-    var linkAPI: (any DeviceLinking)? = nil
+    let devicesAPI: (any DevicesProviding)?
+    let linkAPI: (any DeviceLinking)?
     /// Agent-chat consent surface. Optional like the others so previews and
     /// tests render the summary without a live API.
-    var agentChatAPI: (any AgentChatProviding)? = nil
-    var onSignOut: (() -> Void)? = nil
+    let agentChatAPI: (any AgentChatProviding)?
+    let onSignOut: (() -> Void)?
     /// App shell (spec §5b): the Coordinator row needs the chat service
     /// (chooser) and the store (title). Optional so previews/tests render
     /// without it.
-    var deps: AppDependencies? = nil
+    let deps: AppDependencies?
     /// Injected by MatronApp; nil in previews/tests hides the section.
     @Environment(\.appLockController) private var appLock
     /// Injected by `AppShellView`; nil in previews/tests hides the section.
@@ -31,9 +29,32 @@ struct DeviceSettingsView: View {
     /// Filled by the `.task` below; `nil` while the read is in flight, which
     /// is what `StorageSettingsRows` renders as a spinner.
     @State private var storage: StorageSettingsRows.Model?
+    /// Settings → Security, held here so its sheets present from the
+    /// `Form` (see `securitySettingsSheet(_:)`); nil without `deps`.
+    @State private var security: SecuritySettingsModel?
+    /// Settings → Approval keys; nil without `deps`.
+    @State private var approvalKeys: ApprovalKeysScreenModel?
+
+    init(session: UserSession, devicesAPI: (any DevicesProviding)? = nil, linkAPI: (any DeviceLinking)? = nil,
+         agentChatAPI: (any AgentChatProviding)? = nil, onSignOut: (() -> Void)? = nil,
+         deps: AppDependencies? = nil) {
+        self.session = session
+        self.devicesAPI = devicesAPI
+        self.linkAPI = linkAPI
+        self.agentChatAPI = agentChatAPI
+        self.onSignOut = onSignOut
+        self.deps = deps
+        _security = State(initialValue: deps.map {
+            SecuritySettingsModel(twoFactorAPI: $0.twoFactorSettingsService(for: session),
+                                  passwordAPI: $0.passwordService(for: session),
+                                  emailAPI: $0.accountEmailService(for: session))
+        })
+        _approvalKeys = State(initialValue: deps.map { ApprovalKeysScreenModel(center: $0.approvals(for: session)) })
+    }
 
     var body: some View {
         Form {
+            MatronGroupedRows {
             Section("Account") {
                 LabeledContent("User ID", value: session.userID)
                 LabeledContent("Device ID", value: session.deviceID)
@@ -41,6 +62,19 @@ struct DeviceSettingsView: View {
                     "Server",
                     value: session.homeserverURL.host ?? session.homeserverURL.absoluteString
                 )
+            }
+            if let security {
+                TwoFactorSettingsSection(security: security)
+            }
+            if let approvalKeys {
+                Section {
+                    NavigationLink {
+                        ApprovalKeysScreen(model: approvalKeys)
+                    } label: {
+                        ApprovalKeysRowLabel(model: approvalKeys)
+                    }
+                    .accessibilityIdentifier("settings.approvalKeys")
+                }
             }
             if devicesAPI != nil || linkAPI != nil {
                 Section("Devices") {
@@ -70,6 +104,14 @@ struct DeviceSettingsView: View {
                 }
             }
             if let deps {
+                Section {
+                    NavigationLink {
+                        PeopleView(api: deps.contactsService(for: session))
+                    } label: {
+                        Label("People", systemImage: "person.2.circle")
+                    }
+                    .accessibilityIdentifier("settings.people")
+                }
                 CoordinatorSettingRow(session: session, deps: deps)
                 Section {
                     NavigationLink {
@@ -90,6 +132,9 @@ struct DeviceSettingsView: View {
                 }
                 NewChatDefaultsSection(store: deps.newChatDefaults(for: session))
                 ForYouSettingsSection(store: deps.userSettings(for: session))
+                SyncScopeSettingsSection(engine: deps.syncEngine(for: session))
+                AutoArchiveSettingsSection(store: deps.userSettings(for: session))
+
             }
             if let voiceSettings {
                 VoiceSettingsSection(settings: voiceSettings, synth: deps?.speechSynthesiser(for: session))
@@ -131,7 +176,9 @@ struct DeviceSettingsView: View {
                 // .preferredColorScheme, so the switch is live.
                 AppearancePicker()
             }
+            }
         }
+        .securitySettingsSheet(security)
         // The Settings tab's root (it used to be a sheet titled "Device").
         .navigationTitle("Settings")
         // On screen entry as well as on every connect: a `defaults` frame

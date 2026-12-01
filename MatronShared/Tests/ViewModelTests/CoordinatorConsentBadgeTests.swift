@@ -115,6 +115,42 @@ final class CoordinatorConsentBadgeTests: XCTestCase {
         XCTAssertEqual(vm.coordinatorBadge("10", spawnRequest: spawn)?.stop, .sent)
     }
 
+    func test_aStopTapOnlyAsks_untilConfirmed() async {
+        let stopper = RecordingStopper()
+        let vm = await makeViewModel([card, decision(11), started(12)], stopper: stopper)
+
+        vm.requestStopSpawnedSession(convoID: "child-9")
+        XCTAssertEqual(vm.pendingSessionStop, "child-9")
+        XCTAssertEqual(stopper.stopped, [], "a tap alone must not queue `/stop`")
+        XCTAssertEqual(vm.coordinatorBadge("10", spawnRequest: spawn)?.stop, .idle)
+
+        await vm.confirmSessionStop(convoID: "child-9")
+        XCTAssertNil(vm.pendingSessionStop)
+        XCTAssertEqual(stopper.stopped, ["child-9"])
+        XCTAssertEqual(vm.coordinatorBadge("10", spawnRequest: spawn)?.stop, .sent)
+
+        // Once sent there is nothing left to ask about.
+        vm.requestStopSpawnedSession(convoID: "child-9")
+        XCTAssertNil(vm.pendingSessionStop)
+    }
+
+    func test_cancellingTheConfirmationSendsNothing() async {
+        let stopper = RecordingStopper()
+        let vm = await makeViewModel([card, decision(11), started(12)], stopper: stopper)
+
+        vm.requestStopSpawnedSession(convoID: "child-9")
+        vm.cancelPendingSessionStop()
+        XCTAssertNil(vm.pendingSessionStop)
+        XCTAssertEqual(stopper.stopped, [])
+        XCTAssertEqual(vm.coordinatorBadge("10", spawnRequest: spawn)?.stop, .idle)
+    }
+
+    func test_noStopperMeansNothingToConfirm() async {
+        let vm = await makeViewModel([card, decision(11), started(12)], stopper: nil)
+        vm.requestStopSpawnedSession(convoID: "child-9")
+        XCTAssertNil(vm.pendingSessionStop)
+    }
+
     func test_noStopperOrNoChildMeansNoStopButton() async {
         let noStopper = await makeViewModel([card, decision(11), started(12)], stopper: nil)
         XCTAssertNil(noStopper.coordinatorBadge("10", spawnRequest: spawn)?.stoppableConvoID)
@@ -194,9 +230,12 @@ final class CoordinatorConsentStoreTests: XCTestCase {
         api.slowOff = 50_000_000
         let store = CoordinatorConsentStore(api: api)
         await store.load()
-        async let off: Void = store.set(false)
-        async let on: Void = store.set(true)
-        _ = await (off, on)
+        // `async let` children may start in either order, and an "on" that
+        // ran first would be a no-op: wait for the "off" tap to land first.
+        let off = Task { await store.set(false) }
+        while store.isEnabled != false { await Task.yield() }
+        await store.set(true)
+        await off.value
         XCTAssertEqual(api.maxInFlight, 1)
         XCTAssertEqual(api.writes.last, true)
         XCTAssertEqual(api.value, true)

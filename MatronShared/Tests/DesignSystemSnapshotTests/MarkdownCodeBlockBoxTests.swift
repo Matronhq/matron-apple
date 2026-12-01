@@ -11,6 +11,11 @@ import XCTest
 /// single background the text view draws from its own live layout.
 @MainActor
 final class MarkdownCodeBlockBoxTests: XCTestCase {
+    override class func setUp() {
+        super.setUp()
+        keepDisplayAwake()
+    }
+
     private static let diagram = """
     Intro paragraph.
 
@@ -256,9 +261,11 @@ final class MarkdownCodeBlockBoxTests: XCTestCase {
             // below the first line's top, 20pt square.
             let width: CGFloat = 400
             let frame = rendered.codeBlockFrames(width: width)[0]
-            let button = CGRect(x: min(frame.rect.maxX + 12, width - 12) - 10, y: frame.rect.minY + 2,
-                                width: 20, height: 20)
+            let center = MarkdownAttributed.codeBlockCopyButtonCenter(lines: frame.rect, width: width)
+            let button = CGRect(x: center.x - 10, y: center.y - 10, width: 20, height: 20)
             XCTAssertGreaterThanOrEqual(button.minX, width - reserve)
+            XCTAssertLessThanOrEqual(button.maxX, width)
+            XCTAssertEqual(button.minY, frame.rect.minY + 2, accuracy: 0.5)
         }
     }
 
@@ -388,8 +395,7 @@ final class MarkdownCodeBlockBoxTests: XCTestCase {
         guard let textView = find(hosting), let box = textView.codeBlockBoxes().first else {
             return XCTFail("no text view / no box")
         }
-        guard let image = CGWindowListCreateImage(.null, .optionIncludingWindow, CGWindowID(window.windowNumber),
-                                                  [.boundsIgnoreFraming, .bestResolution]),
+        guard let image = captureWindowImage(window),
               image.width > 0, let data = image.dataProvider?.data, let bytes = CFDataGetBytePtr(data) else {
             throw XCTSkip("window capture unavailable (headless runner)")
         }
@@ -433,13 +439,13 @@ final class ItemTableCellWidthTests: XCTestCase {
 
     func test_longCell_wrapsAtTheCap_withAnUnspecifiedWidth() {
         let oneLine = size("x").height
-        let long = size("backfilled 72, cost re-snapshotted as v3, and several more words besides")
+        let long = size("resized 72, thumbnails rebuilt as v3, and several more words besides")
         XCTAssertLessThanOrEqual(long.width, 120)
         XCTAssertGreaterThan(long.height, oneLine * 1.5, "long cell did not wrap")
     }
 
     func test_narrowerColumnProposal_wins() {
-        let narrow = size("backfilled 72, cost re-snapshotted", proposal: 60)
+        let narrow = size("resized 72, thumbnails rebuilt", proposal: 60)
         XCTAssertLessThanOrEqual(narrow.width, 60)
     }
 }

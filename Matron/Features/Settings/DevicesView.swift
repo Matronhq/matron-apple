@@ -1,6 +1,8 @@
 import SwiftUI
 import MatronChat
+import MatronDesignSystem
 import MatronJournal
+import MatronModels
 import MatronViewModels
 
 /// Settings → Manage Devices: the signed-in user's device roster (clients
@@ -35,6 +37,7 @@ struct DevicesView: View {
 
     var body: some View {
         List {
+            MatronGroupedRows {
             if let error = viewModel.errorMessage {
                 Section {
                     Text(error)
@@ -48,6 +51,7 @@ struct DevicesView: View {
                 }
             } footer: {
                 Text("Agents are headless machines running the bridge. Revoking a device signs it out immediately — there's no undo.")
+            }
             }
         }
         .navigationTitle("Devices")
@@ -152,6 +156,9 @@ struct DevicesView: View {
                     draftLetter = device.tagChar ?? ""
                     letterEditing = device
                 }
+                Button(device.isProtected ? "Stop Protecting This Box" : "Protect This Box") {
+                    Task { await viewModel.setProtected(device, on: !device.isProtected) }
+                }
             }
             Button(device.isSelf ? "Sign Out This Device" : "Revoke “\(device.name)”",
                    role: .destructive) {
@@ -178,6 +185,7 @@ struct DevicesView: View {
                             .background(Color.accentColor.opacity(0.15), in: Capsule())
                             .foregroundStyle(Color.accentColor)
                     }
+                    if device.isProtected { ProtectedBoxBadge() }
                 }
                 Text(caption(for: device))
                     .font(.caption)
@@ -186,6 +194,12 @@ struct DevicesView: View {
                     Text("New sessions: \(defaults.summary)")
                         .font(.caption)
                         .foregroundStyle(.secondary)
+                }
+                // The box's limits with when each resets (session and week),
+                // from its last report to the journal.
+                if device.kind == "agent", let status = device.status {
+                    AgentCapacityRowContent(capacity: status.capacity, pending: false,
+                                            freshness: .report(status, connected: device.connected))
                 }
             }
         }
@@ -199,6 +213,7 @@ struct DevicesView: View {
         if device.kind == "agent", let letter = device.tagChar {
             caption += " · Tag \(letter)"
         }
+        if device.idleExpired { caption += " · Signed out (unused too long)" }
         return caption
     }
 }

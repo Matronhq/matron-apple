@@ -23,7 +23,8 @@ struct MacNavColumnHost: View {
     var pins: [ConvoPin]
     var successorHints: [String: String]
     var onPinAction: ((MacPinAction) -> Void)?
-    var onGoToNumber: (() -> Void)?
+    var onSearch: (() -> Void)?
+    var searchShown: Bool
 
     var body: some View {
         MacNavColumn(selection: $selection,
@@ -36,7 +37,8 @@ struct MacNavColumnHost: View {
                      pins: pins,
                      successorHints: successorHints,
                      onPinAction: onPinAction,
-                     onGoToNumber: onGoToNumber)
+                     onSearch: onSearch,
+                     searchShown: searchShown)
     }
 }
 
@@ -58,20 +60,6 @@ struct MacDockBadgeFeed: View {
     }
 }
 
-/// Hands every chat-list summary (the Coordinator's and the desks'
-/// included) to `onChange` whenever the list changes, and once on appear.
-struct MacChatSummariesFeed: View {
-    let viewModel: ChatListViewModel
-    let onChange: ([ChatSummary]) -> Void
-
-    var body: some View {
-        Color.clear
-            .frame(width: 0, height: 0)
-            .accessibilityHidden(true)
-            .onChange(of: viewModel.allSummaries, initial: true) { _, all in onChange(all) }
-    }
-}
-
 /// The origin labels the Decisions rows draw. Owned by the window for the
 /// session, so the column opens with them already loaded, and observed
 /// only by the column that draws them — never by the window's own body.
@@ -88,9 +76,10 @@ struct MacOriginLabelsFeed: View {
     let load: () async -> ItemOriginLabels
 
     /// Origins whose labels the rows draw. A `Set`, not an array: see the
-    /// iOS twin (`AppShellView.originConvoIDs`) for why.
+    /// iOS twin (`DecisionsTabRoot.originConvoIDs`) for why.
     private var originConvoIDs: Set<String> {
         vm.awaitingOriginConvoIDs.union(vm.decidedOriginConvoIDs)
+            .union(vm.spareAllowance.map(\.originConvoID))
     }
 
     var body: some View {
@@ -108,50 +97,18 @@ struct MacOriginLabelsFeed: View {
     }
 }
 
-/// The Decisions list column: the shared `DecisionsListView` on the
-/// session's Decisions view model.
+/// The Decisions list column: the AppKit For you list
+/// (`MacDecisionsAppKitList`) on the session's Decisions view model.
 struct MacDecisionsColumn: View {
     let vm: ItemsPanelViewModel
     let originLabels: MacOriginLabels
+    /// The item open on the right, which the list shows selected.
+    var selectedID: String?
     let onSelect: (String) -> Void
     let onOpenConversation: (String) -> Void
 
-    /// Ticks every 60s (via `PeriodicNow`) so the Closed tab's
-    /// "Answered · 2h ago" captions stay fresh — see the iOS twin
-    /// (`AppShellView.decisionsNow`) for why this is a tick rather than a
-    /// `TimelineView` inside `DecisionsListView` itself, and for why
-    /// `PeriodicNow` rather than a hand-rolled sleep loop.
-    @State private var now = Date()
-
     var body: some View {
-        let titles = originLabels.labels
-        DecisionsListView(
-            model: .init(
-                rows: vm.awaitingYou.map { .init(item: $0, originTitle: titles.label(for: $0)) },
-                closed: vm.forYouTab == .closed
-                    ? vm.decided.prefix(vm.decidedVisibleCount)
-                        .map { .init(item: $0, originTitle: titles.label(for: $0)) }
-                    : [],
-                closedTotalCount: vm.decided.count,
-                tab: vm.forYouTab,
-                hasMoreClosed: vm.hasMoreDecided,
-                isSupported: vm.isSupported,
-                isRefreshing: vm.isRefreshing),
-            onSelect: onSelect,
-            onOpenConversation: onOpenConversation,
-            onRefresh: { await vm.refresh() },
-            onSelectTab: { vm.forYouTab = $0 },
-            onShowMoreClosed: { vm.showMoreDecided() },
-            now: now,
-            onSeen: { id in Task { await vm.markSeen(id) } }
-        )
-        .alert("Tracker", isPresented: Binding(get: { vm.error != nil }, set: { if !$0 { vm.error = nil } })) {
-            Button("OK") { vm.error = nil }
-        } message: {
-            Text(vm.error ?? "")
-        }
-        .task {
-            for await date in PeriodicNow().ticks() { now = date }
-        }
+        MacDecisionsAppKitList(vm: vm, originLabels: originLabels, selectedID: selectedID, onSelect: onSelect,
+                               onOpenConversation: onOpenConversation)
     }
 }

@@ -305,13 +305,13 @@ final class JournalStoreMissionsTests: XCTestCase {
         try store.upsertMissions([
             Mission(id: "ms_1", num: 61, title: "M61", originConvoID: "c1",
                     createdAt: Date(timeIntervalSince1970: 1), updatedAt: Date(timeIntervalSince1970: 2),
-                    name: "Promo"),
+                    name: "Docs"),
             mission("ms_2", num: 62, convo: "c2"),
         ])
-        XCTAssertEqual(try store.mission(id: "ms_1")?.name, "Promo")
+        XCTAssertEqual(try store.mission(id: "ms_1")?.name, "Docs")
         XCTAssertNil(try store.mission(id: "ms_2")?.name)
         try store.replaceMissionConversations(missionID: "ms_1", [
-            MissionConversation(id: "c1", title: "[b5] Promo", box: nil, state: "running", autoTitle: "[b5] Fix URLs"),
+            MissionConversation(id: "c1", title: "[b5] Docs", box: nil, state: "running", autoTitle: "[b5] Fix URLs"),
             MissionConversation(id: "c2", title: "Other", box: nil, state: "idle"),
         ])
         let rows = try store.missionConversations(missionID: "ms_1")
@@ -320,14 +320,16 @@ final class JournalStoreMissionsTests: XCTestCase {
 
     // MARK: Dashboard reads (spec 2026-09-28 §3.7)
 
-    func testAllMissionConversationsAreGroupedByMission() throws {
+    func testAllMissionConversationsAreGroupedByMission() async throws {
         let store = try makeStore()
         try store.replaceMissionConversations(missionID: "ms_1", [
             MissionConversation(id: "c2", title: "B", box: "box-2", state: "running"),
             MissionConversation(id: "c1", title: "A", box: nil, state: "done"),
         ])
         try store.replaceMissionConversations(missionID: "ms_2", [MissionConversation(id: "c9", title: "Z", box: nil, state: "waiting")])
-        let all = try store.allMissionConversations()
+        var iterator = store.allMissionConversationsStream().makeAsyncIterator()
+        let first = await iterator.next()
+        let all = try XCTUnwrap(first)
         XCTAssertEqual(all["ms_1"]?.map(\.id), ["c1", "c2"])
         XCTAssertEqual(all["ms_2"]?.map(\.id), ["c9"])
         XCTAssertNil(all["ms_3"])
@@ -377,6 +379,62 @@ final class JournalStoreMissionsTests: XCTestCase {
                        "the identical ms_1 rewrite must have been suppressed, or this would be that no-op instead")
     }
 
+    /// Counts the commits that change `tables`. The observation is told
+    /// on the writer as each commit lands, so the count is current as soon
+    /// as the write returns.
+    private final class CommitCounter: @unchecked Sendable {
+        var count = 0
+        var cancellable: AnyDatabaseCancellable?
+    }
+
+    private func countCommits(on store: JournalStore, to tables: String...) throws -> CommitCounter {
+        let counter = CommitCounter()
+        counter.cancellable = try DatabaseRegionObservation(tracking: tables.map { Table($0) })
+            .start(in: store.db, onError: { XCTFail("\($0)") }, onChange: { _ in counter.count += 1 })
+        return counter
+    }
+
+    /// The mission and project refreshes resend every row each time. A
+    /// refresh that changes nothing must not write: each write makes every
+    /// mission stream re-read its whole table.
+    func testAMissionRefreshThatChangesNothingDoesNotWrite() throws {
+        let store = try makeStore()
+        let missions = [mission("ms_1", num: 1), mission("ms_2", num: 2)]
+        let milestones = [milestone("ml_1", mission: "ms_1", num: 3, seq: 1, created: 5),
+                          milestone("ml_2", mission: "ms_1", num: 4, seq: 2, created: 6)]
+        let conversations = [MissionConversation(id: "c1", title: "A", box: nil, state: "running", isCurrent: true),
+                             MissionConversation(id: "c2", title: "B", box: nil, state: "idle")]
+        func refresh() throws {
+            try store.replaceMissions(missions)
+            try store.upsertMissions([missions[0]])
+            try store.replaceMilestones(missionID: "ms_1", milestones)
+            try store.upsertMilestones([milestones[1]])
+            try store.replaceMissionConversations(missionID: "ms_1", conversations)
+        }
+        try refresh()
+        let counter = try countCommits(on: store, to: "mission", "milestone", "mission_conversation")
+        try refresh()
+        XCTAssertEqual(counter.count, 0)
+
+        try store.upsertMissions([mission("ms_2", num: 2, needsYou: 1)])
+        XCTAssertEqual(counter.count, 1, "a changed row is still written")
+        XCTAssertEqual(try store.missions(state: nil).first { $0.id == "ms_2" }?.needsYou, 1)
+    }
+
+    /// Skipping unchanged rows must not keep rows the refresh dropped.
+    func testAReplaceStillDropsWhatTheRefreshNoLongerReturns() throws {
+        let store = try makeStore()
+        try store.replaceMilestones(missionID: "ms_1", [milestone("ml_1", mission: "ms_1", num: 3, seq: 1, created: 5),
+                                                        milestone("ml_2", mission: "ms_1", num: 4, seq: 2, created: 6)])
+        try store.replaceMilestones(missionID: "ms_1", [milestone("ml_2", mission: "ms_1", num: 4, seq: 2, created: 6)])
+        XCTAssertEqual(try store.milestones(missionID: "ms_1").map(\.id), ["ml_2"])
+
+        try store.replaceMissionConversations(missionID: "ms_1", [MissionConversation(id: "c1", title: "A", box: nil, state: "running"),
+                                                                  MissionConversation(id: "c2", title: "B", box: nil, state: "idle")])
+        try store.replaceMissionConversations(missionID: "ms_1", [MissionConversation(id: "c2", title: "B2", box: nil, state: "idle")])
+        XCTAssertEqual(try store.missionConversations(missionID: "ms_1").map(\.title), ["B2"])
+    }
+
     func testNeedsYouItemsAreOpenAwaitingUserAndGroupedByMission() throws {
         let store = try makeStore()
         try store.upsertItems([
@@ -396,15 +454,17 @@ final class JournalStoreMissionsTests: XCTestCase {
         XCTAssertEqual(grouped.count, 1, "an item on no mission is not grouped anywhere")
     }
 
-    func testLatestSummaryTOCsPickTheNewestEntryPerConversation() throws {
+    func testLatestSummaryTOCsPickTheNewestEntryPerConversation() async throws {
         let store = try makeStore()
-        try store.db.write { db in
+        try await store.db.write { db in
             try db.execute(sql: """
                 INSERT INTO summary_entry(convo_id, seq, toc, detail, created_at) VALUES
                 ('c1', 5, 'Old heading', '', 1), ('c1', 9, 'Newest heading', '', 2), ('c2', 3, 'Only one', '', 1)
                 """)
         }
-        XCTAssertEqual(try store.latestSummaryTOCs(), ["c1": "Newest heading", "c2": "Only one"])
+        var iterator = store.latestSummaryTOCsStream().makeAsyncIterator()
+        let tocs = await iterator.next()
+        XCTAssertEqual(tocs, ["c1": "Newest heading", "c2": "Only one"])
     }
 
     /// The dashboard re-runs this after every summary write. Walking the

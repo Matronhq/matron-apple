@@ -8,7 +8,7 @@ import MatronStorage
 @testable import MatronViewModels
 
 /// Test-only fake for `MediaService`. Mirrors the shape declared in
-/// `MatronShared/Tests/ChatTests/MediaServiceFakeTests.swift` but lives
+/// `MatronShared/Tests/ChatTests/FakeMediaService.swift` but lives
 /// inside the `ViewModelTests` SPM target so it's visible to the
 /// `ChatViewModel` tests below.
 final class FakeMediaService: MediaService, @unchecked Sendable {
@@ -97,8 +97,8 @@ final class PagingFakeTimelineService: TimelineService, @unchecked Sendable {
 
     /// Pops the next queued older page (if any) and prepends it to the
     /// currently-loaded items, re-yielding the grown snapshot. Returns
-    /// `true` once no pages remain — mirroring the SDK's "reached start"
-    /// signal, though (like the live impl) `ChatViewModel` doesn't trust
+    /// `true` once no pages remain — mirroring the live timeline's
+    /// "reached start" signal, though (like the live impl) `ChatViewModel` doesn't trust
     /// that return value alone; it derives `reachedHistoryStart` from
     /// consecutive no-growth calls, which this fake's empty-queue
     /// no-op naturally produces.
@@ -213,6 +213,21 @@ final class AppendingFakeTimelineService: TimelineService, @unchecked Sendable {
 /// avoids duplication and keeps the recorded behaviours (snapshotsToEmit,
 /// paginateCalls, markReadCalls) consistent between the two suites.
 final class ChatViewModelTests: XCTestCase {
+    /// This suite once hung a local `swift test` run at 0% CPU without
+    /// saying where; a stuck test now ends the run and names itself.
+    private var watchdog: TestHangWatchdog?
+
+    override func setUp() {
+        super.setUp()
+        watchdog = TestHangWatchdog(test: name)
+    }
+
+    override func tearDown() {
+        watchdog?.cancel()
+        watchdog = nil
+        super.tearDown()
+    }
+
     @MainActor
     func test_streamReceivedItems_appearInState() async throws {
         let fake = FakeTimelineService()
@@ -358,7 +373,7 @@ final class ChatViewModelTests: XCTestCase {
         vm.stop()
     }
 
-    /// No mirror answer (SDK timelines, or a store that hasn't synced the
+    /// No mirror answer (a timeline without one, or a store that hasn't synced the
     /// row yet): the newest own row already loaded is the target. A local
     /// echo (non-numeric id) is not a landable row and is skipped.
     @MainActor
@@ -1663,8 +1678,8 @@ final class ChatViewModelTests: XCTestCase {
         // Round 3 bugbot finding #3: the View's `.task { viewModel.start();
         // await viewModel.markAsRead() }` previously raced — `start()`
         // returned the observation Task synchronously and `markAsRead()`
-        // fired before any snapshot had been applied, so the SDK marked
-        // an empty room as read on first open. `start()` is now `async`
+        // fired before any snapshot had been applied, so an empty room
+        // was marked read on first open. `start()` is now `async`
         // and returns once the first snapshot has landed; this test
         // pins that ordering by asserting `items` is populated *before*
         // `markAsRead()` runs.
@@ -1956,7 +1971,7 @@ final class ChatViewModelTests: XCTestCase {
     @MainActor
     func test_hasReceivedFirstSnapshot_initiallyFalse() async {
         // Before `start()` runs the flag is false so the empty-state
-        // placeholder stays hidden during sliding-sync warm-up.
+        // placeholder stays hidden while the first snapshot loads.
         let timeline = FakeTimelineService()
         let vm = ChatViewModel(roomID: "!r:s", timeline: timeline, media: FakeMediaService())
         XCTAssertFalse(vm.hasReceivedFirstSnapshot)
@@ -2051,6 +2066,41 @@ final class ChatViewModelTests: XCTestCase {
         if case .message(let m) = rows[4] {
             XCTAssertEqual(m.id, "c")
         } else { XCTFail("expected message c at index 4") }
+    }
+
+    @MainActor
+    func test_rows_pendingSendFromAnEarlierDay_addsNoDividerBelowToday() async {
+        // A pending send stays at the bottom, where it will land, whatever
+        // day it was typed. The timeline never steps back a day.
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "UTC")!
+        var dc = DateComponents()
+        dc.year = 2026; dc.month = 3; dc.day = 1; dc.hour = 12
+        dc.timeZone = TimeZone(identifier: "UTC")
+        let yesterday = cal.date(from: dc)!
+        let today = cal.date(byAdding: .day, value: 1, to: yesterday)!
+
+        let fake = FakeTimelineService()
+        fake.snapshotsToEmit = [[
+            TimelineItem(id: "a", sender: "@a:s", timestamp: yesterday,
+                         kind: .text(body: "older", formattedHTML: nil), isOwn: false),
+            TimelineItem(id: "b", sender: "@a:s", timestamp: today,
+                         kind: .text(body: "today", formattedHTML: nil), isOwn: false),
+            TimelineItem(id: "echo:p", sender: "@me:s", timestamp: yesterday.addingTimeInterval(60),
+                         kind: .text(body: "pending", formattedHTML: nil), isOwn: true, sendState: .sending),
+            TimelineItem(id: "c", sender: "@a:s", timestamp: today.addingTimeInterval(60),
+                         kind: .text(body: "still today", formattedHTML: nil), isOwn: false),
+        ]]
+        let vm = ChatViewModel(roomID: "!r:s", timeline: fake, media: FakeMediaService())
+        vm.calendar = cal
+        let task = await vm.start()
+        await task.value
+
+        let shape: [String] = vm.rows.map {
+            if case .message(let m) = $0 { return m.id }
+            return "day"
+        }
+        XCTAssertEqual(shape, ["day", "a", "day", "b", "echo:p", "c"])
     }
 
     @MainActor
@@ -2173,7 +2223,7 @@ final class ChatViewModelTests: XCTestCase {
     @MainActor
     func test_settledEmpty_falseAfterTransientClear() async {
         // populated → empty → populated within the grace: the empty is a
-        // transient sliding-sync reset, so the "no messages yet"
+        // transient timeline reset, so the "no messages yet"
         // placeholder must never surface — the repopulation cancels the
         // pending flip, and settledEmpty stays false even past the grace.
         let populated = [TimelineItem(
@@ -2265,7 +2315,7 @@ final class ChatViewModelTests: XCTestCase {
         XCTAssertTrue(vm.settledEmpty, "after content ended the resume window, normal empty debounce resumes")
     }
 
-    // MARK: - pendingAsk (Phase 5 Task 11)
+    // MARK: - Ask-user prompts (Phase 5 Task 11)
 
     private static let askDefaultsKey = "matron.answeredPrompts.!ask-room:s"
 
@@ -2371,17 +2421,6 @@ final class ChatViewModelTests: XCTestCase {
     }
 
     @MainActor
-    func test_pendingAsk_skipsReleaseResolvedCard() async {
-        UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey)
-        defer { UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey) }
-        let vm = await makeAskVM(items: [
-            queuedCardItem(id: "$1", promptID: "pr_a"),
-            releaseItem(id: "$9", promptID: "pr_a"),
-        ])
-        XCTAssertNil(vm.pendingAsk())
-    }
-
-    @MainActor
     func test_queuedRelease_earliestWins_sendThenExpired() async {
         // The realistic double-release: a committed `send` that was never
         // acked, then boot reconcile's terminal `expired` for the same
@@ -2415,66 +2454,11 @@ final class ChatViewModelTests: XCTestCase {
     }
 
     @MainActor
-    func test_pendingAsk_returnsMostRecentUnansweredPrompt() async {
-        UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey)
-        defer { UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey) }
-        let vm = await makeAskVM(items: [askItem(id: "$1"), askItem(id: "$2")])
-        XCTAssertEqual(vm.pendingAsk()?.id, "$2")
-    }
-
-    @MainActor
-    func test_pendingAsk_excludesAnsweredPrompts_evenAfterRedelivery() async {
-        UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey)
-        defer { UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey) }
-        let vm = await makeAskVM(items: [askItem(id: "$1")])
-        XCTAssertNotNil(vm.pendingAsk())
-
-        vm.markPromptAnswered("$1")
-
-        // Simulate push re-decrypt: a fresh VM (new launch) receives
-        // the same event again — the UserDefaults persistence is what
-        // stops the re-pop.
-        let vm2 = await makeAskVM(items: [askItem(id: "$1")])
-        XCTAssertNil(vm2.pendingAsk(), "answered prompt must not re-pop")
-    }
-
-    @MainActor
-    func test_pendingAsk_surfacesOlderPrompt_onceNewestIsAnswered() async {
-        // Contract behind the sheet's `onDismiss` re-query (PR #6
-        // bugbot pass 1): with two unanswered prompts in the timeline,
-        // closing/answering the newest must surface the older one on
-        // the next query — not leave it hidden until a later snapshot.
-        UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey)
-        defer { UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey) }
-        let vm = await makeAskVM(items: [askItem(id: "$1"), askItem(id: "$2")])
-        XCTAssertEqual(vm.pendingAsk()?.id, "$2")
-
-        vm.markPromptAnswered("$2")
-        XCTAssertEqual(vm.pendingAsk()?.id, "$1", "older unanswered prompt must surface next")
-    }
-
-    @MainActor
-    func test_pendingAsk_clearedBy_buttonResponseInTimeline() async {
-        // Cross-device: the answer arrives as a chat.matron.
-        // button_response event in the timeline, not via this
-        // device's UserDefaults.
-        UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey)
-        defer { UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey) }
-        let answer = TimelineItem(
-            id: "$2", sender: "@me:s", timestamp: .now,
-            kind: .askUserAnswer(promptEventID: "$1", selectedValues: ["yes"]),
-            isOwn: true
-        )
-        let vm = await makeAskVM(items: [askItem(id: "$1"), answer])
-        XCTAssertNil(vm.pendingAsk())
-    }
-
-    @MainActor
-    func test_pendingAsk_clearedBy_ownReplyInTimeline() async {
+    func test_isPromptAnswered_byOwnReplyInTimeline() async {
         // Cross-device for the ask_user text channel: one of the
         // user's own messages replying (m.in_reply_to) to the prompt.
-        UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey)
-        defer { UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey) }
+        MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey)
+        defer { MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey) }
         let reply = TimelineItem(
             id: "$2", sender: "@me:s", timestamp: .now,
             kind: .text(body: "answer", formattedHTML: nil),
@@ -2482,44 +2466,21 @@ final class ChatViewModelTests: XCTestCase {
             inReplyToEventID: "$1"
         )
         let vm = await makeAskVM(items: [askItem(id: "$1"), reply])
-        XCTAssertNil(vm.pendingAsk())
-    }
-
-    @MainActor
-    func test_pendingAsk_persistsCrossDeviceAnswer_acrossSnapshots() async {
-        // Bugbot PR #6 finding "cross-device answers not persisted":
-        // once a snapshot shows the answer event, the answered state
-        // must be folded into UserDefaults — a later snapshot (or a
-        // fresh timeline whose encrypted answer lags decryption) that
-        // contains the prompt WITHOUT the answer must not re-pop it.
-        UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey)
-        defer { UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey) }
-        let answer = TimelineItem(
-            id: "$2", sender: "@me:s", timestamp: .now,
-            kind: .askUserAnswer(promptEventID: "$1", selectedValues: ["yes"]),
-            isOwn: true
-        )
-        let vm = await makeAskVM(items: [askItem(id: "$1"), answer])
-        XCTAssertNil(vm.pendingAsk(), "answer visible in timeline")
-
-        // Fresh VM, prompt present but answer event missing (decrypt
-        // lag / re-delivery window) — persisted knowledge must hold.
-        let vm2 = await makeAskVM(items: [askItem(id: "$1")])
-        XCTAssertNil(vm2.pendingAsk(), "cross-device answer must survive the snapshot losing the answer event")
+        XCTAssertTrue(vm.isPromptAnswered("$1"))
     }
 
     @MainActor
     func test_persistVisibleAnswers_keepsInlineCardResolved_acrossSnapshots() async {
         // Bugbot PR #10 finding "cross-device answers not persisted":
         // the inline AskUserCard reads answered-state via
-        // `isPromptAnswered`, not `pendingAsk()`. The views call
+        // `isPromptAnswered`. The views call
         // `persistVisibleAnswers()` on every snapshot, so once the answer
         // event is seen it's folded into UserDefaults. A later snapshot
         // that drops the answer event (or a fresh launch whose encrypted
         // answer lags decryption) must keep the card resolved rather than
         // re-enabling a duplicate reply.
-        UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey)
-        defer { UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey) }
+        MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey)
+        defer { MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey) }
         let answer = TimelineItem(
             id: "$2", sender: "@me:s", timestamp: .now,
             kind: .askUserAnswer(promptEventID: "$1", selectedValues: ["yes"]),
@@ -2539,53 +2500,39 @@ final class ChatViewModelTests: XCTestCase {
     }
 
     @MainActor
-    func test_pendingAsk_notClearedBy_othersReplies() async {
+    func test_persistVisibleAnswers_ignoresOthersAnswers() async {
         // A reply from someone ELSE (e.g. the bot threading a follow-
-        // up onto its own prompt) must not count as the user's answer.
-        UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey)
-        defer { UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey) }
+        // up onto its own prompt), or another member's button answer in
+        // a multi-user room, must not count as the user's answer — not
+        // live, and not once folded into the persisted set.
+        MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey)
+        defer { MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey) }
         let botReply = TimelineItem(
             id: "$2", sender: "@bot:s", timestamp: .now,
             kind: .text(body: "any thoughts?", formattedHTML: nil),
             isOwn: false,
             inReplyToEventID: "$1"
         )
-        let vm = await makeAskVM(items: [askItem(id: "$1"), botReply])
-        XCTAssertEqual(vm.pendingAsk()?.id, "$1")
-    }
-
-    @MainActor
-    func test_pendingAsk_notClearedBy_othersButtonResponse() async {
-        // A `button_response` from ANOTHER member (isOwn=false) in a
-        // multi-user room must not suppress the prompt for us (bugbot
-        // "Others' button answers dismiss sheet").
-        UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey)
-        defer { UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey) }
         let othersAnswer = TimelineItem(
-            id: "$2", sender: "@someone-else:s", timestamp: .now,
-            kind: .askUserAnswer(promptEventID: "$1", selectedValues: ["yes"]),
+            id: "$3", sender: "@someone-else:s", timestamp: .now,
+            kind: .askUserAnswer(promptEventID: "$4", selectedValues: ["yes"]),
             isOwn: false
         )
-        let vm = await makeAskVM(items: [askItem(id: "$1"), othersAnswer])
-        XCTAssertEqual(vm.pendingAsk()?.id, "$1", "another user's button answer must not count as ours")
-    }
-
-    @MainActor
-    func test_pendingAsk_skipsExpiredPrompts() async {
-        UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey)
-        defer { UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey) }
-        let vm = await makeAskVM(items: [
-            askItem(id: "$1", expiresAt: Date.now.addingTimeInterval(-10))
-        ])
-        XCTAssertNil(vm.pendingAsk(), "expired prompt must not pop a dead sheet")
+        let vm = await makeAskVM(items: [askItem(id: "$1"), botReply, askItem(id: "$4"), othersAnswer])
+        vm.persistVisibleAnswers()
+        XCTAssertFalse(vm.isPromptAnswered("$1"))
+        XCTAssertFalse(vm.isPromptAnswered("$4"))
+        let vm2 = await makeAskVM(items: [askItem(id: "$1"), askItem(id: "$4")])
+        XCTAssertFalse(vm2.isPromptAnswered("$1"))
+        XCTAssertFalse(vm2.isPromptAnswered("$4"))
     }
 
     // MARK: - isPromptAnswered (open-sheet close decision; bugbot PR #6)
 
     @MainActor
     func test_isPromptAnswered_trueOnlyWhenAnsweredHereOrCrossDevice() async {
-        UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey)
-        defer { UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey) }
+        MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey)
+        defer { MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey) }
         let answer = TimelineItem(
             id: "$2", sender: "@me:s", timestamp: .now,
             kind: .askUserAnswer(promptEventID: "$x", selectedValues: ["yes"]),
@@ -2616,31 +2563,31 @@ final class ChatViewModelTests: XCTestCase {
         // `items` is momentarily empty. An unanswered prompt must read as
         // NOT answered so the view keeps the open sheet (and its
         // in-progress input) rather than dismissing it.
-        UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey)
-        defer { UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey) }
+        MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey)
+        defer { MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey) }
         let vm = await makeAskVM(items: [])
         XCTAssertFalse(vm.isPromptAnswered("$1"))
     }
 
     @MainActor
     func test_answeredPromptIDs_persistAcrossInstances() async {
-        UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey)
-        defer { UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey) }
+        MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey)
+        defer { MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey) }
         do {
             let vm = await makeAskVM(items: [askItem(id: "$persist-1")])
             vm.markPromptAnswered("$persist-1")
         }
         // New ViewModel instance, same room → loads from UserDefaults.
         let vm2 = await makeAskVM(items: [askItem(id: "$persist-1")])
-        XCTAssertNil(vm2.pendingAsk())
+        XCTAssertTrue(vm2.isPromptAnswered("$persist-1"))
     }
 
     // MARK: - Inline ask-user cards (askViewModel cache + answerSummary)
 
     @MainActor
     func test_askViewModel_isStablePerPrompt() async {
-        UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey)
-        defer { UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey) }
+        MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey)
+        defer { MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey) }
         let prompt = TimelineItem(
             id: "p1", sender: "@bot:s", timestamp: .now,
             kind: .askUser(eventID: "p1", AskUserEvent(
@@ -2657,10 +2604,74 @@ final class ChatViewModelTests: XCTestCase {
         XCTAssertNil(vm.askViewModel(forPrompt: "missing"))
     }
 
+    /// The cache drops what can hold nothing the user still needs: an
+    /// answered or expired prompt that has left the timeline. An open
+    /// prompt keeps its view model, even through a snapshot of placeholder
+    /// rows only.
+    @MainActor
+    func test_askViewModel_isDroppedOnceItsPromptIsSettledAndGone() async {
+        MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey)
+        defer { MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey) }
+        let text = TimelineItem(id: "t1", sender: "@bot:s", timestamp: .now,
+                                kind: .text(body: "hi", formattedHTML: nil), isOwn: false)
+        let fake = AppendingFakeTimelineService(initial: [
+            askItem(id: "answered"), askItem(id: "open"), askItem(id: "expired", expiresAt: .now.addingTimeInterval(-60)), text,
+        ])
+        let vm = ChatViewModel(roomID: "!ask-room:s", timeline: fake, media: FakeMediaService())
+        _ = await vm.start()
+        defer { vm.stop() }
+        weak var answered = vm.askViewModel(forPrompt: "answered")
+        weak var expired = vm.askViewModel(forPrompt: "expired")
+        let open = vm.askViewModel(forPrompt: "open")
+        XCTAssertNotNil(answered)
+        XCTAssertNotNil(expired)
+        vm.markPromptAnswered("answered")
+
+        fake.remove(id: "answered")
+        fake.remove(id: "open")
+        fake.remove(id: "expired")
+        await waitFor(vm.items.count == 1)
+        XCTAssertNil(answered, "an answered prompt off screen is released")
+        XCTAssertNil(expired, "an expired prompt off screen is released")
+
+        fake.append(askItem(id: "open"))
+        await waitFor(vm.items.count == 2)
+        XCTAssertTrue(vm.askViewModel(forPrompt: "open") === open, "an open prompt keeps its view model")
+    }
+
+    /// A prompt answered elsewhere is settled only by the answer rows next
+    /// to it. When the card and those rows leave together, the view model
+    /// must still be released.
+    @MainActor
+    func test_askViewModel_answeredElsewhere_isDroppedWhenCardAndAnswerLeaveTogether() async {
+        MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey)
+        defer { MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey) }
+        let text = TimelineItem(id: "t1", sender: "@bot:s", timestamp: .now,
+                                kind: .text(body: "hi", formattedHTML: nil), isOwn: false)
+        let fake = AppendingFakeTimelineService(initial: [askItem(id: "remote"), text])
+        let vm = ChatViewModel(roomID: "!ask-room:s", timeline: fake, media: FakeMediaService())
+        _ = await vm.start()
+        defer { vm.stop() }
+        weak var remote = vm.askViewModel(forPrompt: "remote")
+        XCTAssertNotNil(remote)
+
+        fake.append(TimelineItem(id: "a1", sender: "@me:s", timestamp: .now,
+                                 kind: .askUserAnswer(promptEventID: "remote", selectedValues: ["x"]),
+                                 isOwn: true))
+        await waitFor(vm.items.count == 3)
+        XCTAssertTrue(vm.isPromptAnswered("remote"))
+
+        fake.remove(id: "remote")
+        fake.remove(id: "a1")
+        await waitFor(vm.items.count == 1)
+        XCTAssertFalse(vm.isPromptAnswered("remote"), "the answer is no longer visible")
+        XCTAssertNil(remote, "the prompt's view model is released all the same")
+    }
+
     @MainActor
     func test_answerSummary_buttons_mapsValuesToLabels() async {
-        UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey)
-        defer { UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey) }
+        MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey)
+        defer { MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey) }
         let prompt = TimelineItem(
             id: "p1", sender: "@bot:s", timestamp: .now,
             kind: .askUser(eventID: "p1", AskUserEvent(
@@ -2682,8 +2693,8 @@ final class ChatViewModelTests: XCTestCase {
 
     @MainActor
     func test_answerSummary_textReply_returnsReplyBody() async {
-        UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey)
-        defer { UserDefaults.standard.removeObject(forKey: Self.askDefaultsKey) }
+        MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey)
+        defer { MatronDefaults.memory.removeObject(forKey: Self.askDefaultsKey) }
         let prompt = TimelineItem(
             id: "p2", sender: "@bot:s", timestamp: .now,
             kind: .askUser(eventID: "p2", AskUserEvent(prompt: "Workdir?", kind: .text, expiresAt: nil)),
@@ -3257,10 +3268,5 @@ private actor RecordingSearchService: SearchService {
     func remove(eventID: String) async throws {}
     func query(_ text: String, limit: Int) async throws -> [SearchHit] { [] }
     func wipe() async throws {}
-    func recordBackfillProgress(roomID: String, indexedCount: Int, oldestEventID: String?, complete: Bool) async throws {}
-    func backfillComplete(roomID: String) async throws -> Bool { true }
-    func backfillOldestEventID(roomID: String) async throws -> String? { nil }
     func resetBackfill() async throws {}
-    func eventCount(roomID: String) async throws -> Int { 0 }
-    func contains(eventID: String) async throws -> Bool { false }
 }

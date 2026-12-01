@@ -23,6 +23,8 @@ public struct MarkdownPreviewView: View {
     let closesOnEscape: Bool
 
     @State private var isExporting = false
+    /// A Mac Save panel is up; further clicks don't open another.
+    @State private var isSaving = false
 
     public init(name: String, phase: MarkdownPreviewPhase, showsSource: Binding<Bool>, shareURL: URL?,
                 onRetry: @escaping () -> Void, onDownload: (() -> Void)?, closesOnEscape: Bool = true,
@@ -50,10 +52,28 @@ public struct MarkdownPreviewView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .background(.background)
+        #if !os(macOS)
         .fileExporter(isPresented: $isExporting,
                       document: document.map { MarkdownFileDocument(text: $0.text) },
                       contentType: MarkdownFileDocument.markdownType,
                       defaultFilename: name) { _ in }
+        #endif
+    }
+
+    /// The Mac gets the standard Save panel (`fileExporter` there is an
+    /// "Export As" panel that hides the extension); iOS keeps the exporter.
+    private func save() {
+        #if os(macOS)
+        guard let document, !isSaving else { return }
+        let text = document.text
+        isSaving = true
+        Task { @MainActor in
+            defer { isSaving = false }
+            _ = await SavePanel.save(Data(text.utf8), filename: name, contentType: MarkdownFileDocument.markdownType)
+        }
+        #else
+        isExporting = true
+        #endif
     }
 
     // MARK: Header
@@ -89,7 +109,7 @@ public struct MarkdownPreviewView: View {
                 .help("Share the file")
             }
             Button {
-                isExporting = true
+                save()
             } label: {
                 Label("Save", systemImage: "square.and.arrow.down")
             }
@@ -138,16 +158,14 @@ public struct MarkdownPreviewView: View {
 
     /// The same renderer and reading scale as a tracker item body. The text
     /// is already `MarkdownPreview.sanitized`: no image in it can load, and
-    /// only http(s) and mailto links stay links. The image providers are a
-    /// second lock on the same door.
+    /// only http(s) and mailto links stay links. `MarkdownText`'s own image
+    /// providers (`MarkdownImagePolicy`) are a second lock on the same door.
     @ViewBuilder
     private func renderedBody(_ markdown: String) -> some View {
         #if os(macOS)
         SelectableMessageText(markdown, style: .item)
         #else
         MarkdownText(markdown, theme: .matronItem, lineSpacing: ItemTypography.lineSpacing)
-            .markdownImageProvider(NoImageProvider())
-            .markdownInlineImageProvider(NoInlineImageProvider())
         #endif
     }
 
@@ -194,22 +212,6 @@ public struct MarkdownPreviewView: View {
         case .expired: return "This file has expired and is no longer available."
         case .unavailable: return "Couldn’t load this file."
         }
-    }
-}
-
-/// Block images in a previewed file never load (shared spec: never fetch
-/// remote or unauthenticated content).
-struct NoImageProvider: ImageProvider {
-    func makeImage(url: URL?) -> some View {
-        EmptyView()
-    }
-}
-
-/// Inline images in a previewed file never load either.
-struct NoInlineImageProvider: InlineImageProvider {
-    struct Blocked: Error {}
-    func image(with url: URL, label: String) async throws -> Image {
-        throw Blocked()
     }
 }
 

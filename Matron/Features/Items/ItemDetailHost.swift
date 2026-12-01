@@ -38,15 +38,11 @@ struct ItemDetailHost: View {
     /// redraws that image and does not rebuild the thread (`ItemImageStore`).
     @State private var imageCache = ItemImageStore()
     @State private var attachmentPreview: AttachmentPreview?
+    /// The native secret entry sheet, while one is open.
+    @State private var secretEntry: SecretEntryModel?
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotosPicker = false
     @State private var showFileImporter = false
-    /// Paperclip → chooser between the two attach flows, mirroring
-    /// `AttachmentPicker`'s Menu — presenting `PhotosPicker` directly from
-    /// a `Menu` row never shows it (menu dismissal takes the presentation
-    /// context with it, ComposerView's own comment on the same gotcha), so
-    /// this only sets a flag; the picker itself is a sibling modifier.
-    @State private var showAttachChooser = false
     /// `ItemCommentComposer` (DesignSystem) only forwards intents — the
     /// app's one recording (`VoiceNoteSession`) carries the
     /// note, so it survives this item leaving the screen and is still
@@ -55,6 +51,17 @@ struct ItemDetailHost: View {
     @State private var fallbackVoiceNotes = VoiceNoteSession()
     @State private var voiceSurfaceID = UUID()
     private var voiceNotes: VoiceNoteSession { injectedVoiceNotes ?? fallbackVoiceNotes }
+
+    /// The paperclip's menu, the chat composer's own two rows. Each only
+    /// raises its picker's flag: `PhotosPicker` presented from inside a
+    /// menu row never shows (the menu takes its presentation context with
+    /// it), so the pickers are sibling modifiers. A menu rather than a
+    /// confirmation dialog so it opens from the paperclip, not from the
+    /// top of the page the dialog was attached to.
+    private var attachOptions: [ItemCommentAttachOption] {
+        [ItemCommentAttachOption(title: "Photo", systemImage: "photo") { showPhotosPicker = true },
+         ItemCommentAttachOption(title: "File", systemImage: "doc") { showFileImporter = true }]
+    }
     /// blobRefs with an in-flight `open(_:)` fetch — a second tap on the
     /// same attachment while its bytes are still downloading is a no-op
     /// instead of a redundant fetch, and drives the `fetchingBar` overlay
@@ -83,12 +90,7 @@ struct ItemDetailHost: View {
     /// alert (the old fallback replaced the whole
     /// stack with a list).
     @MainActor private func openTrackerItem(num: Int) async -> TrackerItemLinkOutcome {
-        guard let deps else { return .ignore }
-        let outcome = await deps.trackerItemLinkOutcome(num: num, session: session)
-        // A link to the item already on screen is a no-op rather than a
-        // second identical push.
-        if case .open(let id) = outcome, id == itemID { return .ignore }
-        return outcome
+        await ItemDetailHostHelpers.trackerItemLinkOutcome(num: num, shownItemID: itemID, deps: deps, session: session)
     }
 
     /// In-app conversation opener for a `matron://convo/<id>` chip.
@@ -102,37 +104,26 @@ struct ItemDetailHost: View {
     /// message bodies so an item link works here too — and so no `matron://`
     /// URL is ever handed to the OS, which has no handler for the scheme.
     private func openLink(_ url: URL) {
-        switch MatronItemLink.action(for: url, numbers: trackerNumberLinks?.origin) {
-        // Through the relay, not straight to `openTrackerItem`: a chip tap
-        // is a tap like any other and must share the body's staleness gate
-        // — resolving it on the side would let a
-        // chip and a body link race each other.
-        case .openTrackerItem(let number): itemLinkRelay.action(number)
-        case .openConsent(let consent): openConsent(consent)
-        // Through the window/shell's conversation-link host, like a body
-        // link: it checks the conversation is known before navigating.
-        case .openConversation(let convoID): openConversationLink?(convoID)
-        case .openPage(let link): openPageLink?(link)
-        case .openTrackerNumber(let number):
-            trackerNumberLinks?.open(number, url: url, openItem: itemLinkRelay.action, openPage: openPageLink,
-                                     openWeb: TrackerNumberLinks.openInBrowser)
-        case .swallow: break
-        case .system(let url): openURL(url)
-        }
+        // Item links go through the relay, not straight to `openTrackerItem`:
+        // a chip tap is a tap like any other and must share the body's
+        // staleness gate. Conversation links go through the window/shell's
+        // conversation-link host, like a body link: it checks the
+        // conversation is known before navigating.
+        LinkTapRouter(openTrackerItem: itemLinkRelay.action, openConversation: openConversationLink,
+                      openPageLink: openPageLink, openConsent: openConsent,
+                      trackerNumberLinks: trackerNumberLinks,
+                      openExternally: { openURL($0) })
+            .route(url)
     }
 
     /// A consent chip: a spawn ask's card lives in this item's
     /// origin conversation (the card itself is already drawn inline above
     /// the body — the chip is the way to the timeline around it); a chat
-    /// ask's card lives in the room it is about.
+    /// ask's card lives in the room it is about. A person-to-person ask's
+    /// card sits beside its mirror, in the item's origin conversation.
     private func openConsent(_ consent: ConsentLink) {
-        switch consent {
-        case .spawn:
-            guard let convoID = viewModel?.item?.originConvoID else { return }
-            onOpenConversation(convoID)
-        case .chat(let roomID, _):
-            onOpenConversation(roomID)
-        }
+        ItemDetailHostHelpers.openConsent(consent, originConvoID: viewModel?.item?.originConvoID,
+                                          openConversation: onOpenConversation)
     }
 
     private enum AttachmentPreview: Identifiable {
@@ -140,11 +131,15 @@ struct ItemDetailHost: View {
         case file(id: UUID = UUID(), URL, filename: String)
         /// A markdown attachment → the in-app markdown preview.
         case markdown(id: UUID = UUID(), MarkdownPreviewRequest)
+        /// A file chip's Save or Share → the system share sheet, whose
+        /// Save to Files keeps a copy.
+        case share(id: UUID = UUID(), URL)
         var id: UUID {
             switch self {
             case .image(let id, _): return id
             case .file(let id, _, _): return id
             case .markdown(let id, _): return id
+            case .share(let id, _): return id
             }
         }
     }
@@ -158,12 +153,12 @@ struct ItemDetailHost: View {
                 // covers item + every comment, de-duplicated by `blobRef`,
                 // and its `.task(id:)` re-runs whenever `vm.comments` gains a
                 // new attachment-bearing reply.
-                let images = Self.imageAttachments(item: item, comments: vm.comments)
+                let images = Self.imageAttachments(item: item, comments: vm.threadComments)
                 let detail = ItemDetailView(
                     model: .init(
                         item: item,
-                        comments: vm.comments,
-                        pending: vm.pendingComments.map(Self.pending) + Self.sending(vm),
+                        comments: vm.threadComments,
+                        pending: vm.pendingComments.map(Self.pending) + ItemDetailHostHelpers.sending(vm),
                         // The mission and owner conversation.
                         // `currentConvoID` drops a row that would just point
                         // back at the chat underneath the drawer — tapping it
@@ -173,7 +168,7 @@ struct ItemDetailHost: View {
                         context: vm.context(currentConvoID: currentConvoID),
                         availableResolutions: vm.availableResolutions,
                         isBusy: vm.isBusy,
-                        loadedCommentCount: vm.loadedCommentCount,
+                        loadedCommentCount: vm.threadLoadedCommentCount,
                         spawnConsent: vm.spawnConsent,
                         actions: vm.offeredActions,
                         selectedAction: vm.selectedAction,
@@ -181,17 +176,24 @@ struct ItemDetailHost: View {
                         queuedReplies: vm.queuedReplies,
                         selectedCommentActions: vm.selectedCommentActions,
                         openableConvoIDs: vm.openableCommentConvoIDs,
-                        working: vm.workingIndicator
+                        working: vm.workingIndicator,
+                        editableQueuedReplies: vm.editableQueuedReplies,
+                        editingQueuedReplyID: vm.editingQueuedReplyID,
+                        multiSelect: vm.itemMultiSelect,
+                        commentMultiSelects: vm.commentMultiSelects
                     ),
                     draft: ItemReplyDraft(get: { vm.draft }, set: { vm.draft = $0 }),
                     image: { imageCache[$0.blobRef] },
+                    animation: { imageCache.animation($0.blobRef) },
                     onOpenAttachment: { open($0) },
                     onOpenLink: { openLink($0) },
                     onOpenConversation: onOpenConversation,
                     // Send: the typed text plus everything in the tray,
-                    // as ONE comment.
-                    onSubmit: { Task { await vm.submitComment() } },
-                    onAttach: { showAttachChooser = true },
+                    // as ONE comment — and the voice note too, while one
+                    // records for this item.
+                    onSubmit: { sendReply(vm) },
+                    // The paperclip opens `attachOptions` instead.
+                    onAttach: {},
                     onVoiceNote: { Task { await startRecording(vm) } },
                     onClose: { resolution in Task { await vm.close(resolution: resolution, comment: nil) } },
                     onReopen: { Task { await vm.reopen() } },
@@ -209,16 +211,31 @@ struct ItemDetailHost: View {
                     },
                     onAction: { label in Task { await vm.chooseAction(label) } },
                     onRemoveAttachment: { vm.removeAttachment(id: $0) },
-                    replyDelivery: Self.replyDelivery(vm),
+                    replyDelivery: ItemDetailHostHelpers.replyDelivery(vm),
                     onCommentAction: { commentID, label in Task { await vm.chooseCommentAction(commentID: commentID, label: label) } },
                     // The shell's mission opener, as a `matron://mission/N`
                     // link in the body would use.
-                    onOpenMission: openPageLink.map { open in { open(.mission($0)) } }
+                    onOpenMission: openPageLink.map { open in { open(.mission($0)) } },
+                    // A file chip's Save or Share (button and context
+                    // menu): straight to the share sheet.
+                    attachmentActions: .init(download: { download($0, share: true) }),
+                    multiSelectActions: ItemDetailHostHelpers.multiSelectActions(vm),
+                    onEnterSecret: { secretEntry = .started(for: $0) }
                 )
                 // The thread recycles its rows; `detail` draws the pieces
                 // it hosts.
-                ItemNativeThreadView(detail: detail)
+                ItemNativeThreadView(detail: detail) {
+                    // Above the composer rather than over it, so the
+                    // words going out with the note stay in view.
+                    if voiceNotes.isRecording(for: .item(itemID)), let start = voiceNotes.recordingStart {
+                        recordingBar(start: start)
+                    } else if voiceNotes.isStarting(for: .item(itemID)) {
+                        recordingBar(start: nil)
+                    }
+                }
                     .environment(\.itemCommentField, Self.replyField(stagingInto: vm))
+                    .environment(\.itemCommentVoiceNote, replyVoiceNote)
+                    .environment(\.itemCommentAttachOptions, attachOptions)
                     // Resolve/reopen lives in the navigation bar's top-right
                     // corner, out of the composer's way (see the control's
                     // own doc comment).
@@ -230,31 +247,29 @@ struct ItemDetailHost: View {
                         }
                     }
                     .overlay(alignment: .bottom) {
-                        if voiceNotes.isRecording(for: .item(itemID)), let start = voiceNotes.recordingStart {
-                            recordingBar(start: start)
-                        } else if !fetchingBlobRefs.isEmpty {
+                        if !fetchingBlobRefs.isEmpty {
                             fetchingBar
                         }
                     }
                     .task(id: images) { await loadImages(images) }
+                    // The reply composer rides the keyboard's own
+                    // notifications, as the chat's does, not SwiftUI's
+                    // keyboard safe area, which can be left laid out around
+                    // a keyboard that has gone, so the composer sits raised
+                    // with nothing to drag down. Outside the fetching bar's
+                    // overlay, so that stays above the keyboard too.
+                    .chatKeyboardAvoidance()
+                    .background(MatronTimelineBackground())
             } else {
                 ProgressView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        // Mirrors `AttachmentPicker`'s chooser — the paperclip previously
-        // jumped straight to `showPhotosPicker`, which left the file-import
-        // flow unreachable from the comment composer entirely (Bugbot).
         // Item links inside the body / comments — one install
         // for this whole host, shadowing whatever container it was pushed
         // from so a link pushes onto THIS stack.
         .trackerItemLinks(itemLinkRelay, resolve: { await openTrackerItem(num: $0) },
                           open: { onOpenItem?($0) })
-        .confirmationDialog("Attach", isPresented: $showAttachChooser) {
-            Button("Photo Library") { showPhotosPicker = true }
-            Button("Choose File…") { showFileImporter = true }
-            Button("Cancel", role: .cancel) {}
-        }
         .alert("Tracker", isPresented: Binding(get: { viewModel?.error != nil }, set: { if !$0 { viewModel?.error = nil } })) {
             Button("OK") { viewModel?.error = nil }
         } message: {
@@ -314,6 +329,9 @@ struct ItemDetailHost: View {
                 AttachmentFullscreenViewer(gallery: gallery, onDismiss: { attachmentPreview = nil })
             case .file(_, let url, let filename):
                 FilePreviewSheet(url: url, filename: filename, onDone: { attachmentPreview = nil })
+            case .share(_, let url):
+                FileShareSheet(url: url)
+                    .presentationDetents([.medium, .large])
             case .markdown(_, let request):
                 if let deps {
                     MarkdownPreviewSheet(
@@ -323,6 +341,7 @@ struct ItemDetailHost: View {
                 }
             }
         }
+        .secretEntrySheet($secretEntry, openLink: { openURL($0) })
         // App shell (spec §3): the tab bar shows only at a tab's root.
         .tabBarFollowsTheSelectedTab(otherwise: .hidden)
     }
@@ -364,25 +383,6 @@ struct ItemDetailHost: View {
                                           oversizeMessage: { ItemDetailViewModel.oversizeMessage(filename: $0) })
     }
 
-    /// The thread's buttons for replies the agent hasn't got yet — Send
-    /// now, Cancel, and Edit and resend — wired to `vm`.
-    static func replyDelivery(_ vm: ItemDetailViewModel) -> ItemDetailView.ReplyDeliveryActions {
-        .init(sendQueuedNow: { id in Task { await vm.sendQueuedReplyNow(commentID: id) } },
-              cancelQueued: { id in Task { await vm.cancelQueuedReply(commentID: id) } },
-              editAndResend: { vm.editAndResend(commentID: $0) },
-              sendPendingNow: { Task { await vm.sendPendingNow() } },
-              cancelPending: { id in Task { await vm.cancelPendingReply(localID: id) } })
-    }
-
-    /// Replies still settling (`sendingReplies`) as "Sending…" rows —
-    /// attempts 0, no error — skipping any whose outbox row already shows.
-    static func sending(_ vm: ItemDetailViewModel) -> [ItemDetailView.PendingComment] {
-        let shown = Set(vm.pendingComments.map(\.localID))
-        return vm.sendingReplies.filter { !shown.contains($0.localID) }.map {
-            .init(id: $0.localID, body: $0.body, attachmentCount: $0.attachmentCount, attempts: 0, lastError: nil)
-        }
-    }
-
     private static func pending(_ r: ItemOutboxRecord) -> ItemDetailView.PendingComment {
         struct Payload: Decodable { var body: String; var attachments: [TrackerAttachment] }
         let decoded = r.payloadJSON.data(using: .utf8).flatMap { try? JSONDecoder().decode(Payload.self, from: $0) }
@@ -397,17 +397,25 @@ struct ItemDetailHost: View {
     /// The longest side a thread image is decoded at: `AttachmentImage`'s
     /// box at the densest screen scale.
     static let threadImageMaxPixel: CGFloat = AttachmentImage.maxSide * 3
+    /// A thread's images load side by side, this many at once.
+    static let maxConcurrentImageLoads = 4
 
     private func loadImages(_ attachments: [TrackerAttachment]) async {
         guard let deps else { return }
         let media = deps.mediaService(for: session)
-        for a in attachments where a.isImage && imageCache[a.blobRef] == nil {
+        var seen: Set<String> = []
+        let blobRefs = attachments
+            .filter { $0.isImage && imageCache[$0.blobRef] == nil && seen.insert($0.blobRef).inserted }
+            .map(\.blobRef)
+        let urls = Dictionary(uniqueKeysWithValues: blobRefs.map { ($0, mediaURL(for: $0)) })
+        let store = imageCache
+        await MissionsDashboardViewModel.forEach(blobRefs, maxConcurrent: Self.maxConcurrentImageLoads) { blobRef in
             // At the size the thread draws it, not the file's: a full-size
             // screenshot costs tens of megabytes and a main-thread decode
             // as it scrolls in. A tap fetches the original for the viewer.
-            if let thumbnail = await media.thumbnailImage(for: mediaURL(for: a.blobRef), maxPixel: Self.threadImageMaxPixel) {
-                imageCache[a.blobRef] = thumbnail.image
-            }
+            guard let url = urls[blobRef],
+                  let thumbnail = await media.thumbnailImage(for: url, maxPixel: Self.threadImageMaxPixel) else { return }
+            await MainActor.run { store.store(blobRef, image: thumbnail.image, animation: thumbnail.animation) }
         }
     }
 
@@ -430,10 +438,18 @@ struct ItemDetailHost: View {
                 guard let sized = await media.sizedImage(for: url) else { return }
                 // A thread image that never loaded shows once it has been
                 // fetched for the viewer.
-                if imageCache[blobRef] == nil { imageCache[blobRef] = sized.image }
-                attachmentPreview = .image(ImageGallery.single(
-                    sized.image, pixelSize: sized.pixelSize, url: url, name: attachment.name,
-                    fetchOriginal: ImageGalleries.originalFetcher(media)))
+                if imageCache[blobRef] == nil {
+                    imageCache.store(blobRef, image: sized.image, animation: sized.animation)
+                }
+                // Every image in the thread, so a sideways swipe steps to
+                // the next one — the same list and order the Mac viewer's
+                // ←/→ keys walk.
+                let images = viewModel?.item?.threadImageAttachments(comments: viewModel?.threadComments ?? []) ?? []
+                let all = images.contains(where: { $0.blobRef == blobRef }) ? images : [attachment]
+                attachmentPreview = .image(ImageGalleries.urls(
+                    all.map { mediaURL(for: $0.blobRef) }, names: all.map(\.name), tapped: url,
+                    initial: ViewerImage(image: sized.image, pixelSize: sized.pixelSize, animation: sized.animation),
+                    deps: deps, session: session))
             }
         } else {
             download(attachment)
@@ -443,14 +459,14 @@ struct ItemDetailHost: View {
     /// The markdown preview's Download: the file path a tap on it took
     /// before the preview existed.
     private func downloadMarkdown(_ request: MarkdownPreviewRequest) {
-        let all = (viewModel?.item?.attachments ?? []) + (viewModel?.comments.flatMap(\.attachments) ?? [])
+        let all = (viewModel?.item?.attachments ?? []) + (viewModel?.threadComments.flatMap(\.attachments) ?? [])
         guard let attachment = all.first(where: { $0.blobRef == request.blobRef }) else { return }
         download(attachment)
     }
 
     /// Fetches a non-image attachment to a temp file and presents it in
-    /// the file preview sheet.
-    private func download(_ attachment: TrackerAttachment) {
+    /// the file preview sheet, or with `share` in the share sheet.
+    private func download(_ attachment: TrackerAttachment, share: Bool = false) {
         guard let deps else { return }
         let blobRef = attachment.blobRef
         guard !fetchingBlobRefs.contains(blobRef) else { return }
@@ -462,7 +478,7 @@ struct ItemDetailHost: View {
         // have on disk (fix wave part 2, C2/I9) — checked BEFORE
         // starting the fetch, so a cache hit never touches the network.
         if let cached = AttachmentTempFiles.existingFile(name: name, blobRef: blobRef) {
-            attachmentPreview = .file(cached, filename: name)
+            attachmentPreview = share ? .share(cached) : .file(cached, filename: name)
             return
         }
         fetchingBlobRefs.insert(blobRef)
@@ -478,7 +494,7 @@ struct ItemDetailHost: View {
             // a preview over a file that doesn't exist.
             do {
                 let dest = try AttachmentTempFiles.write(data, name: name, blobRef: blobRef)
-                attachmentPreview = .file(dest, filename: name)
+                attachmentPreview = share ? .share(dest) : .file(dest, filename: name)
             } catch {
                 viewModel?.error = error.localizedDescription
             }
@@ -518,25 +534,38 @@ struct ItemDetailHost: View {
         }
     }
 
-    /// Minimal press-to-record UI — `ComposerView`'s own recording bar is
-    /// entangled with its composer state (draft text, staged-attachment
-    /// tray) closely enough that reusing it directly would drag that
-    /// coupling into the tracker; this is a standalone bar over the same
-    /// `VoiceRecorder` seam instead.
-    private func recordingBar(start: Date) -> some View {
-        HStack(spacing: 12) {
-            Circle().fill(Color.red).frame(width: 10, height: 10)
-            Text(start, style: .timer).monospacedDigit().foregroundStyle(.primary)
-            Spacer()
-            Button("Cancel") { voiceNotes.cancel() }.foregroundStyle(.secondary)
-            Button {
-                voiceNotes.stopAndSend()
-            } label: {
-                Image(systemName: "arrow.up.circle.fill").font(.title)
-            }
+    /// The composer's send: while this item's note records, it finishes
+    /// the note, which goes out with the typed text and the tray as one
+    /// comment (`sendVoiceNote`); it never sends the text alone and leaves
+    /// the note running.
+    private func sendReply(_ vm: ItemDetailViewModel) {
+        switch voiceNotes.composerSend(for: .item(itemID)) {
+        case .note: voiceNotes.stopAndSend()
+        case .wait: break
+        case .draft: Task { await vm.submitComment() }
         }
-        .padding()
-        .background(.bar)
+    }
+
+    /// The note recording for this item, as the reply composer shows it.
+    private var replyVoiceNote: ItemCommentVoiceNoteState {
+        switch voiceNotes.composerSend(for: .item(itemID)) {
+        case .note: .recording
+        case .wait: .starting
+        case .draft: .none
+        }
+    }
+
+    /// Which microphone the note records from, and the pick.
+    private var microphoneMenu: some View {
+        MicrophoneMenu(current: voiceNotes.recorder.microphone,
+                       available: voiceNotes.recorder.availableMicrophones(),
+                       preferredID: voiceNotes.recorder.preferredMicrophoneID,
+                       defaultTitle: nil,
+                       onSelect: { voiceNotes.recorder.selectMicrophone($0) })
+    }
+
+    private func recordingBar(start: Date?) -> some View {
+        ItemVoiceNoteBar(start: start, onCancel: { voiceNotes.cancel() }) { microphoneMenu }
     }
 
     /// Small fetch-in-progress banner for a file-attachment tap (fix wave
@@ -553,5 +582,37 @@ struct ItemDetailHost: View {
         .padding(.vertical, 8)
         .background(.bar, in: Capsule())
         .padding(.bottom, 8)
+    }
+}
+
+/// Minimal press-to-record UI — `ComposerView`'s own recording bar is
+/// entangled with its composer state (draft text, staged-attachment tray)
+/// closely enough that reusing it directly would drag that coupling into
+/// the tracker; this is a standalone bar over the same `VoiceRecorder` seam
+/// instead. With no `start` the microphone is still coming up. It has no
+/// send of its own: the composer's send, just below, sends the note with the
+/// text, so there is one send rather than two that did different things.
+struct ItemVoiceNoteBar<MicrophonePicker: View>: View {
+    let start: Date?
+    let onCancel: () -> Void
+    @ViewBuilder let microphone: () -> MicrophonePicker
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Circle().fill(start == nil ? Color.secondary : Color.red).frame(width: 10, height: 10)
+            VStack(alignment: .leading, spacing: 2) {
+                if let start {
+                    Text(start, style: .timer).monospacedDigit().foregroundStyle(.primary)
+                } else {
+                    Text("Starting microphone…").foregroundStyle(.secondary)
+                }
+                microphone()
+            }
+            Spacer()
+            Button("Cancel", action: onCancel).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal)
+        .padding(.vertical, 8)
+        .background(.bar)
     }
 }

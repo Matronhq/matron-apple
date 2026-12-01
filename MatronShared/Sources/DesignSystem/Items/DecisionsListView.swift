@@ -1,10 +1,12 @@
 import SwiftUI
 import MatronModels
 
-/// The For you list, on two tabs. Open: every open item awaiting the
+/// The For you list, on three tabs. Open: every open item awaiting the
 /// user, across every conversation, newest first, with its origin
 /// conversation (app shell, spec §2). Closed: every closed question and
 /// decision, ordered by the user's own last input on each, newest first.
+/// Spare allowance: the backlog of open tasks labelled `spare-allowance`,
+/// next first.
 /// Notices — things to read, not decide — draw lighter, with a
 /// one-tap "Seen" button and swipe action. A pure leaf
 /// view: the host maps `ItemsPanelViewModel.awaitingYou` into `Model` so
@@ -32,6 +34,9 @@ public struct DecisionsListView: View {
         /// Every locally-known closed question and decision, independent
         /// of how many `closed` currently shows.
         public var closedTotalCount: Int
+        /// The Spare allowance tab's rows, in backlog order — left empty by
+        /// the host while another tab shows.
+        public var spare: [Row]
         public var tab: ForYouTab
         /// Whether "Show more" should render under the visible window —
         /// purely local (`ItemsPanelViewModel.hasMoreDecided`); there is no
@@ -41,12 +46,67 @@ public struct DecisionsListView: View {
         /// known) and `true` both show the list.
         public var isSupported: Bool?
         public var isRefreshing: Bool
-        public init(rows: [Row], closed: [Row] = [], closedTotalCount: Int = 0, tab: ForYouTab = .open,
-                    hasMoreClosed: Bool = false, isSupported: Bool?, isRefreshing: Bool) {
-            self.rows = rows; self.closed = closed; self.closedTotalCount = closedTotalCount
+        /// The search field's text. `rows`, `closed` and `spare` are already
+        /// filtered by it; a non-blank query only changes the empty state.
+        public var query: String
+        public init(rows: [Row], closed: [Row] = [], closedTotalCount: Int = 0, spare: [Row] = [],
+                    tab: ForYouTab = .open, hasMoreClosed: Bool = false, isSupported: Bool?, isRefreshing: Bool,
+                    query: String = "") {
+            self.rows = rows; self.closed = closed; self.closedTotalCount = closedTotalCount; self.spare = spare
             self.tab = tab; self.hasMoreClosed = hasMoreClosed
             self.isSupported = isSupported; self.isRefreshing = isRefreshing
+            self.query = query
         }
+
+        /// Whether the search field holds anything to filter by.
+        public var isSearching: Bool { !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+
+        /// The For you model from the view model's lists, as every host
+        /// builds it. While searching, the Done tab filters everything it
+        /// knows rather than the visible window, so a match further down
+        /// is not hidden behind "Show more".
+        public static func forYou(awaiting: [TrackerItem], decided: [TrackerItem], decidedVisibleCount: Int,
+                                  hasMoreDecided: Bool, spare: [TrackerItem] = [], tab: ForYouTab,
+                                  isSupported: Bool?, isRefreshing: Bool, query: String,
+                                  origin: (TrackerItem) -> String?) -> Model {
+            func row(_ item: TrackerItem) -> Row { Row(item: item, originTitle: origin(item)) }
+            func keep(_ row: Row) -> Bool { DecisionsListView.matches(row, query: query) }
+            let searching = !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            let rows = awaiting.map(row).filter(keep)
+            switch tab {
+            case .open:
+                return Model(rows: rows, closedTotalCount: decided.count, tab: tab, hasMoreClosed: hasMoreDecided,
+                             isSupported: isSupported, isRefreshing: isRefreshing, query: query)
+            case .spare:
+                return Model(rows: rows, closedTotalCount: decided.count, spare: spare.map(row).filter(keep),
+                             tab: tab, hasMoreClosed: hasMoreDecided, isSupported: isSupported,
+                             isRefreshing: isRefreshing, query: query)
+            case .closed:
+                if searching {
+                    let closed = decided.map(row).filter(keep)
+                    return Model(rows: rows, closed: closed, closedTotalCount: closed.count, tab: tab,
+                                 hasMoreClosed: false, isSupported: isSupported, isRefreshing: isRefreshing,
+                                 query: query)
+                }
+                return Model(rows: rows, closed: decided.prefix(decidedVisibleCount).map(row),
+                             closedTotalCount: decided.count, tab: tab, hasMoreClosed: hasMoreDecided,
+                             isSupported: isSupported, isRefreshing: isRefreshing, query: query)
+            }
+        }
+    }
+
+    /// Whether every word of `query` appears in the row's number, title,
+    /// text or origin conversation — the For you search field's filter,
+    /// the same rule the web and Android apply. A blank query matches all.
+    public static func matches(_ row: Row, query: String) -> Bool {
+        matches(row.item, origin: row.originTitle, query: query)
+    }
+
+    public static func matches(_ item: TrackerItem, origin: String?, query: String) -> Bool {
+        let words = ForYouSearchText.words(query)
+        if words.isEmpty { return true }
+        let haystack = ForYouSearchText.shared.haystack(for: item, origin: origin)
+        return words.allSatisfy { ForYouSearchText.contains(haystack, $0) }
     }
 
     let model: Model
@@ -73,12 +133,20 @@ public struct DecisionsListView: View {
     /// determinism when tried here (a fixed test date rendered against
     /// actual wall-clock time instead). The host shells instead refresh
     /// their OWN `now` on a timer and hand this view a fresh value on
-    /// each tick — see `AppShellView`/`MacChatListView`'s `decisionsNow`.
+    /// each tick — see `DecisionsTabRoot.now` and `MacDecisionsColumn`.
     let now: Date
     /// A notice row's "Seen" button or swipe action, with the item id —
     /// the host wires it to `ItemsPanelViewModel.markSeen`. Defaulted so
     /// existing call sites keep compiling.
     let onSeen: (String) -> Void
+    /// A consent ask's Approve, Accept or Decline under its row, with the
+    /// item id and the label — the host wires it to
+    /// `ItemsPanelViewModel.answer`. Defaulted like `onSeen`.
+    let onAnswer: (String, String) -> Void
+    /// The Mac search field's edits — the host writes them to
+    /// `ItemsPanelViewModel.forYouQuery`. On iOS the host puts a
+    /// `.searchable` field on its navigation stack instead.
+    let onQueryChange: (String) -> Void
 
     /// The list's name: the iPhone tab, the Mac nav entry and the Mac
     /// list header all read it.
@@ -87,14 +155,19 @@ public struct DecisionsListView: View {
     public static let emptyDescription = "Questions, things to read and secret requests from every conversation appear here."
     public static let closedEmptyTitle = "Nothing done yet"
     public static let closedEmptyDescription = "Questions and decisions move here once they are closed, and notices once you have seen them. Newest first by your last reply."
+    public static let spareEmptyTitle = "The backlog is empty"
+    public static let spareEmptyDescription = "Tasks labelled spare-allowance run on a box whose weekly limit is about to reset with room left, in this order."
+    /// The search field's prompt, on every platform.
+    public static let searchPrompt = "Search For you"
 
     public init(model: Model, onSelect: @escaping (String) -> Void, onOpenConversation: @escaping (String) -> Void,
                 onRefresh: @escaping () async -> Void, onSelectTab: @escaping (ForYouTab) -> Void = { _ in },
                 onShowMoreClosed: @escaping () -> Void = {}, now: Date = Date(),
-                onSeen: @escaping (String) -> Void = { _ in }) {
+                onSeen: @escaping (String) -> Void = { _ in }, onQueryChange: @escaping (String) -> Void = { _ in },
+                onAnswer: @escaping (String, String) -> Void = { _, _ in }) {
         self.model = model; self.onSelect = onSelect; self.onOpenConversation = onOpenConversation; self.onRefresh = onRefresh
         self.onSelectTab = onSelectTab; self.onShowMoreClosed = onShowMoreClosed; self.now = now
-        self.onSeen = onSeen
+        self.onSeen = onSeen; self.onQueryChange = onQueryChange; self.onAnswer = onAnswer
     }
 
     public var body: some View {
@@ -120,28 +193,48 @@ public struct DecisionsListView: View {
                 placeholder(ContentUnavailableView("Tracker not available", systemImage: "exclamationmark.triangle",
                                                    description: Text("Update the journal server to use items.")))
             } else {
+                #if os(macOS)
+                ForYouSearchField(text: Binding(get: { model.query }, set: { onQueryChange($0) }))
+                #endif
                 tabPicker
                 switch model.tab {
                 case .open:
-                    if model.rows.isEmpty {
+                    if model.rows.isEmpty && model.isSearching {
+                        placeholder(ContentUnavailableView.search(text: model.query))
+                    } else if model.rows.isEmpty {
                         placeholder(nothingNeedsYou)
                     } else {
                         list {
                             ForEach(Array(model.rows.enumerated()), id: \.element.id) { index, row in
-                                openRow(row, hideTopSeparator: index == 0)
+                                openRow(row, hideTopSeparator: index == 0).phoneRowInsets()
                             }
                         }
                     }
                 case .closed:
-                    if model.closedTotalCount == 0 {
+                    if model.closedTotalCount == 0 && model.isSearching {
+                        placeholder(ContentUnavailableView.search(text: model.query))
+                    } else if model.closedTotalCount == 0 {
                         placeholder(ContentUnavailableView(Self.closedEmptyTitle, systemImage: "tray",
                                                            description: Text(Self.closedEmptyDescription)))
                     } else {
                         list {
                             ForEach(Array(model.closed.enumerated()), id: \.element.id) { index, row in
-                                closedRow(row, hideTopSeparator: index == 0, now: now)
+                                closedRow(row, hideTopSeparator: index == 0, now: now).phoneRowInsets()
                             }
-                            if model.hasMoreClosed { showMoreRow }
+                            if model.hasMoreClosed { showMoreRow.phoneRowInsets() }
+                        }
+                    }
+                case .spare:
+                    if model.spare.isEmpty && model.isSearching {
+                        placeholder(ContentUnavailableView.search(text: model.query))
+                    } else if model.spare.isEmpty {
+                        placeholder(ContentUnavailableView(Self.spareEmptyTitle, systemImage: "hourglass",
+                                                           description: Text(Self.spareEmptyDescription)))
+                    } else {
+                        list {
+                            ForEach(Array(model.spare.enumerated()), id: \.element.id) { index, row in
+                                openRow(row, hideTopSeparator: index == 0).phoneRowInsets()
+                            }
                         }
                     }
                 }
@@ -154,7 +247,8 @@ public struct DecisionsListView: View {
         #endif
     }
 
-    /// The Needs you | Done control, above whichever tab's list shows. A
+    /// The Needs you | Done | Spare allowance control, above whichever
+    /// tab's list shows. A
     /// segmented control rather than a section under the open list: with
     /// many open items the closed ones were a long scroll away.
     private var tabPicker: some View {
@@ -166,10 +260,11 @@ public struct DecisionsListView: View {
         .pickerStyle(.segmented)
         .labelsHidden()
         .accessibilityIdentifier("decisions.tabs")
-        .padding(.horizontal)
         #if os(macOS)
+        .padding(.horizontal)
         .padding(.bottom, 8)
         #else
+        .padding(.horizontal, Self.phoneEdge)
         .padding(.vertical, 8)
         #endif
     }
@@ -178,7 +273,10 @@ public struct DecisionsListView: View {
     private func list<Content: View>(@ViewBuilder _ content: () -> Content) -> some View {
         List { content() }
             #if os(iOS)
-            .listStyle(.insetGrouped)
+            // Edge to edge, like Mail: a rounded inset list spent its
+            // outer margin and its inner padding on both sides of every
+            // row, and the text wrapped early for it.
+            .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .refreshable { await onRefresh() }
             #else
@@ -197,7 +295,8 @@ public struct DecisionsListView: View {
     }
 
     /// One open ("needs you") row. A notice offering "Seen" carries the
-    /// button beside the row and as a swipe action; every other row is
+    /// button beside the row and as a swipe action; a consent ask with
+    /// one-tap answers carries them on a line under it; every other row is
     /// unchanged from before notices existed.
     private func openRow(_ row: Row, hideTopSeparator: Bool) -> some View {
         openRowContent(row, hideTopSeparator: hideTopSeparator)
@@ -223,7 +322,7 @@ public struct DecisionsListView: View {
     /// On the Mac the gutter chrome stays on the select button, exactly as
     /// on a Closed row, so a tap on the strip beside the separator still
     /// opens the item. Full-width separators are a Mac-only affordance;
-    /// iOS keeps its insetGrouped style and default row insets. `ItemRow`
+    /// iOS uses a plain list with its own tighter row insets. `ItemRow`
     /// itself stays untouched since `ItemsListView` also renders it.
     /// `macInboxRow` zeroes the list row insets, so the vertical breathing
     /// room `ItemRow` doesn't provide itself has to be added back here.
@@ -232,26 +331,76 @@ public struct DecisionsListView: View {
     /// button's label keeps the row's text clear of it.
     @ViewBuilder
     private func openRowContent(_ row: Row, hideTopSeparator: Bool) -> some View {
+        let answers = row.item.rowConsentAnswers
         #if os(macOS)
-        selectButton(row, reservesSeen: row.item.offersSeen)
-            .padding(.vertical, 6)
-            .contentShape(Rectangle())
-            .overlay(alignment: .trailing) {
-                if row.item.offersSeen {
-                    seenButton(row)
-                }
+        VStack(alignment: .leading, spacing: Self.answersSpacing) {
+            selectButton(row, reservesSeen: row.item.offersSeen)
+            if !answers.isEmpty { consentAnswers(row, answers) }
+        }
+        .padding(.vertical, 6)
+        .contentShape(Rectangle())
+        .overlay(alignment: .trailing) {
+            if row.item.offersSeen {
+                seenButton(row)
             }
-            .macInboxRow(hideTopSeparator: hideTopSeparator)
+        }
+        .macInboxRow(hideTopSeparator: hideTopSeparator)
         #else
         if row.item.offersSeen {
             HStack(alignment: .center, spacing: 8) {
                 selectButton(row)
                 seenButton(row)
             }
+        } else if !answers.isEmpty {
+            VStack(alignment: .leading, spacing: Self.answersSpacing) {
+                selectButton(row)
+                consentAnswers(row, answers)
+            }
         } else {
             selectButton(row)
         }
         #endif
+    }
+
+    /// Between the row and its answers.
+    static let answersSpacing: CGFloat = 6
+    /// The answers line up with the row's text, at its leading edge: the
+    /// kind glyph runs inline with the title, so there is no glyph column.
+    static let answersIndent: CGFloat = 0
+
+    /// On iPhone: the space between the screen's edges and a row's text,
+    /// also used for the tab picker above the list so the two line up.
+    /// Tighter than the system's, so a row's text gets as much of the
+    /// screen's width as it can.
+    static let phoneEdge: CGFloat = 12
+    static let phoneRowInsets = EdgeInsets(top: 10, leading: phoneEdge, bottom: 10, trailing: phoneEdge)
+
+    /// A consent ask's answers, on their own line under the row so a long
+    /// title keeps its width: Approve (or Accept) filled, as the request
+    /// card draws its Approve, and Decline bordered. Each its own button
+    /// with its own style, so it hit-tests apart from the row.
+    private func consentAnswers(_ row: Row, _ answers: [String]) -> some View {
+        HStack(spacing: 8) {
+            ForEach(answers, id: \.self) { label in
+                answerButton(row, label)
+            }
+        }
+        .padding(.leading, Self.answersIndent)
+    }
+
+    @ViewBuilder
+    private func answerButton(_ row: Row, _ label: String) -> some View {
+        let button = Button(label) { onAnswer(row.item.id, label) }
+        Group {
+            if TrackerItem.isAffirmativeAnswer(label) {
+                button.buttonStyle(.borderedProminent)
+            } else {
+                button.buttonStyle(.bordered)
+            }
+        }
+        .controlSize(.small)
+        .accessibilityIdentifier("decisions.answer.\(label)")
+        .accessibilityLabel("\(label): \(row.item.title)")
     }
 
     /// Its own explicit style, so a row with two buttons still hit-tests
@@ -337,6 +486,109 @@ public struct DecisionsListView: View {
         }
         #else
         content.frame(maxWidth: .infinity, maxHeight: .infinity)
+        #endif
+    }
+}
+
+#if os(macOS)
+/// The Mac For you search field: the Conversations sidebar field's look
+/// (`MacSearchView`), above the Needs you | Done control. Shared by the
+/// SwiftUI list and the AppKit-hosted one. Escape clears it.
+public struct ForYouSearchField: View {
+    @Binding var text: String
+
+    public init(text: Binding<String>) { self._text = text }
+
+    public var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            TextField(DecisionsListView.searchPrompt, text: $text)
+                .textFieldStyle(.plain)
+                .onExitCommand { text = "" }
+            if !text.isEmpty {
+                Button { text = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear search")
+            }
+        }
+        .padding(.vertical, 7)
+        .padding(.horizontal, 8)
+        .background(RoundedRectangle(cornerRadius: 6).fill(Color.matronBubbleBot))
+        .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1))
+        .accessibilityIdentifier("decisions.search")
+        .padding(.horizontal)
+        .padding(.bottom, 8)
+    }
+}
+#endif
+
+/// Each item's search text, lower-cased and in one Unicode form, built
+/// once per version of the item rather than on every keystroke, and
+/// searched byte by byte: the standard `contains` compares character by
+/// character and took most of a keystroke on a long Done tab. An entry
+/// stands while the item's number, title, body and origin label are the
+/// ones it was built from; an unchanged item shares its strings' storage,
+/// so that check is cheap.
+final class ForYouSearchText: @unchecked Sendable {
+    static let shared = ForYouSearchText()
+
+    private struct Entry {
+        let num: Int
+        let title: String
+        let body: String
+        let origin: String?
+        let haystack: String
+    }
+
+    private let lock = NSLock()
+    private var entries: [String: Entry] = [:]
+
+    func haystack(for item: TrackerItem, origin: String?) -> String {
+        lock.lock()
+        defer { lock.unlock() }
+        if let entry = entries[item.id], entry.num == item.num, entry.title == item.title,
+           entry.body == item.body, entry.origin == origin {
+            return entry.haystack
+        }
+        let haystack = Self.folded("#\(item.num) \(item.title) \(item.body) \(origin ?? "Another chat")")
+        entries[item.id] = Entry(num: item.num, title: item.title, body: item.body, origin: origin, haystack: haystack)
+        return haystack
+    }
+
+    /// Lower-cased, composed: the form both sides are compared in.
+    static func folded(_ text: String) -> String {
+        text.lowercased().precomposedStringWithCanonicalMapping
+    }
+
+    /// The query's words, folded like the haystacks.
+    static func words(_ query: String) -> [String] {
+        folded(query).split(whereSeparator: \.isWhitespace).map(String.init)
+    }
+
+    /// Whether `word` occurs in `haystack`. A byte search is exact here:
+    /// both are folded the same way, and UTF-8 never matches part-way
+    /// through a character.
+    static func contains(_ haystack: String, _ word: String) -> Bool {
+        var haystack = haystack, word = word
+        return haystack.withUTF8 { hay in
+            word.withUTF8 { needle in
+                needle.isEmpty || memmem(hay.baseAddress, hay.count, needle.baseAddress, needle.count) != nil
+            }
+        }
+    }
+}
+
+private extension View {
+    /// A For you row's tighter insets on iPhone, on a clear background;
+    /// the Mac sets its own in `macInboxRow`.
+    @ViewBuilder func phoneRowInsets() -> some View {
+        #if os(iOS)
+        listRowInsets(DecisionsListView.phoneRowInsets)
+            // A plain list paints its rows opaque; the screen's backdrop
+            // shows through instead, as it does behind the tab picker.
+            .listRowBackground(Color.clear)
+        #else
+        self
         #endif
     }
 }

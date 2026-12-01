@@ -48,6 +48,24 @@ final class VoiceTypesTests: XCTestCase {
                         ["id": "d", "label": "Deny", "value": "perm:\(id):deny"]],
         ])))
         XCTAssertEqual(prompt.permission?.detail.count, 80)
+        XCTAssertEqual(prompt.permission?.isTruncated, true)
+        // Said as only the start, and allowed only on the screen.
+        let said = VoicePhrases.prompt(prompt, boxName: "aspen")
+        XCTAssertTrue(said.contains("That's only the start."), said)
+        XCTAssertTrue(said.hasSuffix("Open the conversation to allow it, or say deny."), said)
+        XCTAssertFalse(said.contains("Allow or deny?"), said)
+    }
+
+    func testAShortPermissionIsReadInFull() throws {
+        let id = NeedsYouQueueTests.permissionID
+        let prompt = try XCTUnwrap(VoicePrompt(event: promptEvent([
+            "question": "🔐 Permission: Claude wants to run Bash\ngit status",
+            "options": [["id": "a", "label": "Allow once", "value": "perm:\(id):allow"],
+                        ["id": "d", "label": "Deny", "value": "perm:\(id):deny"]],
+        ])))
+        XCTAssertEqual(prompt.permission?.isTruncated, false)
+        XCTAssertEqual(VoicePhrases.prompt(prompt, boxName: "aspen"),
+                       "aspen wants to run a command: git status. Allow or deny?")
     }
 
     func testItemNeedsTheScreenForSecretsAndConsent() {
@@ -146,6 +164,8 @@ final class VoiceTypesTests: XCTestCase {
                                             permission: .init(tool: "Bash", detail: "ls")), boxName: "aspen"),
             VoicePhrases.prompt(VoicePrompt(convoID: "c1", seq: 1, question: "",
                                             permission: .init(tool: "Edit", detail: "")), boxName: nil),
+            VoicePhrases.prompt(VoicePrompt(convoID: "c1", seq: 1, question: "",
+                                            permission: .init(tool: "Bash", detail: "ls", isTruncated: true)), boxName: "aspen"),
         ]
         XCTAssertTrue(VoicePhrases.fixed.contains(VoicePhrases.moreHint))
         XCTAssertTrue(VoicePhrases.fixed.contains(VoicePhrases.goOn))
@@ -168,11 +188,11 @@ final class VoiceTypesTests: XCTestCase {
         XCTAssertEqual(VoicePhrases.reading(reply, inQueue: false), "The deploy finished.")
         XCTAssertEqual(VoicePhrases.reading(reply, inQueue: true), "Auth refactor. The deploy finished.")
 
-        let item = VoiceEntry.item(VoiceItem(id: "it_1", kind: .decision, convoID: "c1", title: "Ship the promo page",
-                                             labels: ["Go", "Wait"]), convoTitle: "Promo")
-        XCTAssertEqual(VoicePhrases.reading(item, inQueue: true), "A decision: Ship the promo page. Options: Go, Wait.")
+        let item = VoiceEntry.item(VoiceItem(id: "it_1", kind: .decision, convoID: "c1", title: "Ship the docs page",
+                                             labels: ["Go", "Wait"]), convoTitle: "Docs")
+        XCTAssertEqual(VoicePhrases.reading(item, inQueue: true), "A decision: Ship the docs page. Options: Go, Wait.")
         let secret = VoiceEntry.item(VoiceItem(id: "it_2", kind: .question, convoID: "c1", title: "AWS key", needsScreen: true),
-                                     convoTitle: "Promo")
+                                     convoTitle: "Docs")
         XCTAssertEqual(VoicePhrases.reading(secret, inQueue: true), "That one needs the screen. It's in your tracker.")
 
         let ask = VoiceEntry.prompt(VoicePrompt(convoID: "c1", seq: 9, question: "Which database?",

@@ -48,9 +48,10 @@ public struct VoiceItem: Equatable, Sendable {
 
     /// Secret requests carry the `secret` label (matron-bridge
     /// `lib/secret-requests.js`); consent asks carry a consent link and
-    /// the `consent` label (matron-journal `src/consent-items.js`).
+    /// the `consent` label (matron-journal `src/consent-items.js`). A
+    /// multi-select question is answered by ticking rows on screen.
     public static func needsScreen(_ item: TrackerItem) -> Bool {
-        item.labels.contains("secret") || item.labels.contains("consent")
+        item.multiSelect || item.labels.contains("secret") || item.labels.contains("consent")
             || item.links.contains { ConsentLink.parse($0.url) != nil }
     }
 }
@@ -69,7 +70,13 @@ public struct VoicePrompt: Equatable, Sendable {
     public struct Permission: Equatable, Sendable {
         public let tool: String
         public let detail: String
-        public init(tool: String, detail: String) { self.tool = tool; self.detail = detail }
+        /// The input preview ran past `permissionDetailLimit`, so `detail`
+        /// is only its start: it is said as such, and allowing it is left
+        /// to the screen, where the whole of it shows.
+        public let isTruncated: Bool
+        public init(tool: String, detail: String, isTruncated: Bool = false) {
+            self.tool = tool; self.detail = detail; self.isTruncated = isTruncated
+        }
     }
 
     public let convoID: String
@@ -133,7 +140,8 @@ public struct VoicePrompt: Equatable, Sendable {
         let tool = head.range(of: "wants to run ").map { String(head[$0.upperBound...]) } ?? "a tool"
         let detail = lines.dropFirst().joined(separator: " ").trimmingCharacters(in: .whitespaces)
         return Permission(tool: tool.trimmingCharacters(in: .whitespaces),
-                          detail: String(detail.prefix(permissionDetailLimit)))
+                          detail: String(detail.prefix(permissionDetailLimit)),
+                          isTruncated: detail.count > permissionDetailLimit)
     }
 }
 

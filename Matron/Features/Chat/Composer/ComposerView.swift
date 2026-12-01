@@ -92,6 +92,8 @@ struct ComposerView: View {
 
             if voiceNotes.isRecording(for: voiceTarget.kind), let start = voiceNotes.recordingStart {
                 recordingBar(start: start)
+            } else if voiceNotes.isStarting(for: voiceTarget.kind) {
+                recordingBar(start: nil)
             } else {
                 composerBar
             }
@@ -260,17 +262,36 @@ struct ComposerView: View {
         .padding()
     }
 
+    /// Which microphone the note records from, and the pick.
+    private var microphoneMenu: some View {
+        MicrophoneMenu(current: voiceNotes.recorder.microphone,
+                       available: voiceNotes.recorder.availableMicrophones(),
+                       preferredID: voiceNotes.recorder.preferredMicrophoneID,
+                       defaultTitle: nil,
+                       onSelect: { voiceNotes.recorder.selectMicrophone($0) })
+    }
+
     /// The recording pill shown in place of the composer while a voice note
     /// is being captured: a pulsing red dot, live elapsed time, a Cancel
-    /// affordance, and a prominent stop-and-send button.
-    private func recordingBar(start: Date) -> some View {
+    /// affordance, and a prominent stop-and-send button. With no `start`
+    /// the microphone is still coming up: a grey dot and "Starting
+    /// microphone…", nothing to send yet.
+    private func recordingBar(start: Date?) -> some View {
         HStack(spacing: 12) {
             Circle()
-                .fill(Color.red)
+                .fill(start == nil ? Color.secondary : Color.red)
                 .frame(width: 10, height: 10)
-            Text(start, style: .timer)
-                .monospacedDigit()
-                .foregroundStyle(.primary)
+            VStack(alignment: .leading, spacing: 2) {
+                if let start {
+                    Text(start, style: .timer)
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                } else {
+                    Text("Starting microphone…")
+                        .foregroundStyle(.secondary)
+                }
+                microphoneMenu
+            }
             Spacer()
             Button("Cancel") { voiceNotes.cancel() }
                 .foregroundStyle(.secondary)
@@ -279,8 +300,9 @@ struct ComposerView: View {
             } label: {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.title)
-                    .foregroundStyle(Color.accentColor)
+                    .foregroundStyle(start == nil ? Color.secondary : Color.accentColor)
             }
+            .disabled(start == nil)
         }
         .padding()
     }

@@ -4,9 +4,8 @@ import SwiftUI
 import MatronViewModels
 import MatronDesignSystem
 
-/// Hosts `MacTimelineController` in `MacChatView.chatColumn` in place of the
-/// `ScrollViewReader`/`ScrollView` block when `chat.timeline.appkit` is on
-/// (spec 2026-09-28) — the Mac twin of iOS `ChatTimelineView`.
+/// Hosts `MacTimelineController` in `MacChatView.chatColumn` (spec
+/// 2026-09-28) — the Mac twin of iOS `ChatTimelineView`.
 struct MacTimelineView: NSViewControllerRepresentable {
     let viewModel: ChatViewModel
     let stripViewModel: SubChatStripViewModel
@@ -43,6 +42,11 @@ struct MacTimelineView: NSViewControllerRepresentable {
 
     func updateNSViewController(_ controller: MacTimelineController, context: Context) {
         controller.update(actions: actions)
+    }
+
+    /// Fills what it is given; see `FillingRepresentableSize`.
+    func sizeThatFits(_ proposal: ProposedViewSize, nsViewController: MacTimelineController, context: Context) -> CGSize? {
+        FillingRepresentableSize.size(for: proposal)
     }
 
     static func dismantleNSViewController(_ controller: MacTimelineController, coordinator: ()) {

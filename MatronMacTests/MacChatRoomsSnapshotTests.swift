@@ -10,11 +10,7 @@ import MatronViewModels
 private final class FakeChatForRooms: ChatService, @unchecked Sendable {
     func children(of parentConvoID: String) -> AsyncStream<[SubChatSummary]> { AsyncStream { $0.finish() } }
     func chatSummaries() -> AsyncThrowingStream<[ChatSummary], Error> { AsyncThrowingStream { $0.finish() } }
-    func createChat(with botID: String) async throws -> String { "!x:s" }
-    func refresh() async throws {}
     func forceSnapshot() async throws {}
-    func mute(roomID: String) async throws {}
-    func leave(roomID: String) async throws {}
 }
 
 /// The chat header's "Rooms · n" and the side pane's header on a room.
@@ -28,7 +24,7 @@ final class MacChatRoomsSnapshotTests: XCTestCase {
 
     private func header(rooms: [ConversationRoom], open: String? = nil, width: CGFloat) -> some View {
         let mission = ConversationMissionLink(
-            mission: Mission(id: "ms_4706", num: 4706, title: "Unify web and Mac design", originConvoID: "c1"),
+            mission: Mission(id: "ms_2175", num: 2175, title: "Shared look for web and Mac", originConvoID: "c1"),
             isCurrent: true)
         let model = MacChatHeaderModel()
         model.props = MacChatToolbarProps(

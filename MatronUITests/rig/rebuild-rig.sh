@@ -9,7 +9,7 @@ DEMO=/tmp/matron-demo
 # ~/Dev/matron-journal is parked on a feature branch).
 JOURNAL="${RIG_JOURNAL:-$HOME/Dev/matron-journal}"
 UDID="${RIG_UDID:-E55664EB-2F33-4238-B360-38C616A43EE8}"
-APP=${RIG_DD:-/tmp/matron-dd}/Build/Products/Debug-iphonesimulator/Matron.app
+APP="${RIG_APP:-${RIG_DD:-/tmp/matron-dd}/Build/Products/Debug-iphonesimulator/Matron.app}"
 
 pkill -f 'node src/server.js' 2>/dev/null || true
 pkill -f 'node responder.mjs' 2>/dev/null || true
@@ -18,7 +18,13 @@ sleep 1
 rm -f "$DEMO"/matron.db*
 
 cd "$JOURNAL"
-(MATRON_DB="$DEMO/matron.db" nohup node src/server.js > "$DEMO/journal.log" 2>&1 &)
+# Two-factor needs a token key; RIG_TWO_FACTOR=1 makes a throwaway one so
+# Settings → Security shows its two-factor rows (SecuritySettingsUITests).
+TOKEN_KEY=""
+if [[ "${RIG_TWO_FACTOR:-0}" == "1" ]]; then
+  TOKEN_KEY=$(openssl rand -hex 32)
+fi
+(MATRON_DB="$DEMO/matron.db" MATRON_TOKEN_KEY="$TOKEN_KEY" nohup node src/server.js > "$DEMO/journal.log" 2>&1 &)
 sleep 2
 grep -q listening "$DEMO/journal.log"
 
@@ -55,6 +61,25 @@ fi
 # Item thread UI tests. Opt-in for the same reason.
 if [[ "${RIG_ITEM:-0}" == "1" ]]; then
   node seed-item.mjs
+fi
+# For you scroll measurements. Opt-in for the same reason.
+if [[ "${RIG_FORYOU:-0}" == "1" ]]; then
+  node seed-foryou.mjs
+fi
+# Image viewer UI tests. Opt-in for the same reason.
+if [[ "${RIG_PHOTOS:-0}" == "1" ]]; then
+  node seed-photos.mjs
+fi
+# Animated GIF checks (timeline, item thread, viewer). Opt-in likewise.
+if [[ "${RIG_GIFS:-0}" == "1" ]]; then
+  node seed-gifs.mjs
+fi
+# Coordinator back UI tests. Opt-in for the same reason.
+if [[ "${RIG_COORDINATOR:-0}" == "1" ]]; then
+  node seed-coordinator.mjs
+  sqlite3 "$DEMO/matron.db" "INSERT INTO user_settings(user_id, coordinator_convo_id, updated_at)
+    VALUES((SELECT id FROM users WHERE name='demo'), 'demo-coordinator', strftime('%s','now')*1000)
+    ON CONFLICT(user_id) DO UPDATE SET coordinator_convo_id=excluded.coordinator_convo_id"
 fi
 
 python3 - <<'PYEOF'

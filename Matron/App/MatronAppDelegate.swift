@@ -1,5 +1,6 @@
 import BackgroundTasks
 import MatronJournal
+import MatronPushContent
 import os
 import UIKit
 import UserNotifications
@@ -12,9 +13,7 @@ import UserNotifications
 /// SwiftUI hands the system the same instance APNs invokes when the
 /// device token arrives or fails.
 ///
-/// Task 11: the token flow is now direct rather than routed through
-/// `PushTokenStore`/`PushBootstrap` (Matrix-SDK-only machinery this task
-/// drops). `MatronApp`'s push `.task` sets `registerDeviceToken` to a
+/// `MatronApp`'s push `.task` sets `registerDeviceToken` to a
 /// closure that calls `JournalPushService.registerToken(...)` for the
 /// active session; this delegate just forwards whatever token APNs hands
 /// it. `registerDeviceToken` is `nil` until a session is signed in (or
@@ -40,23 +39,36 @@ final class MatronAppDelegate: NSObject, UIApplicationDelegate {
     /// `.task`) and this delegate callback (APNs, on main) run.
     @MainActor var registerDeviceToken: ((Data) -> Void)?
 
-    /// Background-refresh work, set by `MatronApp` once a session exists
-    /// (nil before sign-in / after sign-out — the task then just
-    /// reschedules). Same lifecycle pattern as `registerDeviceToken`.
-    @MainActor var backgroundRefresh: (() async -> Void)?
+    /// When the last background catch-up ended, in this process.
+    @MainActor private static var lastCatchUpEnded: Date?
 
     func application(
         _ application: UIApplication,
         didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? = nil
     ) -> Bool {
         UNUserNotificationCenter.current().delegate = NotificationDelegate.shared
+        // A button on an item's notification answers the item. Wired here,
+        // not in a view: iOS may launch the app in the background just to
+        // deliver the tap, with no scene on screen.
+        NotificationDelegate.shared.answerItem = { answer in
+            await AppRoot.dependencies.answerItem(fromNotification: answer)
+        }
+        // Every notice offers the same one button; have its category ready
+        // before the first one arrives. Other buttons are registered by the
+        // notification extension as they come.
+        PushNotificationCategoryRegistrar.ensure(labels: PushNotificationActions.noticeLabels)
+        #if DEBUG || MATRON_PERF_PROBE
+        ScrollFramesProbe.startIfRequested()
+        #endif
+        // Before any chat exists, so the first one knows where the keyboard is.
+        KeyboardFrameTracker.start()
         // BGTaskScheduler demands registration before launch finishes; the
         // handler body closes over `self` so `MatronApp` can install the
         // actual work later (exactly like the push-token callback).
         BGTaskScheduler.shared.register(
             forTaskWithIdentifier: Self.refreshTaskID, using: nil
-        ) { [weak self] task in
-            Self.handleRefresh(task as! BGAppRefreshTask, delegate: self)
+        ) { task in
+            Self.handleRefresh(task as! BGAppRefreshTask)
         }
         // Database suspension (0xdead10cc): a launch straight into the
         // background (a BGAppRefresh wake) starts suspended until the
@@ -70,6 +82,10 @@ final class MatronAppDelegate: NSObject, UIApplicationDelegate {
         // activity (see `OutboxBackgroundGrace.holdIfNeeded`).
         let launchedInBackground = application.applicationState == .background
         DatabaseSuspensionController.shared.setInBackground(launchedInBackground)
+        // A wake launched straight into the background catches up the
+        // journal and nothing more: the stores read their lists once the
+        // app is in front (`RefreshPacer`).
+        AppActivity.shared.setActive(!launchedInBackground)
         // Scene-based apps have been seen to report `.background` here on an
         // ordinary foreground launch; if so, the databases start suspended
         // until the scene's first phase change resumes them. Logged so the
@@ -79,6 +95,19 @@ final class MatronAppDelegate: NSObject, UIApplicationDelegate {
             forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main
         ) { _ in
             DatabaseSuspensionController.shared.setInBackground(false)
+            AppActivity.shared.setActive(true)
+        }
+        // Also on becoming active: an ordinary launch that reported
+        // `.background` above never posts a will-enter-foreground.
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main
+        ) { _ in
+            AppActivity.shared.setActive(true)
+        }
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main
+        ) { _ in
+            AppActivity.shared.setActive(false)
         }
         return true
     }
@@ -95,40 +124,102 @@ final class MatronAppDelegate: NSObject, UIApplicationDelegate {
         try? BGTaskScheduler.shared.submit(request)
     }
 
-    private static func handleRefresh(_ task: BGAppRefreshTask, delegate: MatronAppDelegate?) {
+    private static func handleRefresh(_ task: BGAppRefreshTask) {
         scheduleBackgroundRefresh() // always re-arm the next wake
+        let run = startCatchUp { outcome in
+            task.setTaskCompleted(success: outcome.completed)
+        }
+        task.expirationHandler = {
+            run.expire()
+        }
+    }
+
+    /// A silent push from the journal. iOS allows about 30 s and then counts
+    /// the wake against the app, and offers no expiry callback here, so the
+    /// run's own deadline stands in for one.
+    @MainActor
+    func application(
+        _ application: UIApplication,
+        didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+        fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+    ) {
+        // Before the policy can end it: this counts what iOS delivered, which
+        // is the only on-device evidence of whether wakes arrive at all.
+        if application.applicationState == .background {
+            AppRoot.dependencies.syncStats.noteBackgroundWake()
+            Self.logger.info("silent wake delivered in background")
+        }
+        guard SilentWakePolicy.shouldCatchUp(
+            inBackground: application.applicationState == .background,
+            lastCatchUpEnded: Self.lastCatchUpEnded, now: Date()
+        ) else {
+            completionHandler(.noData)
+            return
+        }
+        // `.failed` even on expiry would be wrong: a replay that runs out of
+        // time keeps what it reached, and iOS may wake an app less often if
+        // it reports failures. `.noData` when the wake found nothing: iOS
+        // paces its wakes by what they bring, so reporting news that was
+        // not there buys more wakes that will not find any either.
+        let run = Self.startCatchUp { outcome in
+            completionHandler(outcome.newData ? .newData : .noData)
+        }
+        Task {
+            try? await Task.sleep(for: BackgroundCatchUp.silentPushDeadline)
+            run.expire()
+        }
+    }
+
+    /// Runs one background catch-up with the databases resumed, and calls
+    /// `finished` exactly once: when it ends, or on expiry, whichever is
+    /// first. iOS treats a wake that never reports back as a failed one, so
+    /// expiry must not depend on the work unwinding promptly.
+    /// How a background catch-up ended: whether it ran to its end (rather
+    /// than expiring), and whether it brought anything new. An expired run
+    /// counts as news: it ran out of time because there was a backlog.
+    struct CatchUpOutcome: Sendable {
+        let completed: Bool
+        let newData: Bool
+    }
+
+    private static func startCatchUp(finished: @escaping @Sendable (CatchUpOutcome) -> Void) -> CatchUpRun {
         // The catch-up writes the journal with the app backgrounded, so the
-        // databases stay resumed for the task's lifetime and are suspended
-        // again as it completes — normal path and expiry alike.
-        let activity = DatabaseSuspensionController.shared.beginActivity(named: "bg-refresh")
-        // Exactly-once completion shared by the normal path and the expiry
-        // path: iOS treats a never-completed task as a failed background
-        // execution, so expiry must not depend on the work task unwinding
-        // promptly — and the work task finishing later must not complete a
-        // second time (bugbot "BG expiry omits task completion").
+        // databases stay resumed for its lifetime and are suspended again as
+        // it completes — normal path and expiry alike.
+        let activity = DatabaseSuspensionController.shared.beginActivity(named: "bg-catch-up")
+        let stats = AppRoot.dependencies.syncStats
         let completed = OSAllocatedUnfairLock(initialState: false)
-        let completeOnce: @Sendable (Bool) -> Void = { success in
+        let completeOnce: @Sendable (CatchUpOutcome) -> Void = { outcome in
             let first = completed.withLock { done -> Bool in
                 if done { return false }
                 done = true
                 return true
             }
             guard first else { return }
-            // Locks released before the task is reported done: iOS may
+            // This run's events and catch-up, which the write interval may
+            // still be holding back.
+            stats.flush()
+            // Locks released before the wake is reported done: iOS may
             // suspend the process as soon as it is. `end()` is synchronous
             // and thread-safe — the expiry handler is not guaranteed to run
             // on the main thread.
             activity.end()
-            task.setTaskCompleted(success: success)
+            let ended = Date()
+            Task { @MainActor in lastCatchUpEnded = ended }
+            finished(outcome)
         }
         let work = Task { @MainActor in
-            await delegate?.backgroundRefresh?()
-            completeOnce(true)
+            let newData = await BackgroundCatchUp.run(dependencies: AppRoot.dependencies)
+            completeOnce(CatchUpOutcome(completed: true, newData: newData))
         }
-        task.expirationHandler = {
+        return CatchUpRun(expire: {
             work.cancel()
-            completeOnce(false)
-        }
+            completeOnce(CatchUpOutcome(completed: false, newData: true))
+        })
+    }
+
+    private struct CatchUpRun: Sendable {
+        let expire: @Sendable () -> Void
     }
 
     func application(

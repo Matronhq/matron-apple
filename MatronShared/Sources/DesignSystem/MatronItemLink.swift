@@ -27,10 +27,14 @@ public enum MatronItemLink {
     public enum Action: Equatable {
         /// A well-formed `matron://item/<n>` — open tracker item `n` in-app.
         case openTrackerItem(Int)
-        /// Hand to the OS (the pre-existing default for http(s) and for any
-        /// scheme we have no opinion about).
+        /// Hand to the OS: web and email links only (`opensInSystem(_:)`).
         case system(URL)
-        /// Consume silently — matrix-internal URLs, and item links when no
+        /// A scheme the app will not hand to the OS from message or item
+        /// text (`file:`, another app's custom scheme, `javascript:` …).
+        /// Hosts don't open it; they offer to copy it instead
+        /// (`BlockedLinkPrompt`).
+        case blocked(URL)
+        /// Consume silently — legacy matrix/mxc URLs, and item links when no
         /// in-app handler is installed.
         case swallow
         /// A well-formed `matron://consent/…` link — the
@@ -47,9 +51,10 @@ public enum MatronItemLink {
         /// open that page in-app, through the `\.openPageLink` environment
         /// action. Swallowed when no host installed one.
         case openPage(MatronPageLink)
-        /// The signed-in user's own shareable link,
+        /// A shareable link on the signed-in journal,
         /// `https://<journal>/u/<user>/<n>` — open number `n` in-app
-        /// through the `\.trackerNumberLinks` host. Only answered by
+        /// through the `\.trackerNumberLinks` host, which reads whose
+        /// number it is from the URL (`TrackerNumberLinks.open`). Only answered by
         /// `action(for:numbers:)` with that host's origin; without one the
         /// link is an ordinary `.system` web link.
         case openTrackerNumber(Int)
@@ -156,10 +161,11 @@ public enum MatronItemLink {
         action(for: url, numbers: nil)
     }
 
-    /// `action(for:)`, plus the signed-in user's shareable links on
-    /// `numbers`' journal, which open in-app (`TrackerLinkOrigin`).
+    /// `action(for:)`, plus shareable links on `numbers`' journal, which
+    /// open in-app (`TrackerLinkOrigin`): the signed-in user's own, and
+    /// other people's, which `TrackerNumberLinks.open` tells apart.
     public static func action(for url: URL, numbers origin: TrackerLinkOrigin?) -> Action {
-        if let number = origin?.number(in: url) { return .openTrackerNumber(number) }
+        if let link = origin?.link(in: url) { return .openTrackerNumber(link.num) }
         if let number = itemNumber(from: url) { return .openTrackerItem(number) }
         if let convoID = conversationID(from: url) { return .openConversation(convoID) }
         if let page = pageLink(from: url) { return .openPage(page) }
@@ -173,11 +179,27 @@ public enum MatronItemLink {
             // URL" sheet: swallow instead.
             return .swallow
         case "matrix", "mxc":
-            // Swallowed until permalink / content-URI handling lands.
+            // Legacy links old message text can still carry. Nothing can
+            // open them.
             return .swallow
         default:
-            return .system(url)
+            // Only web and email links reach the OS. Text in a message or
+            // an item is written by someone else, and a tap on any other
+            // scheme could launch another app, a local file or a system
+            // pane in one step.
+            return opensInSystem(url) ? .system(url) : .blocked(url)
         }
+    }
+
+    /// Schemes a link in message or item text may hand to the OS.
+    static let systemSchemes: Set<String> = ["http", "https", "mailto"]
+
+    /// Whether `url` is a web or email link — the only links the app opens
+    /// outside itself from text it did not write. Scheme compared
+    /// case-insensitively.
+    public static func opensInSystem(_ url: URL) -> Bool {
+        guard let scheme = url.scheme?.lowercased() else { return false }
+        return systemSchemes.contains(scheme)
     }
 
     /// A URL trimmed to what is safe to write into the unified log:

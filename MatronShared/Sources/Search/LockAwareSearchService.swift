@@ -11,7 +11,9 @@ public enum SearchIndexUnavailable: Error, Equatable {
 /// A `SearchService` that never touches the index while the device's
 /// protected data is unavailable.
 ///
-/// Why this exists: `matron-search.sqlite` is `NSFileProtectionComplete`, so
+/// Why this exists: `matron-search.sqlite` used to be `NSFileProtectionComplete`
+/// (it is `SearchSchema.indexFileProtection` now, which survives a lock, and
+/// an old store is moved over on its first unlocked open), so
 /// about ten seconds after the phone locks its key is evicted and the file
 /// becomes unreadable. The app keeps running in the background after that —
 /// BGAppRefresh catch-up, the outbox grace window — and live sync used to
@@ -20,7 +22,10 @@ public enum SearchIndexUnavailable: Error, Equatable {
 /// unreadable file and the process died with SIGBUS "FS pagein error: 1
 /// Operation not permitted" inside `SearchServiceLive.indexBatch` (five such
 /// reports from one phone, builds 1.0.4 → 1.2.0). A thrown error was never on
-/// the table: a page-in fault is a signal, not an `errno`.
+/// the table: a page-in fault is a signal, not an `errno`. This gate could
+/// not close every case — a process launched or resumed after the lock
+/// warning was posted never sees it — which is why the class changed; the
+/// gate stays for stores not yet moved over and the time before first unlock.
 ///
 /// So the gate is in front of the database, not behind it:
 /// - **Indexing** (`index`/`indexBatch`, from live sync and the history
@@ -303,7 +308,24 @@ public actor LockAwareSearchService: SearchService {
         try await base.pruneRooms(containing: infix)
     }
 
+    public func removeRooms(_ roomIDs: [String]) async throws {
+        // Same rule as `removeAll`: a buffered copy flushed later would
+        // bring a removed room's rows back.
+        let rooms = Set(roomIDs)
+        if !pending.isEmpty, !rooms.isEmpty {
+            let kept = pending.filter { !rooms.contains($0.roomID) }
+            if kept.count != pending.count {
+                pending = kept
+                pendingBodyBytes = Self.bodyBytes(kept)
+                pendingEpoch &+= 1
+            }
+        }
+        try requireAvailable()
+        try await base.removeRooms(roomIDs)
+    }
+
     public func query(_ text: String, limit: Int) async throws -> [SearchHit] {
+
         try requireAvailable()
         return try await base.query(text, limit: limit)
     }
@@ -346,34 +368,8 @@ public actor LockAwareSearchService: SearchService {
         try await base.wipe()
     }
 
-    public func recordBackfillProgress(roomID: String, indexedCount: Int, oldestEventID: String?, complete: Bool) async throws {
-        try requireAvailable()
-        try await base.recordBackfillProgress(roomID: roomID, indexedCount: indexedCount,
-                                              oldestEventID: oldestEventID, complete: complete)
-    }
-
-    public func backfillComplete(roomID: String) async throws -> Bool {
-        try requireAvailable()
-        return try await base.backfillComplete(roomID: roomID)
-    }
-
-    public func backfillOldestEventID(roomID: String) async throws -> String? {
-        try requireAvailable()
-        return try await base.backfillOldestEventID(roomID: roomID)
-    }
-
     public func resetBackfill() async throws {
         try requireAvailable()
         try await base.resetBackfill()
-    }
-
-    public func eventCount(roomID: String) async throws -> Int {
-        try requireAvailable()
-        return try await base.eventCount(roomID: roomID)
-    }
-
-    public func contains(eventID: String) async throws -> Bool {
-        try requireAvailable()
-        return try await base.contains(eventID: eventID)
     }
 }

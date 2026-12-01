@@ -108,6 +108,18 @@ public enum JournalEventType {
         // chat-list row keeps advertising a settled ask forever.
         spawnOutcome,
     ]
+
+    /// A silent event is content the user can read in the chat but is
+    /// never told about: `silent: true` on the payload of any message type
+    /// (protocol "Silent events"). It is shown like any other row, but
+    /// never counts as unread and is never raised as needing the user. A
+    /// bridge sets it on a card that only records something, such as the
+    /// one for a reminder an agent set itself. Only a JSON `true` counts,
+    /// as on the server.
+    public static func isSilent(payload: [String: Any]) -> Bool {
+        guard let flag = payload["silent"] as? NSNumber else { return false }
+        return CFGetTypeID(flag) == CFBooleanGetTypeID() && flag.boolValue
+    }
 }
 
 /// One durable journal row. `payloadData` keeps the raw JSON object bytes so
@@ -252,20 +264,22 @@ public enum HelloCoordinator: Equatable, Sendable {
     case known(String?)
 }
 
-/// A live `briefing` frame: `action` is `published`, `refreshing` or
-/// `refresh_failed` (kept raw — a newer action still means "refetch"), and
-/// `briefingID` names the published briefing.
-public struct BriefingSignal: Equatable, Sendable {
-    public static let published = "published"
-    public static let refreshing = "refreshing"
-    public static let refreshFailed = "refresh_failed"
+/// A live `shared` frame about a mission another person shares with this
+/// user: `{kind:"shared", event, mission_id, ...}`, with `event` one of
+/// `mission_added`, `mission_changed` or `mission_removed` (kept raw, so a
+/// newer event decodes too). An invalidation signal only: nothing it
+/// carries is written to the store.
+public struct SharedMissionSignal: Equatable, Sendable {
+    public static let missionAdded = "mission_added"
+    public static let missionChanged = "mission_changed"
+    public static let missionRemoved = "mission_removed"
 
-    public let action: String
-    public let briefingID: String?
+    public let event: String
+    public let missionID: String
 
-    public init(action: String, briefingID: String? = nil) {
-        self.action = action
-        self.briefingID = briefingID
+    public init(event: String, missionID: String) {
+        self.event = event
+        self.missionID = missionID
     }
 }
 
@@ -278,11 +292,19 @@ public enum ServerFrame: Equatable, Sendable {
     case toolStream(ToolStreamUpdate)
     case sessionStatus(SessionStatusUpdate)
     case rpcResponse(RPCResponse)
-    case helloOK(headSeq: Int64, coordinator: HelloCoordinator)
+    /// `archive` is `hello_ok.archive` (protocol "Archived conversations"):
+    /// `nil` from a journal that does not sync the archive.
+    /// `sync` is `hello_ok.sync`, the scope this socket got (protocol "Sync
+    /// scope"): `nil` from a journal that predates it.
+    case helloOK(headSeq: Int64, coordinator: HelloCoordinator, archive: ArchiveDelta? = nil, sync: SyncScope? = nil)
     /// `requestID` correlates RPC errors (`not_ready`, `agent_unreachable`,
     /// …) back to their `agent_request`; nil for ordinary op errors.
     case error(code: String, ref: String?, requestID: String?, detail: String?)
     case snapshotRequired
+    /// `{op:'cursor', seq}`: a `for_you` replay is over and reached `seq`.
+    /// Its last frame is usually far below the head, so the client moves
+    /// its cursor here.
+    case cursor(seq: Int64)
     case unknownControl(op: String)
     /// A device's meta changed (`POST /devices/:id/rename` or `/tag`). The
     /// frame carries the device's full current meta — a rename repeats the
@@ -295,6 +317,14 @@ public enum ServerFrame: Equatable, Sendable {
     /// letter on a plain rename. Mirrors `AgentDTO.tagCharKnown` on the
     /// snapshot path.
     case deviceMeta(id: Int64, name: String, tagChar: String?, tagCharKnown: Bool)
+    /// A box's lock state changed (the `locked` key of a `device_meta`
+    /// frame, which is sent whenever it changes). `lock` nil: the box
+    /// reports no lock. Transient, like `boxStatus`.
+    case boxLock(deviceID: Int64, lock: BoxLock?)
+    /// The whole account was locked (`on`). The socket is closed straight
+    /// after: as a revoked device's when this device was signed out, an
+    /// ordinary close when it was frozen (`lock.canUnlock`).
+    case accountPanic(on: Bool, lock: AccountLock)
     /// A box's own capacity report, fanned live to client sockets (journal
     /// PR #82) — the same shape `GET /devices` serves as `status`. Transient
     /// like `deviceMeta`: no seq, never replayed; a client that misses one
@@ -314,12 +344,6 @@ public enum ServerFrame: Equatable, Sendable {
     /// Transient like `defaults`: a client that misses one reads the box's
     /// `defaults` off the next `GET /devices`.
     case boxDefaults(BoxDefaultsUpdate)
-    /// A Coordinator briefing was published, a refresh was asked for, or a
-    /// refresh failed (journal "Coordinator briefings"). An invalidation
-    /// signal only: apps refetch `GET /briefings/latest` on it. Transient
-    /// like `notify`: never replayed; the refetch on every connect covers
-    /// one missed while offline.
-    case briefing(BriefingSignal)
     /// The user's journal settings changed (`PATCH /settings` from any
     /// device): `{kind:"control", op:"settings", settings}`. Transient like
     /// `notify`: a client that misses one reads `GET /settings` on its next
@@ -330,6 +354,16 @@ public enum ServerFrame: Equatable, Sendable {
     /// order. Transient like `notify`: a client that misses one reads `GET
     /// /pins` on its next connect.
     case pins([ConvoPin])
+    /// A mission another person shares with this user was added, changed
+    /// or removed (the share ended, or the contact was removed). Transient
+    /// like `notify`: never replayed; the reconcile on every launch and
+    /// sign-in covers one missed while offline.
+    case sharedMission(SharedMissionSignal)
+    /// The user's archived conversations changed (`{kind:"archive",
+    /// changes, at}`): any device's `POST /archive`, or the journal's idle
+    /// sweep. A client that misses one gets the changes from `hello_ok` on
+    /// its next connect (`archive_since`).
+    case archive(ArchiveDelta)
 
     /// Bridge timestamps are `Date.toISOString()` output (always fractional),
     /// but accept plain ISO too for robustness. ISO8601DateFormatter is
@@ -514,6 +548,9 @@ public enum ServerFrame: Equatable, Sendable {
             // "explicit null" together, and only the latter clears a tag.
             return .deviceMeta(id: id, name: name, tagChar: obj["tag_char"] as? String,
                                tagCharKnown: obj["tag_char"] != nil)
+        case "panic":
+            guard let on = obj["on"] as? Bool else { return nil }
+            return .accountPanic(on: on, lock: AccountLock.decode(obj))
         case "box_status":
             guard let id = (obj["device_id"] as? NSNumber)?.int64Value,
                   let status = BoxStatus.parse(obj) else { return nil }
@@ -531,10 +568,13 @@ public enum ServerFrame: Equatable, Sendable {
         case "pins":
             guard let pins = ConvoPin.decodeList(obj["pins"]) else { return nil }
             return .pins(pins)
-        case "briefing":
-            // Any action, known or not, means "refetch".
-            guard let action = obj["action"] as? String else { return nil }
-            return .briefing(BriefingSignal(action: action, briefingID: obj["briefing_id"] as? String))
+        case "archive":
+            guard let delta = ArchiveDelta.decode(obj) else { return nil }
+            return .archive(delta)
+        case "shared":
+            guard let event = obj["event"] as? String,
+                  let missionID = obj["mission_id"] as? String, !missionID.isEmpty else { return nil }
+            return .sharedMission(SharedMissionSignal(event: event, missionID: missionID))
         case "control":
             guard let op = obj["op"] as? String else { return nil }
             switch op {
@@ -542,7 +582,9 @@ public enum ServerFrame: Equatable, Sendable {
                 // Key presence, not value: `as? String` folds absent and null.
                 let coordinator: HelloCoordinator = obj.keys.contains("coordinator_convo_id")
                     ? .known(obj["coordinator_convo_id"] as? String) : .absent
-                return .helloOK(headSeq: (obj["seq"] as? NSNumber)?.int64Value ?? 0, coordinator: coordinator)
+                return .helloOK(headSeq: (obj["seq"] as? NSNumber)?.int64Value ?? 0, coordinator: coordinator,
+                                archive: ArchiveDelta.decode(obj["archive"]),
+                                sync: (obj["sync"] as? String).flatMap(SyncScope.init(rawValue:)))
             case "error":
                 return .error(code: obj["code"] as? String ?? "unknown",
                               ref: obj["ref"] as? String,
@@ -550,6 +592,9 @@ public enum ServerFrame: Equatable, Sendable {
                               detail: obj["detail"] as? String)
             case "snapshot_required":
                 return .snapshotRequired
+            case "cursor":
+                guard let seq = (obj["seq"] as? NSNumber)?.int64Value else { return nil }
+                return .cursor(seq: seq)
             case "settings":
                 guard let settings = UserSettings.decode(obj["settings"]) else { return nil }
                 return .settings(settings)
@@ -564,7 +609,11 @@ public enum ServerFrame: Equatable, Sendable {
 
 /// Client → server operations.
 public enum ClientOp: Equatable, Sendable {
-    case hello(token: String, cursor: Int64?)
+    /// `archiveSince` asks for the archive changes since that cursor in
+    /// `hello_ok` (0 = the whole set); `nil` leaves it out.
+    /// `sync` names the scope (protocol "Sync scope"); `nil` leaves it out,
+    /// which a journal reads as everything.
+    case hello(token: String, cursor: Int64?, archiveSince: Int64? = nil, sync: SyncScope? = nil)
     case send(convoID: String, body: String, localID: String)
     /// A media `send`: `type` is the wire kind (`"file"` or `"image"`),
     /// `blobRef` the id from a prior `POST /media` upload. Emitted both at
@@ -607,8 +656,12 @@ public enum ClientOp: Equatable, Sendable {
     public func encoded() -> String {
         let obj: [String: Any]
         switch self {
-        case let .hello(token, cursor):
-            obj = ["op": "hello", "token": token, "cursor": cursor.map(NSNumber.init(value:)) ?? NSNull()]
+        case let .hello(token, cursor, archiveSince, sync):
+            var hello: [String: Any] = ["op": "hello", "token": token,
+                                        "cursor": cursor.map(NSNumber.init(value:)) ?? NSNull()]
+            if let archiveSince { hello["archive_since"] = NSNumber(value: archiveSince) }
+            if let sync { hello["sync"] = sync.rawValue }
+            obj = hello
         case let .send(convoID, body, localID):
             obj = ["op": "send", "convo_id": convoID, "type": "text",
                    "payload": ["body": body], "local_id": localID]
@@ -654,5 +707,18 @@ public enum ClientOp: Equatable, Sendable {
         // Dictionaries above are always valid JSON objects.
         let data = (try? JSONSerialization.data(withJSONObject: obj)) ?? Data("{}".utf8)
         return String(decoding: data, as: UTF8.self)
+    }
+}
+
+extension ServerFrame {
+    /// The lock state a `device_meta` frame carries beside the name and
+    /// tag, when it has a `locked` key at all (a server that predates box
+    /// locks sends none, which says nothing).
+    public static func boxLock(inDeviceMeta text: String) -> ServerFrame? {
+        guard let data = text.data(using: .utf8),
+              let obj = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              obj["kind"] as? String == "device_meta", obj.keys.contains("locked"),
+              let id = (obj["device_id"] as? NSNumber)?.int64Value else { return nil }
+        return .boxLock(deviceID: id, lock: BoxLock.decode(obj["locked"]))
     }
 }

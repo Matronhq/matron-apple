@@ -90,7 +90,8 @@ final class JournalAPITests: XCTestCase {
         let snap = try await api.snapshot()
         XCTAssertEqual(snap.seq, 9)
         XCTAssertEqual(snap.conversations, [
-            ConvoSummaryDTO(id: "c1", title: "T", sessionState: "waiting", lastSeq: 9, snippet: "s", createdAt: 5, lastTS: 7000),
+            ConvoSummaryDTO(id: "c1", title: "T", sessionState: "waiting", lastSeq: 9, snippet: "s", createdAt: 5, lastTS: 7000,
+                            unreadCount: 2),
         ])
     }
 
@@ -274,6 +275,22 @@ final class JournalAPITests: XCTestCase {
         XCTAssertEqual(StubURLProtocol.lastRequest?.value(forHTTPHeaderField: "Authorization"), "Bearer t")
         // The bytes ride verbatim as the raw request body (not JSON-wrapped).
         XCTAssertEqual(StubURLProtocol.lastRequestBody, Data("PNG".utf8))
+    }
+
+    /// Tracker replies upload through `ItemsProviding`; the journal's own
+    /// conformance streams the staged file instead of reading it whole.
+    func testItemsProvidingUploadsAFileByStreamingIt() async throws {
+        StubURLProtocol.responses = ["/media": (200, #"{"media_id":"m-9","size":5,"content_type":"video/quicktime","sha256":"ab"}"#)]
+        let api = makeAPI()
+        await api.setToken("t")
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("upload-\(UUID().uuidString).mov")
+        try Data("VIDEO".utf8).write(to: file)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let provider: any ItemsProviding = api
+        let mediaID = try await provider.uploadMedia(fileAt: file, contentType: "video/quicktime")
+        XCTAssertEqual(mediaID, "m-9")
+        XCTAssertEqual(StubURLProtocol.lastRequest?.value(forHTTPHeaderField: "Content-Type"), "video/quicktime")
+        XCTAssertEqual(StubURLProtocol.lastRequestBody, Data("VIDEO".utf8))
     }
 
     func testUploadMediaMapsErrorStatus() async throws {
@@ -477,7 +494,7 @@ final class JournalAPITests: XCTestCase {
             try await api.pairApprove(code: "KTNM3VQ8", agentName: "box-7")
             XCTFail("expected throw")
         } catch let error as JournalAPIError {
-            XCTAssertEqual(error, .conflict, "409 must map to the dedicated conflict case (already approved)")
+            XCTAssertEqual(error, .conflict(), "409 must map to the dedicated conflict case (already approved)")
         }
     }
 

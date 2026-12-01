@@ -72,6 +72,10 @@ final class VoiceNoteHotkeyTests: XCTestCase {
         XCTAssertEqual(VoiceNoteHotkeyRoute.resolve(isRecording: true, hasComposer: false, isLocked: false), .stopAndSend,
                        "no chat on screen (Decisions, Projects): the live note still ends and sends")
         XCTAssertEqual(VoiceNoteHotkeyRoute.resolve(isRecording: false, hasComposer: true, isLocked: false), .startInComposer)
+        XCTAssertEqual(VoiceNoteHotkeyRoute.resolve(isRecording: false, isStarting: true, hasComposer: false, isLocked: false),
+                       .cancelStart, "a second press before the mic is live calls the note off")
+        XCTAssertEqual(VoiceNoteHotkeyRoute.resolve(isRecording: false, isStarting: true, hasComposer: true, isLocked: true),
+                       .refuse)
         XCTAssertEqual(VoiceNoteHotkeyRoute.resolve(isRecording: false, hasComposer: false, isLocked: false), .refuse)
         XCTAssertEqual(VoiceNoteHotkeyRoute.resolve(isRecording: true, hasComposer: true, isLocked: true), .refuse,
                        "the lock refuses even a stop: a passer-by must not send the note")
@@ -151,7 +155,7 @@ final class VoiceNoteHotkeyTests: XCTestCase {
         withExtendedLifetime(objectA) {}
     }
 
-    /// #2852 remainder: an unknown (nil) window matches NO window. A
+    /// An unknown (nil) window matches NO window. A
     /// windowless entry is never handed another window's hotkey on
     /// release, and a windowless holder's release hands it to nobody —
     /// before, nil matched every window, so either could leak the hotkey
@@ -187,6 +191,19 @@ final class VoiceNoteHotkeyTests: XCTestCase {
         bus.claim(a)
         bus.press()
         XCTAssertEqual(bus.pressTarget, a)
+    }
+
+    /// A hidden recording panel keeps no view: its timer text would go on
+    /// ticking, and laying the ordered-out panel out, once a second.
+    func test_recordingPanel_dropsItsViewWhenHidden() {
+        let panel = VoiceNoteRecordingPanel()
+        panel.show(start: .now, hotkey: .f5)
+        XCTAssertTrue(panel.isShowingContentForTesting)
+        panel.hide()
+        XCTAssertFalse(panel.isShowingContentForTesting)
+        panel.show(start: .now, hotkey: .off)
+        XCTAssertTrue(panel.isShowingContentForTesting, "a second note shows again")
+        panel.hide()
     }
 }
 #endif

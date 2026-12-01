@@ -1,4 +1,6 @@
 import SwiftUI
+import MatronModels
+import UniformTypeIdentifiers
 #if os(macOS)
 import AppKit
 #else
@@ -45,9 +47,6 @@ public struct AttachmentFullscreenViewer: View {
     @State private var lastStep: Int = 1
     /// Download in flight — the button shows a spinner and ignores taps.
     @State private var isDownloading = false
-    /// A fetched original waiting for the Save panel (Mac) or share sheet
-    /// (iOS).
-    @State private var pendingDownload: ImageDownload?
     /// Title of the alert for a Download, Save or Copy that failed.
     @State private var failure: String?
     #if !os(macOS)
@@ -86,17 +85,7 @@ public struct AttachmentFullscreenViewer: View {
         // Closing the viewer abandons every outstanding fetch — nothing
         // will display them, and they'd otherwise run to completion.
         .onDisappear { for fetch in inFlight.values { fetch.cancel() } }
-        #if os(macOS)
-        .fileExporter(
-            isPresented: Binding(get: { pendingDownload != nil }, set: { if !$0 { pendingDownload = nil } }),
-            document: pendingDownload.map { ImageFileDocument(data: $0.data) },
-            contentType: pendingDownload?.contentType ?? .image,
-            defaultFilename: pendingDownload?.filename
-        ) { result in
-            pendingDownload = nil
-            if case .failure = result { failure = "Couldn't save the image" }
-        }
-        #else
+        #if !os(macOS)
         .sheet(item: $shareFile) { file in
             ActivitySheet(url: file.url)
         }
@@ -143,10 +132,40 @@ public struct AttachmentFullscreenViewer: View {
     /// Fetches the original file (full resolution, never the decoded or
     /// downscaled copy on screen) and hands it to the platform's save path.
     private func download() {
+        #if os(macOS)
+        guard let fetch = gallery.fetchOriginal, let url = current.url, !isDownloading else { return }
+        let name = current.name
+        // A type the file's name already gives: the Save panel opens at
+        // once and the original downloads while the user picks a place.
+        // Otherwise (a nameless chat image) the bytes decide the extension,
+        // so they come first — the name can't change once Save is pressed.
+        // An empty original is a failed download here, as for Copy Image.
+        guard let knownType = ImageDownload.knownType(name: name) else {
+            withOriginal(failureTitle: "Couldn't download the image") { file in
+                if await SavePanel.save(file.data, filename: file.filename, contentType: file.contentType) == .failed {
+                    failure = "Couldn't save the image"
+                }
+            }
+            return
+        }
+        isDownloading = true
+        Task { @MainActor in
+            defer { isDownloading = false }
+            let outcome = await SavePanel.save(
+                filename: ImageDownload.suggestedFilename(name: name, type: knownType),
+                contentType: knownType,
+                data: {
+                    guard let data = await fetch(url), !data.isEmpty else { return nil }
+                    return data
+                })
+            switch outcome {
+            case .failed: failure = "Couldn't save the image"
+            case .unavailable: failure = "Couldn't download the image"
+            case .saved, .cancelled: break
+            }
+        }
+        #else
         withOriginal(failureTitle: "Couldn't download the image") { file in
-            #if os(macOS)
-            pendingDownload = file
-            #else
             // A large original must not stall the viewer while it is written.
             guard let url = await Task.detached(priority: .userInitiated, operation: {
                 try? file.writeTemporaryFile()
@@ -155,8 +174,8 @@ public struct AttachmentFullscreenViewer: View {
                 return
             }
             shareFile = ShareFile(url: url)
-            #endif
         }
+        #endif
     }
 
     /// Copy Image: the original file onto the pasteboard, in its own type,
@@ -360,6 +379,7 @@ public struct AttachmentFullscreenViewer: View {
                        let fitted = Self.imageDisplaySize(pixelSize: pixelSize, bound: imageArea) {
                         MacZoomableImage(
                             image: viewerImage.image,
+                            animation: viewerImage.animation,
                             containerSize: imageArea,
                             contentSize: fitted
                         )
@@ -370,10 +390,8 @@ public struct AttachmentFullscreenViewer: View {
                         // No pixel size: plain aspect-fit, no zoom — the
                         // zoom geometry needs the fitted rect, which only
                         // the pixel aspect ratio can give us up front.
-                        viewerImage.image
-                            .resizable()
-                            .interpolation(.high)
-                            .scaledToFit()
+                        PlayableImage(viewerImage.image, animation: viewerImage.animation,
+                                      interpolation: .high, fullResolution: true)
                     }
                 case .loading:
                     ProgressView().controlSize(.large)
@@ -577,6 +595,7 @@ private struct UnavailableImagePlaceholder: View {
 /// it, matching Preview.app rather than growing the window.
 private struct MacZoomableImage: View {
     let image: Image
+    let animation: AnimatedImageSource?
     /// The image area the gestures respond over — the letterbox counts,
     /// so a pinch starting beside a tall image still lands.
     let containerSize: CGSize
@@ -599,13 +618,10 @@ private struct MacZoomableImage: View {
     private var isZoomed: Bool { committedScale > ZoomPanGeometry.minScale }
 
     var body: some View {
-        image
-            .resizable()
-            // High interpolation both ways: big downscales (a 12MP photo
-            // fit to ~1000pt) alias at the default, and small bitmaps
-            // filling the viewer would otherwise show hard pixel edges.
-            .interpolation(.high)
-            .scaledToFit()
+        // High interpolation both ways: big downscales (a 12MP photo fit
+        // to ~1000pt) alias at the default, and small bitmaps filling the
+        // viewer would otherwise show hard pixel edges.
+        PlayableImage(image, animation: animation, interpolation: .high, fullResolution: true)
             .frame(width: contentSize.width, height: contentSize.height)
             .scaleEffect(scale)
             .offset(offset)
@@ -794,6 +810,8 @@ private struct FullscreenImageBody: View {
     /// Sideways travel of an in-progress page swipe — the image follows
     /// the finger so the gesture reads as dragging to the neighbour.
     @State private var pageTranslation: CGFloat = 0
+    /// The fitted image's size, as `ContentSizeKey` last reported it.
+    /// Only `onPreferenceChange` writes it (see `resetZoom`).
     @State private var contentSize: CGSize = .zero
     /// A pinch in progress. The simultaneous drag sees the two-finger
     /// centroid as a drag, and `isZoomed` only flips when the pinch
@@ -905,9 +923,7 @@ private struct FullscreenImageBody: View {
     private var slotView: some View {
         switch slot {
         case .image(let viewerImage):
-            viewerImage.image
-                .resizable()
-                .scaledToFit()
+            PlayableImage(viewerImage.image, animation: viewerImage.animation, fullResolution: true)
                 // Measured before the transforms: `scaleEffect` and
                 // `offset` are render-time only and don't change the
                 // laid-out rect, but reading the size here keeps that
@@ -940,7 +956,12 @@ private struct FullscreenImageBody: View {
         offset = .zero
         committedScale = ZoomPanGeometry.minScale
         committedOffset = .zero
-        contentSize = .zero
+        // `contentSize` is left alone: it mirrors `ContentSizeKey`, and
+        // SwiftUI only re-reports a preference when its value changes.
+        // Zeroing it here meant that stepping to an image of the same
+        // size (a run of screenshots) never measured it again, so the pan
+        // limit stayed zero and every pan and pinch snapped back to the
+        // middle of the image.
     }
 
     private func magnification(_ geometry: ZoomPanGeometry) -> some Gesture {
@@ -1009,7 +1030,9 @@ private struct FullscreenImageBody: View {
                     return
                 }
                 let intent = ImageGalleryNavigation.swipeIntent(
-                    translation: value.translation, threshold: Self.swipeThreshold
+                    translation: value.translation,
+                    predictedEndTranslation: value.predictedEndTranslation,
+                    threshold: Self.swipeThreshold
                 )
                 switch intent {
                 case .dismiss:

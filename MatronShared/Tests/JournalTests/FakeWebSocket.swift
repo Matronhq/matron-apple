@@ -13,6 +13,8 @@ final class FakeWebSocketConnection: WebSocketConnection, @unchecked Sendable {
     /// test polls this.
     var sent: [String] { lock.withLock { _sent } }
     var pingError: Error?
+    /// Makes `ping` wait until the socket closes instead of answering.
+    var pingHangs = false
 
     func serve(_ text: String) {
         lock.lock()
@@ -35,7 +37,36 @@ final class FakeWebSocketConnection: WebSocketConnection, @unchecked Sendable {
         pending.forEach { $0.resume(throwing: JournalConnectionError.socketClosed) }
     }
 
+    private var holdAfter: Int?
+    private var held: [CheckedContinuation<Void, Never>] = []
+    /// Sends currently waiting at the gate.
+    var heldCount: Int { lock.withLock { held.count } }
+
+    /// From now on, a send made once `n` frames have gone out waits until
+    /// `releaseHeldSends()`. Lets a test freeze the engine mid-send.
+    func holdSends(after n: Int) { lock.withLock { holdAfter = n } }
+
+    func releaseHeldSends() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            holdAfter = nil
+            let waiting = held
+            held = []
+            return waiting
+        }
+        waiting.forEach { $0.resume() }
+    }
+
     func sendText(_ text: String) async throws {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            lock.lock()
+            if let holdAfter, _sent.count >= holdAfter {
+                held.append(continuation)
+                lock.unlock()
+            } else {
+                lock.unlock()
+                continuation.resume()
+            }
+        }
         lock.lock()
         defer { lock.unlock() }
         if closed { throw JournalConnectionError.socketClosed }
@@ -64,6 +95,11 @@ final class FakeWebSocketConnection: WebSocketConnection, @unchecked Sendable {
 
     func ping() async throws {
         if let pingError { throw pingError }
+        if pingHangs {
+            // A black-holed socket: the pong never comes, until it closes.
+            while !isClosed { try await Task.sleep(for: .milliseconds(10)) }
+            throw JournalConnectionError.socketClosed
+        }
     }
 
     func close() { closeFromServer() }

@@ -5,7 +5,6 @@ import MatronDesignSystem
 import MatronJournal
 import MatronModels
 import MatronSearch
-import MatronSync
 import MatronViewModels
 
 /// iOS chat-list screen. Phase 2 wires `NavigationLink(value:)` rows that
@@ -24,11 +23,10 @@ import MatronViewModels
 /// `MacChatListView` (`currentSummary(for:)`): the destination looks up
 /// the current `ChatSummary` from `viewModel.groups` by id.
 ///
-/// Long-press / swipe context menu surfaces Mute + Leave actions wired to
-/// `ChatService.mute(roomID:)` / `.leave(roomID:)`. Pull-to-refresh hits
-/// `ChatService.refresh()` which makes the next room-list snapshot
-/// re-sync. The `+` toolbar button's sheet binding is in place but the
-/// `NewChatSheet` itself lands in Task 14.
+/// Long-press menu and swipe surface Archive, wired to
+/// `ChatService.setArchived(_:archived:)`; the Archived row at the foot of
+/// the list opens `ArchivedChatsView`. Pull-to-refresh goes through
+/// `ChatListViewModel.refresh()` (see the `.refreshable` below).
 struct ChatListView: View {
     @State var viewModel: ChatListViewModel
     /// Whether this view starts and cancels `viewModel` itself. The app
@@ -51,6 +49,11 @@ struct ChatListView: View {
     /// chat's tasks page rides it as an `ItemRoute.pathValue`, and the
     /// item detail's origin link appends a conversation onto it.
     @Environment(\.chatNavigationPath) private var chatNavigationPath
+    /// The conversation the iPad's split shell shows beside this list:
+    /// its row is drawn selected. `nil` on iPhone.
+    @Environment(\.selectedConversationID) private var selectedConversationID
+    /// In the iPad's split shell rows open in the detail column (`rowLink`).
+    @Environment(\.isInSplitShell) private var isInSplitShell
     @State private var showingNewChat = false
     /// Phase 6 (Search): drives the `.sheet` presenting `SearchView`.
     @State private var showingSearch = false
@@ -71,12 +74,12 @@ struct ChatListView: View {
     /// without the full nav stack still construct the view.
     var onOpenChat: ((String) -> Void)? = nil
     /// Latest user-facing connection state, fed by the host's
-    /// `SyncService.stateStream()`. `.running` hides the indicator;
+    /// `JournalSyncEngine.stateStream()`. `.running` hides the indicator;
     /// `.connecting` / `.offline` render the inline nav-bar
     /// `connectionStatusLabel` — no async glue inside the View, just a
     /// `@State` mirror of the upstream stream.
     @State private var connectionState: SyncBannerState = .connecting
-    /// Tracks whether sliding sync has ever been observed `.running` in
+    /// Tracks whether sync has ever been observed `.running` in
     /// this session, so the inline status can pick "Connecting…" vs
     /// "Reconnecting…" for the connecting state. Sticky once true —
     /// resets only when the View itself remounts (e.g. sign-out + back-in).
@@ -135,6 +138,10 @@ struct ChatListView: View {
     var body: some View {
         chatListContent
         .onAppear { LaunchTimeline.shared.mark(.firstListPaint) }
+        // On "For you only" the list's unread counts and snippets come from
+        // the journal's summary, not from every message arriving, and are
+        // refreshed on reconnect only while the list is on screen.
+        .task { await viewModel.listOnScreen() }
         .navigationTitle("Chats")
         .toolbar {
             // Connection state rides inline in the nav bar's leading edge so
@@ -164,17 +171,25 @@ struct ChatListView: View {
             // iOS was deleting the app's Application Support directory (QA
             // finding #7). The menu only renders when the host wired
             // an `onSignOut` callback so previews / tests stay clean.
-            if let onSignOut {
+            if onSignOut != nil || chatNavigationPath != nil {
                 ToolbarItem(placement: .topBarTrailing) {
                     Menu {
+                        if let path = chatNavigationPath {
+                            Button { path.wrappedValue.append(ArchivedRoute.list) } label: {
+                                Label("Archived", systemImage: "archivebox")
+                            }
+                        }
                         // Settings is its own tab now (`AppShellView`).
-                        Button("Sign Out", role: .destructive, action: onSignOut)
+                        if let onSignOut {
+                            Button("Sign Out", role: .destructive, action: onSignOut)
+                        }
                     } label: {
                         Image(systemName: "ellipsis.circle")
                     }
                     .accessibilityLabel("More")
                 }
             }
+
         }
         .sheet(isPresented: $showingNewChat) {
             // `deps` / `session` come from the environment so the sheet
@@ -196,7 +211,7 @@ struct ChatListView: View {
         }
         .sheet(isPresented: $showingSearch) {
             // Phase 6 (Search): dedicated two-section search screen. Built with
-            // the current chat-list snapshot so chat (title/bot) hits resolve
+            // the current chat-list snapshot so chat (title) hits resolve
             // without another fetch. Selecting a result dismisses the sheet and
             // routes through `onOpenChat` (MatronApp owns the nav path).
             if let deps, let session {
@@ -249,10 +264,12 @@ struct ChatListView: View {
             Group {
                 if let mission = MissionRoute(pathValue: id) {
                     missionDestination(mission)
-                } else if let project = ProjectRoute(pathValue: id) {
+                } else if let project = ProjectPageTarget(pathValue: id) {
                     projectDestination(project)
                 } else if let route = ItemRoute(pathValue: id) {
                     itemDestination(route)
+                } else if id == ArchivedRoute.list {
+                    archivedDestination
                 } else {
                     chatDestination(for: id)
                 }
@@ -271,8 +288,8 @@ struct ChatListView: View {
         // `MatronApp` (one .task per long-lived async loop).
         .task(id: session?.userID) {
             guard let deps, let session else { return }
-            let sync = deps.syncService(for: session)
-            for await state in await sync.stateStream() {
+            let sync = deps.syncEngine(for: session)
+            for await state in sync.stateStream() {
                 connectionState = .from(state)
                 // Catch-up counts: the socket IS established there, so a
                 // drop mid-replay should come back as "Reconnecting…".
@@ -361,11 +378,18 @@ struct ChatListView: View {
                 description: Text(errorMessage)
             )
         } else if viewModel.groups.isEmpty && pins.isEmpty {
-            ContentUnavailableView(
-                "No chats yet",
-                systemImage: "bubble.left.and.bubble.right",
-                description: Text("Provision a bot via dev-boxer to get started.")
-            )
+            ContentUnavailableView {
+                Label("No chats yet", systemImage: "bubble.left.and.bubble.right")
+            } description: {
+                Text("Provision a bot via dev-boxer to get started.")
+            } actions: {
+                // Everything may be archived: Archived stays reachable.
+                if isInSplitShell {
+                    Button("Archived") { open(ArchivedRoute.list) }
+                } else {
+                    NavigationLink("Archived", value: ArchivedRoute.list)
+                }
+            }
         } else {
             List {
                 pinnedSection
@@ -382,36 +406,49 @@ struct ChatListView: View {
                             // snippet). Standard SwiftUI chevron-suppression
                             // pattern.
                             ZStack {
-                                NavigationLink(value: summary.id) { EmptyView() }
-                                    .opacity(0)
+                                rowLink(summary.id)
                                 ChatRow(summary: summary,
                                         isNotifySilenced: notifyStore?.state(for: summary.id).isSilenced ?? false,
                                         isNew: viewModel.newConversationIDs.contains(summary.id))
+                                    .allowsHitTesting(!isInSplitShell)
                             }
+                            .modifier(SelectedRowHighlight(isSelected: selectedConversationID == summary.id))
                             .contextMenu {
                                 if let notifyStore {
                                     ConvoNotifyMenu(store: notifyStore, convoID: summary.id)
                                 }
                                 pinMenuItem(for: summary)
-                                Button(role: .destructive) {
-                                    runChatAction { try await $0.leave(roomID: summary.id) }
+                                Button {
+                                    runChatAction { await $0.setArchived([summary.id], archived: true) }
                                 } label: {
-                                    Label("Leave", systemImage: "rectangle.portrait.and.arrow.right")
+                                    Label("Archive", systemImage: "archivebox")
                                 }
                             }
+                            .swipeActions(edge: .trailing) {
+                                Button {
+                                    runChatAction { await $0.setArchived([summary.id], archived: true) }
+                                } label: {
+                                    Label("Archive", systemImage: "archivebox")
+                                }
+                                .tint(.indigo)
+                            }
+                            // A left drag here archives; it must not also
+                            // switch tabs.
+                            .ownsTrailingRowSwipe()
+                            // Outermost, after the swipe actions, or the
+                            // row keeps the system's cell colour.
+                            .listRowBackground(Color.matronPlainRow)
                         }
                     }
                 }
+                archivedRow
             }
             .listStyle(.plain)
             .modifier(pinSheets)
             .refreshable {
-                // Phase 2.5: pull-to-refresh drives a one-shot
-                // `client.rooms()` snapshot through the live broadcaster
-                // pipe via `ChatListViewModel.refresh()` →
-                // `ChatService.forceSnapshot()`. Pre-2.5 this called
-                // `chat.refresh()`, a `sync.waitUntilReady()` no-op once
-                // running, so the gesture was purely cosmetic.
+                // Re-fetches the conversation summaries from the server via
+                // `ChatListViewModel.refresh()` →
+                // `ChatService.forceSnapshot()`.
                 await viewModel.refresh()
             }
         }
@@ -467,7 +504,8 @@ struct ChatListView: View {
                 return match
             }
         }
-        return nil
+        // Opened from Archived.
+        return viewModel.openedOutsideList[id]
     }
 
     /// Item detail pushed from a chat's tasks page (spec §4) — it rides the
@@ -532,7 +570,7 @@ struct ChatListView: View {
     /// Project page pushed from a project link or chip in a chat on this
     /// stack: what it opens rides the same stack, by the mission page's
     /// rules just above.
-    private func projectDestination(_ route: ProjectRoute) -> some View {
+    private func projectDestination(_ route: ProjectPageTarget) -> some View {
         ProjectRouteDestination(
             route: route, session: session, deps: deps, vmCache: vmCache,
             onOpenConversation: { convoID in
@@ -547,11 +585,68 @@ struct ChatListView: View {
             })
     }
 
+    /// The last row of the list: opens Archived.
+    private var archivedRow: some View {
+        Section {
+            Group {
+                if isInSplitShell {
+                    Button { open(ArchivedRoute.list) } label: { archivedLabel }
+                } else {
+                    NavigationLink(value: ArchivedRoute.list) { archivedLabel }
+                }
+            }
+            .accessibilityIdentifier("chatList.archived")
+            .listRowBackground(Color.matronPlainRow)
+        }
+    }
+
+    private var archivedLabel: some View {
+        Label("Archived", systemImage: "archivebox")
+            .foregroundStyle(.secondary)
+    }
+
+    /// The invisible link behind a row, which makes the whole row
+    /// tappable without a disclosure chevron. In the iPad's split shell a
+    /// row opens in the detail column instead: a link would push onto the
+    /// sidebar's own stack and mount a second copy of the chat there for a
+    /// moment, whose disappearance stops the shared view model's loading.
+    @ViewBuilder
+    private func rowLink(_ value: String) -> some View {
+        if isInSplitShell {
+            Color.clear
+                .contentShape(Rectangle())
+                .onTapGesture { open(value) }
+                .accessibilityAddTraits(.isButton)
+        } else {
+            NavigationLink(value: value) { EmptyView() }
+                .opacity(0)
+        }
+    }
+
+    /// The split shell's way to open a row: the detail column shows it.
+    private func open(_ value: String) {
+        chatNavigationPath?.wrappedValue = [value]
+    }
+
+    @ViewBuilder
+    private var archivedDestination: some View {
+        if let deps, let session {
+            ArchivedChatsView(chat: deps.chatService(for: session), notifyStore: notifyStore) { summary in
+                viewModel.keepSummary(summary)
+                chatNavigationPath?.wrappedValue.append(summary.id)
+            }
+
+        } else {
+            ContentUnavailableView("Session unavailable", systemImage: "exclamationmark.triangle")
+        }
+    }
+
     /// Fires a chat-service action without awaiting its result. Used for
     /// row context-menu items where the UI doesn't need to block on the
-    /// network response — Mute/Leave optimistically dismiss the menu and
+    /// network response — Archive optimistically dismisses the menu and
     /// the next sync snapshot reflects the change.
     private func runChatAction(_ action: @escaping (ChatService) async throws -> Void) {
+
         guard let deps, let session else { return }
         let chat = deps.chatService(for: session)
         Task { try? await action(chat) }
@@ -572,10 +667,12 @@ extension ChatListView {
             Section("Pinned") {
                 ForEach(pins) { pin in
                     pinnedRow(pin, store: pinsStore)
+                        .listRowBackground(Color.matronPlainRow)
                     if let hint = pinsStore.successorHint(for: pin), let successor = pin.successor {
                         PinSuccessorHintRow(text: hint,
                                             onMove: { runPinAction { await $0.move(pin.convoID, to: successor.convoID) } },
                                             onDismiss: { runPinAction { await $0.dismissSuccessor(of: pin.convoID) } })
+                        .listRowBackground(Color.matronPlainRow)
                     }
                 }
             }
@@ -593,10 +690,10 @@ extension ChatListView {
             } else {
                 // Same chevron-less link as the conversation rows.
                 ZStack {
-                    NavigationLink(value: pin.convoID) { EmptyView() }
-                        .opacity(0)
-                    row
+                    rowLink(pin.convoID)
+                    row.allowsHitTesting(!isInSplitShell)
                 }
+                .modifier(SelectedRowHighlight(isSelected: selectedConversationID == pin.convoID))
             }
         }
         .contextMenu {
@@ -785,79 +882,19 @@ private struct NewChatPlaceholder: View {
     }
 }
 
-/// Bounded per-room cache of (ChatViewModel, ComposerViewModel) pairs —
-/// see the `vmCache` doc comment on `ChatListView`. LRU so a session that
-/// visits many rooms doesn't pin every timeline's items forever. Mirrors
-/// the Mac's `ChatVMCache` (MacChatListView.swift).
-@MainActor
-final class ChatVMCache {
-    private var entries: [String: (chat: ChatViewModel, composer: ComposerViewModel)] = [:]
-    private var order: [String] = []
-    private let limit = 8
-    /// Running-subagent strip view models, keyed by PARENT convo id. Shared
-    /// between a parent chat's strip and its children's switchers, so all
-    /// surfaces observing the same parent's children stay in lockstep off
-    /// one subscription. Not LRU-bounded — one lightweight VM per parent
-    /// visited, which tracks the (small) `entries` working set.
-    private var stripEntries: [String: SubChatStripViewModel] = [:]
+/// The iPad split shell's mark on the row whose conversation the detail
+/// column shows, as the Mac's list draws its selection.
+private struct SelectedRowHighlight: ViewModifier {
+    let isSelected: Bool
 
-    func viewModels(
-        for roomID: String, deps: AppDependencies, session: UserSession
-    ) -> (ChatViewModel, ComposerViewModel) {
-        if let cached = entries[roomID] {
-            order.removeAll { $0 == roomID }
-            order.append(roomID)
-            return cached
+    func body(content: Content) -> some View {
+        content.background {
+            if isSelected {
+                RoundedRectangle(cornerRadius: 10)
+                    .fill(Color.accentColor.opacity(0.15))
+                    .padding(.horizontal, -10)
+                    .padding(.vertical, -6)
+            }
         }
-        let timelineSvc = deps.timelineService(for: session, roomID: roomID)
-        let mediaSvc = deps.mediaService(for: session)
-        // The composer reads the chat half's session status for the palette's
-        // session-derived suggestions (`/model`, `/effort`). Weakly: this
-        // cache owns both, and the closure must not keep the chat VM alive
-        // past an eviction.
-        let chat = ChatViewModel(roomID: roomID, timeline: timelineSvc, media: mediaSvc,
-                                 agentChat: deps.agentChatService(for: session),
-                                 agentSpawn: deps.agentSpawnService(for: session),
-                                 sessionStopper: deps.sessionStopper(for: session),
-                                 search: deps.searchService(for: session))
-        chat.seen = deps.seenTracker(for: session)
-        let pair = (
-            chat: chat,
-            composer: ComposerViewModel(roomID: roomID, timeline: timelineSvc,
-                                        commands: BotCommandCatalog.claudeBridge,
-                                        sessionStatus: { [weak chat] in chat?.sessionStatus })
-        )
-        entries[roomID] = pair
-        order.append(roomID)
-        if order.count > limit, let evicted = order.first {
-            order.removeFirst()
-            entries[evicted]?.chat.stop()
-            entries.removeValue(forKey: evicted)
-        }
-        return pair
-    }
-
-    /// The running-subagent strip VM for a parent conversation. Shared, so
-    /// the parent chat's strip and every child's switcher read one stream.
-    func stripViewModel(
-        forParent parentConvoID: String, deps: AppDependencies, session: UserSession
-    ) -> SubChatStripViewModel {
-        if let cached = stripEntries[parentConvoID] { return cached }
-        let vm = SubChatStripViewModel(chat: deps.chatService(for: session), parentConvoID: parentConvoID)
-        stripEntries[parentConvoID] = vm
-        return vm
-    }
-
-    /// The (read-only timeline VM, switcher strip VM) pair for a subagent
-    /// child. The timeline VM is keyed by the child id (reusing the pair
-    /// cache; its composer is unused — the viewer has no composer), and the
-    /// switcher strip is the SHARED VM for the child's parent so it lists
-    /// siblings.
-    func subChatViewModels(
-        for childID: String, parentConvoID: String, deps: AppDependencies, session: UserSession
-    ) -> (ChatViewModel, SubChatStripViewModel) {
-        let chat = viewModels(for: childID, deps: deps, session: session).0
-        let strip = stripViewModel(forParent: parentConvoID, deps: deps, session: session)
-        return (chat, strip)
     }
 }

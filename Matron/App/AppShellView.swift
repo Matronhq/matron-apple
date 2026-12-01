@@ -19,21 +19,24 @@ struct AppShellView: View {
     let deps: AppDependencies
     let onSignOut: () -> Void
 
-    @State private var nav: AppShellNavigation
-    @State private var chatListVM: ChatListViewModel
+    @State var nav: AppShellNavigation
+    /// The list rows whose swipe-to-archive owns a leftward drag, for
+    /// `rootSwipe`.
+    @State private var rowSwipeZones = RowSwipeZones()
+    @State var chatListVM: ChatListViewModel
     /// Shared per-room chat/composer VM cache — one for the whole shell so
     /// a room opened from any tab rebinds to the same live view models.
-    @State private var vmCache = ChatVMCache()
+    @State var vmCache = ChatVMCache()
     /// The one voice-note recording, above every page so a
     /// note carries on while the user moves between conversations, items and
     /// projects. Composers reach it through the environment; each tab
     /// carries its pill (`voiceNoteIndicator`).
-    @State private var voiceNotes = VoiceNoteSession()
+    @State var voiceNotes = UnsentStorage.makeVoiceNoteSession()
     /// Voice mode's settings (spec 2026-10-03 §6): one object for the
     /// settings screen and for voice mode itself.
     @State private var voiceSettings = VoiceSettings()
-    /// Conversation links in message bodies and their pills (decision
-    /// #2954), for every tab: titles from the journal store, taps routed
+    /// Conversation links in message bodies and their pills, for every
+    /// tab: titles from the journal store, taps routed
     /// through `AppShellNavigation.openConversationLink`.
     @State private var conversationLinkHost = ConversationLinkHost()
     /// Mission and project links (`matron://mission/<n>`,
@@ -43,36 +46,36 @@ struct AppShellView: View {
     /// The host for the user's own shareable tracker links; set per session.
     @State private var trackerNumberLinks: TrackerNumberLinks?
     @State private var incomingLinks = IncomingTrackerLinks.shared
-    /// The "Go to number" field while it is up (`GoToNumberButton` on the
-    /// For you and Projects tabs).
-    @State private var goToNumber: GoToNumberViewModel?
-    @State private var decisionsVM: ItemsPanelViewModel
-    @State private var missionsVM: MissionsDashboardViewModel
+    /// The Search tab's view model: built once per session, so coming
+    /// back to the tab shows the text and its results again.
+    @State var globalSearch: GlobalSearchViewModel?
+    /// Why a Search row's number did not open.
+    @State var searchOpenError: String?
+    @State var decisionsVM: ItemsPanelViewModel
+    @State var missionsVM: MissionsDashboardViewModel
+    /// The Projects timeline: built on the first visit
+    /// to Projects (`TimelineHostState.projectsShown`).
+    @State var timeline = TimelineHostState()
     /// The Memories screen's view model. Built with the shell, but it loads
     /// nothing until the screen appears (`MemoriesScreen`), and the shell
     /// stops its live refetch once the screen leaves the Missions stack.
-    @State private var memoriesVM: MemoriesViewModel
+    @State var memoriesVM: MemoriesViewModel
+    /// The Boxes page's view model. Reads nothing until the page shows.
+    @State var boxesVM: BoxesViewModel
+    @State var usageHistoryVM: UsageHistoryViewModel
     /// The Memories screen's "On your boxes" section. Asks no box until
     /// the screen appears, and is stopped with it.
-    @State private var localMemoriesVM: LocalMemoriesViewModel
+    @State var localMemoriesVM: LocalMemoriesViewModel
     /// Origin conversation labels for the For you rows (`itemOriginLabels()`
     /// is a cheap id→label scan, re-run when the set of origins changes).
-    @State private var originTitles = ItemOriginLabels()
-    /// Ticks every 60s (via `PeriodicNow`) so the Closed tab's
-    /// "Answered · 2h ago" captions stay fresh across a long-open
-    /// Decisions tab (review, 2026-09-29) — NOT a `TimelineView` inside
-    /// `DecisionsListView` itself: `TimelineView(.periodic(from:by:))`
-    /// doesn't freeze at a past `from:`, so that approach silently broke
-    /// snapshot-test determinism (see that view's own `now` doc comment).
-    /// `PeriodicNow.ticks()` yields immediately, so this is never stale by
-    /// up to a whole interval the way a hand-rolled "sleep, then write"
-    /// loop was (Bugbot, PR #273) — the very first write lands as soon as
-    /// the `.task` below starts, not 60s later.
-    @State private var decisionsNow = Date()
     /// The coordinator conversation (spec §5b), live through `@AppStorage`
     /// on the per-user key so Settings' Change/Clear flip the tab at once.
-    @AppStorage private var coordinatorConvoID: String?
+    @AppStorage var coordinatorConvoID: String?
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    /// The window's width, for `SplitShellRule`. Starts unbounded so an
+    /// iPad at regular width draws the split view from its first frame.
+    @State private var windowWidth: CGFloat = .infinity
 
     /// `navigation` is optional rather than defaulted to
     /// `AppShellNavigation()`: default-argument expressions are evaluated
@@ -84,11 +87,18 @@ struct AppShellView: View {
         self.session = session
         self.deps = deps
         self.onSignOut = onSignOut
-        _nav = State(initialValue: navigation ?? AppShellNavigation())
+        let shellNav = navigation ?? AppShellNavigation()
+        #if DEBUG
+        if BoxesDemoData.isRequested { shellNav.tab = .boxes }
+        if BoxesDemoData.isHistoryRequested { shellNav.boxesPath = [UsageHistoryScreen.path] }
+        #endif
+        _nav = State(initialValue: shellNav)
         _chatListVM = State(initialValue: ChatListViewModel(chat: deps.chatService(for: session)))
         _decisionsVM = State(initialValue: deps.makeDecisionsViewModel(for: session))
         _missionsVM = State(initialValue: deps.makeMissionsDashboardViewModel(for: session))
         _memoriesVM = State(initialValue: deps.makeMemoriesViewModel(for: session))
+        _boxesVM = State(initialValue: deps.makeBoxesViewModel(for: session))
+        _usageHistoryVM = State(initialValue: deps.makeUsageHistoryViewModel(for: session))
         _localMemoriesVM = State(initialValue: deps.makeLocalMemoriesViewModel(for: session))
         _coordinatorConvoID = AppStorage(CoordinatorSetting.defaultsKey(for: session.userID))
     }
@@ -100,48 +110,85 @@ struct AppShellView: View {
         for tap in NotificationSeenInbox.shared.drain() { seen.markSeen(convoID: tap.convoID, seq: tap.seq) }
     }
 
-    /// The tabs and what they share. Split from `body` so that neither
-    /// modifier chain is too long for the type-checker in a Release build.
+    /// The shell and what its two layouts share. Split from `body` so that
+    /// neither modifier chain is too long for the type-checker in a
+    /// Release build.
     private var tabShell: some View {
-        TabView(selection: $nav.tab) {
-            coordinatorTab
-                .voiceNoteIndicator(voiceNotes) { nav.openVoiceNoteTarget($0) }
-                .tabItem { Label("Coordinator", systemImage: "person.crop.circle.badge.checkmark") }
-                // What needs the user there as a count, else the chat-list
-                // unread rule as a dot.
-                .badge(Self.coordinatorBadge(chatListVM.hiddenSummary))
-                .tag(AppTab.coordinator)
-            if missionsVM.isSupported != false {
-                missionsTab
-                    .voiceNoteIndicator(voiceNotes) { nav.openVoiceNoteTarget($0) }
-                    .tabItem { Label("Projects", systemImage: ProjectGlyph.symbol) }
-                    .badge(missionsVM.needsYouTotal)
-                    .tag(AppTab.missions)
-            }
-            decisionsTab
-                .voiceNoteIndicator(voiceNotes) { nav.openVoiceNoteTarget($0) }
-                .tabItem { Label("For you", systemImage: "tray") }
-                // `.badge(Int)` hides itself at zero.
-                .badge(decisionsVM.awaitingYouCount)
-                .tag(AppTab.decisions)
-            conversationsTab
-                .voiceNoteIndicator(voiceNotes) { nav.openVoiceNoteTarget($0) }
-                .tabItem { Label("Conversations", systemImage: "bubble.left.and.bubble.right") }
-                .tag(AppTab.conversations)
-            settingsTab
-                .voiceNoteIndicator(voiceNotes) { nav.openVoiceNoteTarget($0) }
-                .tabItem { Label("Settings", systemImage: "gear") }
-                .tag(AppTab.settings)
-        }
+        shellLayout
         .environment(\.appDependencies, deps)
         .environment(\.currentSession, session)
+        .environment(\.rowSwipeZones, rowSwipeZones)
         .environment(voiceNotes)
         .environment(voiceSettings)
         .environment(\.openVoiceMode, voiceModeOpener)
-        .environment(\.goToNumber, goToNumberActions)
-        .sheet(item: $goToNumber, content: goToNumberSheet)
+        .environment(\.goToNumber, GoToNumberActions(open: { await openNumber($0) }))
         .fullScreenCover(item: $nav.voiceMode, content: voiceModeCover)
         .modifier(CarPlayMicrophoneRule(voiceNotes: voiceNotes, nav: nav))
+    }
+
+    /// The iPad's split view at regular width (`SplitShellRule`), else the
+    /// tab bar. Both read the one `nav`, so a window resized across the
+    /// line keeps the tab and the page it shows.
+    @ViewBuilder private var shellLayout: some View {
+        let split = SplitShellRule.usesSplitShell(isPad: UIDevice.current.userInterfaceIdiom == .pad,
+                                                  horizontalSizeClass: horizontalSizeClass,
+                                                  width: windowWidth)
+        Group {
+            if split {
+                splitShell
+            } else {
+                tabView
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { windowWidth = $0 }
+        #if DEBUG
+        // Screenshot hook: opens the More list, which holds nothing private.
+        .task {
+            if ProcessInfo.processInfo.environment["MATRON_DEBUG_OPEN_MORE"] != nil { nav.tab = .more }
+        }
+        #endif
+        // Each visit to Projects reads the timeline.
+        .onChange(of: nav.projectsPageShown, initial: true) { _, shown in
+            guard shown else { return }
+            timeline.projectsShown { [deps, session, nav] in
+                deps.makeTimelineViewModel(for: session, coordinatorConvoID: { nav.coordinatorConvoID })
+            }
+        }
+    }
+
+    /// The iPhone's tab bar, also an iPad window's at compact width.
+    private var tabView: some View {
+        TabView(selection: Binding(get: { nav.barTab }, set: { nav.selectBarTab($0) })) {
+            Tab("Coordinator", systemImage: "person.crop.circle.badge.checkmark", value: AppTab.coordinator) {
+                coordinatorTab
+                    .voiceNoteIndicator(voiceNotes) { nav.openVoiceNoteTarget($0) }
+            }
+            // What needs the user there as a count, else the chat-list
+            // unread rule as a dot.
+            .badge(Self.coordinatorBadge(chatListVM.hiddenCounts).map { Text($0) })
+            Tab("For you", systemImage: "tray", value: AppTab.decisions) {
+                decisionsTab
+                    .voiceNoteIndicator(voiceNotes) { nav.openVoiceNoteTarget($0) }
+            }
+            // `.badge(Int)` hides itself at zero.
+            .badge(decisionsVM.awaitingYouCount)
+            Tab("Conversations", systemImage: "bubble.left.and.bubble.right", value: AppTab.conversations) {
+                conversationsTab
+                    .voiceNoteIndicator(voiceNotes) { nav.openVoiceNoteTarget($0) }
+            }
+            // Projects and Settings: four tabs is the most the system's
+            // round Search button sits beside.
+            Tab("More", systemImage: "ellipsis", value: AppTab.more) {
+                moreTab
+                    .voiceNoteIndicator(voiceNotes) { nav.openVoiceNoteTarget($0) }
+            }
+            .badge(missionsVM.isSupported != false ? missionsVM.needsYouTotal : 0)
+            // Always there, and last: the system's search tab.
+            Tab(value: AppTab.search, role: .search) {
+                searchTab
+                    .voiceNoteIndicator(voiceNotes) { nav.openVoiceNoteTarget($0) }
+            }
+        }
     }
 
     var body: some View {
@@ -155,6 +202,8 @@ struct AppShellView: View {
         // Project pages pushed on the other tabs' stacks read their
         // mission rows from the shell's Projects view model.
         .environment(missionsVM)
+        // And whether that page is the new one, from the Projects timeline.
+        .environment(timeline)
         .conversationLinks(conversationLinkHost) { nav.openConversationLink($0) }
         .pageLinks(pageLinkRelay, resolve: { await deps.pageLinkOutcome($0, session: session) },
                    open: { nav.openPageLink($0) })
@@ -162,8 +211,11 @@ struct AppShellView: View {
         // page hosts. Held in state so every rendered body reads the same
         // value.
         .environment(\.trackerNumberLinks, trackerNumberLinks)
+        // Invite links opened from outside, and links minted by Approve on
+        // an agent's invite ask.
+        .modifier(PeopleLinkPresenter(api: deps.contactsService(for: session)))
         .background(ConversationLinkTitleFeed(host: conversationLinkHost) { [chatListVM] in
-            chatListVM.allSummaries.map { .init(id: $0.id, title: $0.title) }
+            chatListVM.allTitles.map { .init(id: $0.id, title: $0.title) }
         })
         // A shareable link opened from outside the app waits in
         // `IncomingTrackerLinks` until this shell is up.
@@ -173,6 +225,7 @@ struct AppShellView: View {
         }
         .task(id: session.userID) {
             trackerNumberLinks = deps.trackerNumberLinks(for: session)
+            globalSearch = makeGlobalSearch()
             let store = deps.journalStore(for: session)
             conversationLinkHost.reset(titleLookup: { try await store.conversationTitle(id: $0) })
         }
@@ -182,6 +235,12 @@ struct AppShellView: View {
         .onReceive(NotificationDelegate.shared.tappedRoomID) { roomID in
             reportTappedNotificationsSeen()
             nav.openChat(roomID)
+        }
+        // A notification about a tracker item opens the item.
+        .onReceive(NotificationDelegate.shared.tappedItemID) { itemID in
+            reportTappedNotificationsSeen()
+            _ = NotificationDelegate.shared.consumePendingItemID()
+            nav.openItem(itemID)
         }
         #if DEBUG || MATRON_PERF_PROBE
         // Perf gate (UIKit timeline plan, Task 29): open a conversation
@@ -197,22 +256,14 @@ struct AppShellView: View {
         // asked for (a /start sent from here) opens; a session an agent or
         // a routine started is marked new in the list and nothing moves.
         .task(id: session.userID) {
-            for await born in await deps.syncService(for: session).newConversations() {
+            for await born in deps.syncEngine(for: session).newConversations() {
                 if nav.conversationBorn(born) { chatListVM.markNew(born.id) }
             }
         }
-        // Opening a conversation, by any route, ends its "New" marker.
-        .onChange(of: nav.chatPath) { _, path in
-            for id in path { chatListVM.markOpened(id) }
-        }
-        .onChange(of: nav.coordinatorPath) { _, path in
-            for id in path { chatListVM.markOpened(id) }
-        }
-        .onChange(of: nav.missionsPath) { _, path in
-            for id in path { chatListVM.markOpened(id) }
-        }
-        .onChange(of: nav.decisionsPath) { _, path in
-            for id in path { chatListVM.markOpened(id) }
+        // Opening a conversation, by any route, ends its "New" marker. One
+        // observer over every stack, for CI's type-checker budget.
+        .onChange(of: nav.conversationStacks) { _, stacks in
+            for id in stacks.joined() { chatListVM.markOpened(id) }
         }
         // Cold-start tap drain: a lock-screen tap that launched the app
         // ran `didReceive` before `.onReceive` above subscribed; the
@@ -221,6 +272,9 @@ struct AppShellView: View {
             reportTappedNotificationsSeen()
             if let pending = NotificationDelegate.shared.consumePendingRoomID() {
                 nav.openChat(pending)
+            }
+            if let pending = NotificationDelegate.shared.consumePendingItemID() {
+                nav.openItem(pending)
             }
         }
         // Mirror the cached setting into the nav rules and the list filter.
@@ -247,6 +301,8 @@ struct AppShellView: View {
                                           userID: session.userID)
         }
         .task { decisionsVM.start() }
+        // Failed voice notes an earlier launch kept, with Retry.
+        .task { voiceNotes.restoreSavedFailures(resolveDeliver: deps.voiceNoteDeliverer(for: session)) }
         // The Conversations list VM needs to keep running even while
         // another tab shows: the coordinator badge and title read it.
         // `ChatListViewModel.start()` is idempotent — it cancels any prior
@@ -287,23 +343,13 @@ struct AppShellView: View {
         }
     }
 
-    /// The tabs' way to the number field, and a search row's way to open
-    /// its number outright.
-    private var goToNumberActions: GoToNumberActions {
-        GoToNumberActions(present: { goToNumber = makeGoToNumber() }, open: openNumber)
-    }
-
-    private func makeGoToNumber() -> GoToNumberViewModel {
-        GoToNumberViewModel(resolver: deps.goToNumberResolver(for: session),
-                            open: { nav.openNumberTarget($0) })
-    }
-
     /// A search row for a number: opened outright, as Go does. `nil` when
     /// it opened, otherwise why not, for the search sheet to say (it is
     /// still up, so the field cannot be presented over it).
-    private func openNumber(_ num: Int) async -> String? {
+    private func openNumber(_ num: Int, replacingSearchDetail: Bool = false) async -> String? {
         let resolution = await deps.goToNumberResolver(for: session).resolve(num: num)
         if case .open(let target, _) = resolution {
+            if replacingSearchDetail, nav.tab == .search { nav.setPath([], on: .search) }
             nav.openNumberTarget(target)
             return nil
         }
@@ -325,11 +371,6 @@ struct AppShellView: View {
         }
     }
 
-    /// Hoisted out of `tabShell` for CI's type-checker budget.
-    private func goToNumberSheet(_ model: GoToNumberViewModel) -> some View {
-        GoToNumberSheet(viewModel: model, onDone: { goToNumber = nil })
-    }
-
     /// Voice mode, over the whole shell (spec 2026-10-03 §6). Hoisted out
     /// of `body` for CI's type-checker budget.
     private func voiceModeCover(_ entry: VoiceModeEntry) -> some View {
@@ -340,11 +381,12 @@ struct AppShellView: View {
 
     /// The Coordinator tab's badge: its needs-you count (items awaiting the
     /// user that it raised) when there is one, else a dot for unread
-    /// activity, else nothing.
-    static func coordinatorBadge(_ summary: ChatSummary?) -> String? {
-        guard let summary else { return nil }
-        if summary.needsUserCount > 0 { return summary.needsUserCount > 99 ? "99+" : "\(summary.needsUserCount)" }
-        return summary.unreadCount > 0 ? "•" : nil
+    /// activity, else nothing. Read from the counts alone, not the whole
+    /// summary, so a Coordinator message that moves no count does not
+    /// re-run the shell.
+    static func coordinatorBadge(_ counts: ChatCounts) -> String? {
+        if counts.needsYou > 0 { return counts.needsYou > 99 ? "99+" : "\(counts.needsYou)" }
+        return counts.unread > 0 ? "•" : nil
     }
 
     /// The Coordinator's chat (or the setup view) as the
@@ -352,7 +394,8 @@ struct AppShellView: View {
     private var coordinatorTab: some View {
         CoordinatorTabView(session: session, deps: deps, chatListVM: chatListVM, vmCache: vmCache,
                            path: coordinatorPath, convoID: coordinatorConvoID,
-                           onSetupSwipe: swipeRoot)
+                           onSetupSwipe: { swipeRoot($0) },
+                           onBack: nav.coordinatorReturnTab == nil ? nil : { nav.returnFromCoordinator() })
     }
 
     /// Stack bindings whose setters redirect the coordinator id before it
@@ -361,7 +404,7 @@ struct AppShellView: View {
         Binding(get: { nav.chatPath }, set: { nav.setChatPath($0) })
     }
 
-    private var coordinatorPath: Binding<[String]> {
+    var coordinatorPath: Binding<[String]> {
         Binding(get: { nav.coordinatorPath }, set: { nav.setCoordinatorPath($0) })
     }
 
@@ -381,7 +424,7 @@ struct AppShellView: View {
                 // shell owns (same mechanism as a notification tap).
                 onOpenChat: { roomID in nav.openChat(roomID) }
             )
-            .simultaneousGesture(rootSwipe)
+            .modifier(rootSwipe)
             .tabBarFollowsTheSelectedTab(otherwise: .visible)
         }
         // Lets the running-subagent strip / sub-chat switcher push a child
@@ -389,12 +432,99 @@ struct AppShellView: View {
         .environment(\.chatNavigationPath, chatPath)
     }
 
-    private var settingsPath: Binding<[String]> {
+    // MARK: More
+
+    /// The More tab: its list, or the page picked from it in its place,
+    /// each with its own stack as when they were tabs. Keyed on
+    /// `morePage`, not `tab`, so the page stays up while another tab shows.
+    @ViewBuilder private var moreTab: some View {
+        switch nav.morePage {
+        case .missions: missionsTab
+        case .settings: settingsTab
+        case .boxes: boxesStack(showsBackToMore: true)
+        default: moreList
+        }
+    }
+
+    private var moreList: some View {
+        NavigationStack {
+            List {
+                MatronGroupedRows {
+                ForEach(AppShellNavigation.moreEntries(missionsSupported: missionsVM.isSupported != false),
+                        id: \.self, content: moreRow)
+                }
+            }
+            .tabBarFollowsTheSelectedTab(otherwise: .visible)
+            .navigationTitle("More")
+        }
+    }
+
+    private func moreRow(_ entry: AppTab) -> some View {
+        let isProjects = entry == .missions
+        let title = isProjects ? "Projects" : entry == .boxes ? "Boxes" : "Settings"
+        let symbol = isProjects ? ProjectGlyph.symbol : entry == .boxes ? "server.rack" : "gear"
+        return Button { nav.tab = entry } label: {
+            HStack {
+                Label {
+                    Text(title)
+                } icon: {
+                    Image(systemName: symbol)
+                        .foregroundStyle(Color.accentColor)
+                }
+                Spacer()
+                if isProjects, missionsVM.needsYouTotal > 0 {
+                    Text("\(missionsVM.needsYouTotal)").foregroundStyle(.secondary)
+                }
+                Image(systemName: "chevron.right")
+                    .font(.footnote.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+            }
+        }
+        // A row that reads as a list entry, not a blue button.
+        .tint(.primary)
+        .accessibilityIdentifier(isProjects ? "more.projects" : entry == .boxes ? "more.boxes" : "more.settings")
+    }
+
+    /// A More page's way back to the list, at its root.
+    private var backToMore: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
+            Button { nav.tab = .more } label: { Label("More", systemImage: "chevron.left") }
+                .accessibilityIdentifier("more.back")
+        }
+    }
+
+    var boxesPath: Binding<[String]> {
+        Binding(get: { nav.boxesPath }, set: { nav.setPath($0, on: .boxes) })
+    }
+
+    /// Boxes and the per-box session lists pushed from it. The iPad's nav
+    /// column is always there, so only the tab bar's version needs a way
+    /// back to More.
+    func boxesStack(showsBackToMore: Bool) -> some View {
+        NavigationStack(path: boxesPath) {
+            BoxesScreen(viewModel: boxesVM, deps: deps, session: session, isActive: nav.tab == .boxes,
+                        onOpenChat: { nav.openChat($0) })
+                .toolbar { if showsBackToMore { backToMore } }
+                .navigationDestination(for: String.self) {
+                    boxesDestination($0).leadsBackToTheRoot(named: "Boxes")
+                }
+        }
+    }
+
+    @ViewBuilder private func boxesDestination(_ value: String) -> some View {
+        if value == UsageHistoryScreen.path {
+            UsageHistoryScreen(viewModel: usageHistoryVM)
+        } else if let id = BoxRoute.id(from: value), let row = boxesVM.rows().first(where: { $0.id == id }) {
+            BoxSessionsView(row: row, onOpenChat: { nav.openChat($0) })
+        }
+    }
+
+    var settingsPath: Binding<[String]> {
         Binding(get: { nav.settingsPath }, set: { nav.setPath($0, on: .settings) })
     }
 
-    /// Settings as the last tab (it used to be a sheet from the
-    /// Conversations list's menu). Its pages push with their own
+    /// Settings, under More (it used to be a sheet from the Conversations
+    /// list's menu, then the last tab). Its pages push with their own
     /// `NavigationLink`s. `onSignOut` is what Manage Devices calls when
     /// this device is revoked; Sign Out itself stays in the list's menu.
     private var settingsTab: some View {
@@ -405,7 +535,8 @@ struct AppShellView: View {
                                agentChatAPI: deps.agentChatService(for: session),
                                onSignOut: onSignOut,
                                deps: deps)
-                .simultaneousGesture(rootSwipe)
+                .modifier(rootSwipe)
+                .toolbar { backToMore }
         }
     }
 
@@ -413,12 +544,18 @@ struct AppShellView: View {
     /// decisions list. Attached to each tab's ROOT view only (a pushed
     /// chat or item covers it), `simultaneous` so the lists keep their
     /// own vertical scroll; the rule itself is `AppShellNavigation.swipeRoot`.
-    private var rootSwipe: some Gesture {
-        DragGesture(minimumDistance: 20).onEnded { v in swipeRoot(v.translation) }
+    ///
+    /// A drag that starts on a row with a trailing swipe action
+    /// (`RowSwipeZones`) is that row's when it goes left: the row slides
+    /// to Archive and the tab stays (`RootSwipe`).
+    private var rootSwipe: RootSwipe {
+        RootSwipe(zones: rowSwipeZones) { swipeRoot($0, startedOnTrailingRowSwipe: $1) }
     }
 
-    private func swipeRoot(_ translation: CGSize) {
-        withAnimation { _ = nav.swipeRoot(translation: translation) }
+    private func swipeRoot(_ translation: CGSize, startedOnTrailingRowSwipe: Bool = false) {
+        withAnimation {
+            _ = nav.swipeRoot(translation: translation, startedOnTrailingRowSwipe: startedOnTrailingRowSwipe)
+        }
     }
 
     private var decisionsPath: Binding<[String]> {
@@ -427,58 +564,27 @@ struct AppShellView: View {
 
     /// The chat-list summary for a conversation hosted on the Projects or
     /// Decisions stack, the Coordinator's included.
-    private func summary(for id: String) -> ChatSummary? {
+    func summary(for id: String) -> ChatSummary? {
         chatListVM.allSummaries.first { $0.id == id }
     }
 
     private var decisionsTab: some View {
         NavigationStack(path: decisionsPath) {
-            DecisionsListView(
-                model: .init(
-                    rows: decisionsVM.awaitingYou.map { .init(item: $0, originTitle: originTitles.label(for: $0)) },
-                    closed: decisionsVM.forYouTab == .closed
-                        ? decisionsVM.decided.prefix(decisionsVM.decidedVisibleCount)
-                            .map { .init(item: $0, originTitle: originTitles.label(for: $0)) }
-                        : [],
-                    closedTotalCount: decisionsVM.decided.count,
-                    tab: decisionsVM.forYouTab,
-                    hasMoreClosed: decisionsVM.hasMoreDecided,
-                    isSupported: decisionsVM.isSupported,
-                    isRefreshing: decisionsVM.isRefreshing),
+            DecisionsTabRoot(
+                vm: decisionsVM,
+                loadOriginLabels: { [deps, session] in
+                    (try? await deps.journalStore(for: session).itemOriginLabels()) ?? ItemOriginLabels()
+                },
                 onSelect: { nav.pushDecision($0) },
-                onOpenConversation: { nav.openConversation(fromDecisions: $0) },
-                onRefresh: { await decisionsVM.refresh() },
-                onSelectTab: { decisionsVM.forYouTab = $0 },
-                onShowMoreClosed: { decisionsVM.showMoreDecided() },
-                now: decisionsNow,
-                onSeen: { id in Task { await decisionsVM.markSeen(id) } }
-            )
-            .simultaneousGesture(rootSwipe)
+                onOpenConversation: { nav.openConversation(fromDecisions: $0) })
+            .modifier(rootSwipe)
             .tabBarFollowsTheSelectedTab(otherwise: .visible)
             .navigationTitle("For you")
             .toolbar {
-                GoToNumberButton()
                 VoiceModeQueueButton()
             }
             .navigationDestination(for: String.self) {
                 decisionsDestination($0).leadsBackToTheRoot(named: "For you")
-            }
-            .task(id: originConvoIDs) {
-                let labels = (try? await deps.journalStore(for: session).itemOriginLabels()) ?? ItemOriginLabels()
-                // See the Mac twin in `MacChatListView`: a cancelled task's
-                // read still completes and must not overwrite its successor.
-                guard !Task.isCancelled else { return }
-                originTitles = labels
-            }
-            // Refresh failures surface through the VM's `error` — the same
-            // alert the tracker uses (spec §7).
-            .alert("Tracker", isPresented: Binding(get: { decisionsVM.error != nil }, set: { if !$0 { decisionsVM.error = nil } })) {
-                Button("OK") { decisionsVM.error = nil }
-            } message: {
-                Text(decisionsVM.error ?? "")
-            }
-            .task {
-                for await date in PeriodicNow().ticks() { decisionsNow = date }
             }
         }
         // A conversation opened from an item rides this stack (mission
@@ -489,7 +595,7 @@ struct AppShellView: View {
     /// Every value the Decisions stack can carry: an item, and what a
     /// conversation opened from one pushes on top of it. Hoisted out of
     /// `decisionsTab` for CI's type-checker budget.
-    @ViewBuilder private func decisionsDestination(_ value: String) -> some View {
+    @ViewBuilder func decisionsDestination(_ value: String) -> some View {
         if let item = ItemRoute(pathValue: value) {
             // The chat underneath, when this item was opened from one on
             // this stack: its "opened from…" link would only point back.
@@ -505,7 +611,7 @@ struct AppShellView: View {
             MissionRouteDestination(route: mission, session: session, deps: deps, vmCache: vmCache,
                                     onOpenConversation: { nav.openConversation(fromDecisions: $0) },
                                     onOpenItem: { nav.pushDecision($0) })
-        } else if let project = ProjectRoute(pathValue: value) {
+        } else if let project = ProjectPageTarget(pathValue: value) {
             ProjectRouteDestination(route: project, session: session, deps: deps, vmCache: vmCache,
                                     onOpenConversation: { nav.openConversation(fromDecisions: $0) },
                                     onOpenItem: { nav.pushDecision($0) },
@@ -515,33 +621,19 @@ struct AppShellView: View {
         }
     }
 
-    /// Origins whose labels the Decisions rows draw — a typed property,
-    /// not an inline expression, for CI's Xcode 16.4 type-checker. A
-    /// `Set`, not an array (review, 2026-09-29): `decided` is unbounded
-    /// (every closed item ever), but `decisionsVM.decidedOriginConvoIDs`
-    /// is already the distinct-origins Set the VM maintains, so folding it
-    /// in here costs nothing extra — and `Set`'s content-based `Equatable`
-    /// (unlike an array's, which also cares about order) is what makes
-    /// this a safe `.task(id:)` key: two builds of the same distinct
-    /// origins never look like a change just because of iteration order.
-    /// No longer unions `missionsVM.unassigned` (main, PR #267): the
-    /// Missions tab moved to `MissionsDashboardViewModel`, which has no
-    /// such property — the dashboard resolves its own origin labels.
-    private var originConvoIDs: Set<String> {
-        let decisions = decisionsVM.awaitingOriginConvoIDs
-        return decisions.union(decisionsVM.decidedOriginConvoIDs)
-    }
 
-    private var missionsPath: Binding<[String]> {
+    var missionsPath: Binding<[String]> {
         Binding(get: { nav.missionsPath }, set: { nav.setPath($0, on: .missions) })
     }
 
     private var missionsTab: some View {
         NavigationStack(path: missionsPath) {
-            ProjectsTabRoot(viewModel: missionsVM, onAction: handleProjectsHome,
+            ProjectsTabRoot(viewModel: missionsVM,
                             onLegacyAction: { nav.handleDashboard($0) },
-                            onOpenMemories: { nav.openMemories() })
-                .simultaneousGesture(rootSwipe)
+                            onOpenMemories: { nav.openMemories() },
+                            timeline: timeline, timelineActions: timelineActions)
+                .modifier(rootSwipe)
+                .toolbar { backToMore }
                 .tabBarFollowsTheSelectedTab(otherwise: .visible)
                 .navigationDestination(for: String.self) {
                     projectsDestination($0).leadsBackToTheRoot(named: "Projects")
@@ -554,7 +646,7 @@ struct AppShellView: View {
 
     /// Every value the Projects stack can carry. Hoisted out of
     /// `missionsTab` for CI's type-checker budget.
-    @ViewBuilder private func projectsDestination(_ value: String) -> some View {
+    @ViewBuilder func projectsDestination(_ value: String) -> some View {
         if value == MemoriesRoute.list {
             MemoriesScreen(viewModel: memoriesVM, localViewModel: localMemoriesVM,
                            onOpen: { nav.openMemory($0) }, onOpenLocal: { nav.openLocalMemory($0) },
@@ -568,11 +660,10 @@ struct AppShellView: View {
             MemoryEditorHost(viewModel: memoriesVM, name: MemoryRoute(pathValue: value)?.id,
                              onSaved: { nav.memorySaved(name: $0, wasNew: $1) }, onDeleted: { nav.memoryDeleted() })
                 .tabBarFollowsTheSelectedTab(otherwise: .hidden)
-        } else if let project = ProjectRoute(pathValue: value) {
-            ProjectDetailHost(projectID: project.id, session: session, missionsViewModel: missionsVM,
-                              onOpenMission: { nav.pushMission($0) }, onOpenItem: { nav.pushMissionItem($0) },
-                              onOpenSession: { nav.openConversation(fromMissions: $0) },
-                              onOpenMilestone: openMilestone)
+        } else if let list = TimelineListRoute(pathValue: value) {
+            timelineListDestination(list)
+        } else if let project = ProjectPageTarget(pathValue: value) {
+            projectPage(project)
         } else if let mission = MissionRoute(pathValue: value) {
             MissionDetailHost(missionID: mission.id, session: session, onOpenMilestone: openMilestone,
                               onOpenItem: { nav.pushMissionItem($0) },
@@ -589,13 +680,61 @@ struct AppShellView: View {
         }
     }
 
-    /// Every Projects home tap. "Open in chat" from the briefing reader
-    /// lands on the briefing's own message, as a milestone tap does.
-    private func handleProjectsHome(_ action: ProjectsHomeAction) {
-        if case .openConversation(let convoID, let seq) = action {
-            openMilestone(convoID: convoID, seq: seq)
+    /// A project on the Projects stack: its page, or a section of it.
+    private func projectPage(_ target: ProjectPageTarget) -> some View {
+        TimelineStoryHost(projectID: target.projectID, section: target.section, session: session,
+                          missionsViewModel: missionsVM,
+                          onOpenSection: {
+                              nav.pushTimelinePage(ProjectSectionRoute(projectID: target.projectID,
+                                                                       section: $0).pathValue)
+                          },
+                          onOpenMission: { nav.pushMission($0) }, onOpenItem: { nav.pushMissionItem($0) },
+                          onOpenSession: { nav.openConversation(fromMissions: $0) },
+                          onOpenMilestone: openMilestone)
+    }
+
+    /// Whether Projects is the timeline: once its view model is built,
+    /// unless the journal is too old for it (no `/projects`, or a 404 on
+    /// the weeks), which keeps the missions dashboard.
+    var timelineShown: Bool { timeline.isShown && missionsVM.projectsSupported != false }
+
+    /// What the timeline's pages open, on the Projects stack.
+    var timelineActions: ProjectsTabRoot.TimelineActions {
+        ProjectsTabRoot.TimelineActions(
+            onOpenStory: { nav.pushProject($0) },
+            onOpenList: { place in
+                guard let route = TimelineListRoute(place: place) else { return }
+                nav.pushTimelinePage(route.pathValue)
+            })
+    }
+
+    /// One of the timeline's lists, pushed from the iPhone's week page: the
+    /// view model reads it on arrival (the counts' read already holds the
+    /// two stalled lists).
+    @ViewBuilder private func timelineListDestination(_ route: TimelineListRoute) -> some View {
+        if let place = route.place, let viewModel = timeline.viewModel {
+            TimelinePlacePage(host: timeline, viewModel: viewModel, place: place, session: session,
+                              onOpenProject: timelineActions.onOpenStory)
+                .timelineErrorAlert(viewModel, place: place)
+                .navigationTitle(Self.timelineListTitle(place))
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { ToolbarItem(placement: .principal) { Text(verbatim: " ").accessibilityHidden(true) } }
+                .onAppear { timeline.select(place) }
+                .tabBarFollowsTheSelectedTab(otherwise: .hidden)
         } else {
-            nav.handleProjectsHome(action)
+            ContentUnavailableView("Nothing to show", systemImage: ProjectGlyph.symbol)
+                .tabBarFollowsTheSelectedTab(otherwise: .hidden)
+        }
+    }
+
+    /// A list's name, for Back on what it opens.
+    static func timelineListTitle(_ place: TimelinePlace) -> String {
+        switch place {
+        case .quiet: return TimelineFormat.wentQuiet
+        case .long: return TimelineFormat.openLong
+        case .finished: return TimelineFormat.finished
+        case .projects: return TimelineFormat.allProjects
+        case .week: return "Projects"
         }
     }
 
@@ -604,9 +743,172 @@ struct AppShellView: View {
     /// through the route) is what makes the tap work before the room's
     /// stream is up — `focusOrPark` fires it on the first snapshot, and a
     /// seq that no longer exists lands on the nearest earlier row.
-    private func openMilestone(convoID: String, seq: Int64) {
+    func openMilestone(convoID: String, seq: Int64) {
         nav.openConversation(fromMissions: convoID)
         let (chat, _) = vmCache.viewModels(for: convoID, deps: deps, session: session)
         Task { await chat.jumpToMilestone(seq: seq) }
+    }
+
+    // MARK: Search
+
+    private var searchPath: Binding<[String]> {
+        Binding(get: { nav.searchPath }, set: { nav.setPath($0, on: .search) })
+    }
+
+    /// The Search tab: the shared Search page at its root, and what a
+    /// result opens pushed on its own stack, so Back returns to the
+    /// results. A memory opens on the Projects tab, where Memories lives.
+    private var searchTab: some View {
+        NavigationStack(path: searchPath) {
+            searchRoot
+                .tabBarFollowsTheSelectedTab(otherwise: .visible)
+                .navigationTitle("Search")
+                .navigationDestination(for: String.self) {
+                    searchDestination($0).leadsBackToTheRoot(named: "Search")
+                }
+        }
+        .environment(\.chatNavigationPath, searchPath)
+        .alert("Couldn't open", isPresented: searchOpenErrorShown) {
+            Button("OK", role: .cancel) {}
+        } message: {
+            Text(searchOpenError ?? "")
+        }
+    }
+
+    @ViewBuilder private var searchRoot: some View {
+        if let globalSearch {
+            SearchTabView(viewModel: globalSearch, onOpen: { openSearchResult($0) },
+                          isShowing: nav.barTab == .search && nav.searchPath.isEmpty)
+        } else {
+            ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    var searchOpenErrorShown: Binding<Bool> {
+        Binding(get: { searchOpenError != nil }, set: { if !$0 { searchOpenError = nil } })
+    }
+
+    private func makeGlobalSearch() -> GlobalSearchViewModel {
+        GlobalSearchViewModel(searcher: deps.globalSearcher(for: session),
+                              chats: { [chatListVM] in chatListVM.allSummaries },
+                              resolver: deps.goToNumberResolver(for: session),
+                              openNumber: { nav.openNumberTarget($0) })
+    }
+
+    /// A Search row, opened the way the same thing opens elsewhere.
+    /// `replacingDetail`: the iPad's split shell, where a result replaces
+    /// what the detail column shows rather than pushing onto it; a number
+    /// that does not open leaves it as it was.
+    func openSearchResult(_ target: GlobalSearchTarget, replacingDetail: Bool = false) {
+        switch target {
+        case .number(let num):
+            Task { @MainActor in
+                if let message = await openNumber(num, replacingSearchDetail: replacingDetail) {
+                    searchOpenError = message
+                }
+            }
+        case .memory(let name):
+            // Memories lives under Projects; with Projects hidden there is
+            // nowhere to open one.
+            guard nav.missionsSupported else {
+                searchOpenError = "Memories aren't available on this journal."
+                return
+            }
+            nav.openMemories()
+            nav.openMemory(name)
+        case .conversation(let id):
+            openSearchConversation(id, replacingDetail: replacingDetail)
+        case .message(let convoID, let seq):
+            openSearchConversation(convoID, replacingDetail: replacingDetail)
+            // Only top-level chats get the in-conversation search bar; a
+            // subagent chat opens without one (see `ChatListView`).
+            // The field's own text, not the page's trimmed copy: a trailing
+            // space tells the chat's matcher the last word is finished.
+            guard let query = globalSearch?.query,
+                  !query.trimmingCharacters(in: .whitespaces).isEmpty,
+                  chatListVM.allSummaries.contains(where: { $0.id == convoID }) else { return }
+            let (chat, _) = vmCache.viewModels(for: convoID, deps: deps, session: session)
+            Task { await chat.beginChatSearch(query: query, startingAt: String(seq)) }
+        }
+    }
+
+    /// A conversation from Search. Replacing the detail with the chat it
+    /// already shows writes nothing, so the open chat is not remounted.
+    private func openSearchConversation(_ id: String, replacingDetail: Bool) {
+        if replacingDetail, nav.tab == .search {
+            nav.setPath([id], on: .search)
+        } else {
+            nav.openChat(id)
+        }
+    }
+
+    /// Every value the Search stack can carry. Hoisted out of `searchTab`
+    /// for CI's type-checker budget.
+    @ViewBuilder func searchDestination(_ value: String) -> some View {
+        if let item = ItemRoute(pathValue: value) {
+            ItemDetailHost(itemID: item.id, session: session,
+                           currentConvoID: ChatListView.currentChat(in: nav.searchPath),
+                           onOpenConversation: { nav.openConversationLink($0) },
+                           onOpenItem: { nav.push(ItemRoute(id: $0).pathValue, on: .search) })
+        } else if let mission = MissionRoute(pathValue: value) {
+            MissionRouteDestination(route: mission, session: session, deps: deps, vmCache: vmCache,
+                                    onOpenConversation: { nav.openConversationLink($0) },
+                                    onOpenItem: { nav.push(ItemRoute(id: $0).pathValue, on: .search) })
+        } else if let project = ProjectPageTarget(pathValue: value) {
+            ProjectRouteDestination(route: project, session: session, deps: deps, vmCache: vmCache,
+                                    onOpenConversation: { nav.openConversationLink($0) },
+                                    onOpenItem: { nav.push(ItemRoute(id: $0).pathValue, on: .search) },
+                                    onOpenMission: { nav.push(MissionRoute(id: $0).pathValue, on: .search) })
+        } else {
+            ChatDestinationView(id: value, summary: summary(for: value), vmCache: vmCache)
+        }
+    }
+}
+
+/// The swipe between tabs on a tab's root view (`AppShellView.rootSwipe`).
+/// Where the drag started is read at its first change, before the row
+/// itself moves or is archived away.
+///
+/// Its own modifier, so a drag's bookkeeping redraws this modifier alone.
+/// Kept on the shell, the start of every drag and its end re-ran the
+/// shell's body, and with it every row of the list being scrolled: the
+/// For you list dropped frames each time a scroll began.
+struct RootSwipe: ViewModifier {
+    let zones: RowSwipeZones
+    let onSwipe: (CGSize, _ startedOnTrailingRowSwipe: Bool) -> Void
+
+    /// Where the drag being followed started, and whether that was on a
+    /// row with a trailing swipe; `nil` between drags.
+    @State private var start: (point: CGPoint, onRow: Bool)?
+    /// True while a drag is followed. Its reset at the end of every drag,
+    /// cancelled ones included (a drag the list takes over may end without
+    /// `onEnded`), clears `start`.
+    @GestureState private var inProgress = false
+
+    func body(content: Content) -> some View {
+        content
+            .simultaneousGesture(gesture)
+            // A drag over, ended or cancelled: forget where it started.
+            // Next turn, so an `onEnded` in the same pass still reads it.
+            .onChange(of: inProgress) { _, inProgress in
+                if !inProgress { DispatchQueue.main.async { start = nil } }
+            }
+    }
+
+    private var gesture: some Gesture {
+        DragGesture(minimumDistance: 20, coordinateSpace: .global)
+            .updating($inProgress) { _, inProgress, _ in inProgress = true }
+            .onChanged { v in
+                if start?.point != v.startLocation {
+                    start = (v.startLocation, zones.contains(v.startLocation))
+                }
+            }
+            .onEnded { v in
+                let onRow = start?.point == v.startLocation
+                    ? start?.onRow ?? false
+                    : zones.contains(v.startLocation)
+                start = nil
+                onSwipe(v.translation, onRow)
+            }
     }
 }

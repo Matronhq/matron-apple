@@ -5,8 +5,8 @@ import MatronJournal
 
 /// Top-level Mac navigation entries (app shell, spec §5), top to bottom.
 /// The Coordinator is an entry here (its own page, ⌘1) —
-/// and the only way to it. Memories (spec 2026-09-27 memories) is last so
-/// ⌘1…⌘4 keep their entries. The user's pinned desk
+/// and the only way to it. Memories (spec 2026-09-27 memories) and Boxes
+/// come last so ⌘1…⌘4 keep their entries. The user's pinned desk
 /// chats (journal "Pinned desk chats") are `.desk` entries drawn under the
 /// Coordinator, each a full-width page like the Coordinator's.
 enum MacNav: Hashable {
@@ -15,12 +15,13 @@ enum MacNav: Hashable {
     case decisions
     case conversations
     case memories
+    case boxes
     /// A pinned desk chat's page, by its conversation id.
     case desk(String)
 
     /// The fixed entries, top to bottom (desks are drawn among them, under
     /// the Coordinator).
-    static let allCases: [MacNav] = [.coordinator, .missions, .decisions, .conversations, .memories]
+    static let allCases: [MacNav] = [.coordinator, .missions, .decisions, .conversations, .memories, .boxes]
 
     var deskID: String? {
         if case .desk(let id) = self { return id }
@@ -37,6 +38,7 @@ enum MacNav: Hashable {
         case .decisions: return "For you"
         case .conversations: return "Conversations"
         case .memories: return "Memories"
+        case .boxes: return "Boxes"
         case .desk: return "Pinned chat"
         }
     }
@@ -48,6 +50,7 @@ enum MacNav: Hashable {
         case .decisions: return "tray"
         case .conversations: return "bubble.left.and.bubble.right"
         case .memories: return "brain"
+        case .boxes: return "server.rack"
         case .desk: return "pin"
         }
     }
@@ -79,10 +82,12 @@ struct MacNavColumn: View {
     var successorHints: [String: String] = [:]
     /// A pin entry's menu.
     var onPinAction: ((MacPinAction) -> Void)? = nil
-    /// Opens the window's "Go to Number" field (Go ▸ Go to Number…, ⌘J).
-    /// The button sits at the foot of the column — the one part of the
-    /// sidebar every page shows; `nil` draws none.
-    var onGoToNumber: (() -> Void)? = nil
+    /// Opens the window's Search page in the main column (Go ▸ Search…,
+    /// ⌘K or ⌘J). The entry sits at the foot of the column — the one part
+    /// of the sidebar every page shows; `nil` draws none.
+    var onSearch: (() -> Void)? = nil
+    /// The Search page is the one on screen: its entry is drawn selected.
+    var searchShown: Bool = false
 
     static let width: CGFloat = 72
 
@@ -111,8 +116,8 @@ struct MacNavColumn: View {
                 }
             }
             Spacer(minLength: 0)
-            if let onGoToNumber {
-                goToNumberButton(onGoToNumber)
+            if let onSearch {
+                searchEntry(onSearch)
             }
         }
         .padding(.top, 8)
@@ -168,27 +173,31 @@ struct MacNavColumn: View {
                 .accessibilityIdentifier("nav.\(entry.title.lowercased())")
     }
 
-    /// Not an entry (it selects nothing): smaller than one, and never
-    /// tinted as selected.
-    private func goToNumberButton(_ action: @escaping () -> Void) -> some View {
+    /// Search: not one of `MacNav`'s entries (it is a page over whichever
+    /// entry is selected), drawn smaller at the foot and tinted while its
+    /// page is on screen.
+    private func searchEntry(_ action: @escaping () -> Void) -> some View {
         Button(action: action) {
             VStack(spacing: 2) {
-                Image(systemName: "number")
+                Image(systemName: "magnifyingglass")
                     .font(.system(size: 15, weight: .medium))
                     .frame(height: 20)
-                Text("Go to")
+                Text("Search")
                     .font(.caption2)
                     .lineLimit(1)
             }
             .frame(width: Self.width - 12, height: 40)
-            .foregroundStyle(Color.secondary)
+            .background(searchShown ? Color.accentColor.opacity(0.18) : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 8))
+            .foregroundStyle(searchShown ? Color.accentColor : Color.secondary)
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
         .padding(.bottom, 8)
-        .help("Go to Number… (⌘J)")
-        .accessibilityLabel("Go to Number")
-        .accessibilityIdentifier("nav.goto-number")
+        .help("Search (⌘K)")
+        .accessibilityLabel("Search")
+        .accessibilityAddTraits(searchShown ? .isSelected : [])
+        .accessibilityIdentifier("nav.search")
     }
 
     /// A pinned desk chat: its glyph, its label beneath (the full label in

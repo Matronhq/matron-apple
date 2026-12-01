@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// One established, authenticated socket. Create via `establish`, consume
 /// `frames()` until it throws, then let the sync engine reconnect — a
@@ -7,16 +8,30 @@ public struct JournalConnection: Sendable {
     private let socket: any WebSocketConnection
     /// The Coordinator the journal reported in this connection's `hello_ok`.
     public let coordinatorHello: HelloCoordinator
+    /// `hello_ok.archive`: `nil` from a journal that does not sync the
+    /// archive, or when the hello did not ask (`archiveSince` nil).
+    public let archiveHello: ArchiveDelta?
+    /// The scope the journal gave this socket (`hello_ok.sync`); `nil` from
+    /// a journal that predates sync scopes, which always sends everything.
+    public let syncHello: SyncScope?
+    /// Tells this connection from whichever one later replaces it.
+    let id = UUID()
 
-    private init(socket: any WebSocketConnection, coordinatorHello: HelloCoordinator) {
+    private init(socket: any WebSocketConnection, coordinatorHello: HelloCoordinator, archiveHello: ArchiveDelta?,
+                 syncHello: SyncScope?) {
         self.socket = socket
         self.coordinatorHello = coordinatorHello
+        self.archiveHello = archiveHello
+        self.syncHello = syncHello
     }
 
     /// A nil `cursor` asks for a live-only connection: no replay of what
     /// came before, for a caller that is here to send rather than to sync.
+    /// `archiveSince` asks for the archive changes since that cursor, and
+    /// `sync` names the scope.
     public static func establish(
         connector: any WebSocketConnecting, wsURL: URL, token: String, cursor: Int64?,
+        archiveSince: Int64? = nil, sync: SyncScope? = nil,
         handshakeTimeout: Duration = .seconds(15)
     ) async throws -> (connection: JournalConnection, headSeq: Int64) {
         let socket = try await connector.connect(to: wsURL)
@@ -33,17 +48,22 @@ public struct JournalConnection: Sendable {
         }
         defer { watchdog.cancel() }
         do {
-            try await socket.sendText(ClientOp.hello(token: token, cursor: cursor).encoded())
+            try await socket.sendText(ClientOp.hello(token: token, cursor: cursor, archiveSince: archiveSince, sync: sync).encoded())
             while true {
                 let text = try await socket.receiveText()
                 guard let frame = ServerFrame.decode(text) else { continue }
                 switch frame {
-                case .helloOK(let headSeq, let coordinator):
-                    return (JournalConnection(socket: socket, coordinatorHello: coordinator), headSeq)
+                case .helloOK(let headSeq, let coordinator, let archive, let sync):
+                    return (JournalConnection(socket: socket, coordinatorHello: coordinator,
+                                              archiveHello: archive, syncHello: sync), headSeq)
                 case .error(let code, _, _, _):
-                    throw code == "auth"
-                        ? JournalConnectionError.authRejected
-                        : JournalConnectionError.badHandshake
+                    switch code {
+                    case "auth": throw JournalConnectionError.authRejected
+                    case "account_locked":
+                        let obj = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
+                        throw JournalConnectionError.accountLocked(AccountLock.decode(obj ?? [:]))
+                    default: throw JournalConnectionError.badHandshake
+                    }
                 default:
                     throw JournalConnectionError.badHandshake
                 }
@@ -73,6 +93,11 @@ public struct JournalConnection: Sendable {
                         let text = try await socket.receiveText()
                         if let frame = ServerFrame.decode(text) {
                             continuation.yield(frame)
+                            // A `device_meta` frame also carries the box's
+                            // lock state.
+                            if case .deviceMeta = frame, let lock = ServerFrame.boxLock(inDeviceMeta: text) {
+                                continuation.yield(lock)
+                            }
                         }
                     }
                     continuation.finish(throwing: CancellationError())
@@ -91,8 +116,35 @@ public struct JournalConnection: Sendable {
         try await socket.sendText(op.encoded())
     }
 
-    public func ping() async throws {
-        try await socket.ping()
+    /// One liveness round-trip, given up on after `timeout`. The transport's
+    /// pong handler may not fire for minutes on a black-holed socket and a
+    /// ping cannot observe cancellation, so the wait is raced rather than
+    /// cancelled: a timeout returns at once and the ping is left to finish
+    /// when the socket is closed.
+    public func ping(timeout: Duration) async throws {
+        let socket = self.socket
+        let finished = OSAllocatedUnfairLock(initialState: false)
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            @Sendable func finish(_ result: Result<Void, Error>) {
+                let first = finished.withLock { done -> Bool in
+                    defer { done = true }
+                    return !done
+                }
+                if first { continuation.resume(with: result) }
+            }
+            Task {
+                do {
+                    try await socket.ping()
+                    finish(.success(()))
+                } catch {
+                    finish(.failure(error))
+                }
+            }
+            Task {
+                try? await Task.sleep(for: timeout)
+                finish(.failure(JournalConnectionError.pingTimeout))
+            }
+        }
     }
 
     public func close() {

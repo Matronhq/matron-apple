@@ -3,14 +3,11 @@ import MatronJournal
 import MatronModels
 
 public enum JournalChatError: Error, LocalizedError, Equatable {
-    case creationNotSupported
     case mediaNotSupported
     case invalidPromptReference(String)
 
     public var errorDescription: String? {
         switch self {
-        case .creationNotSupported:
-            return "Creating conversations from the app needs server support (convo_create) — coming soon."
         case .mediaNotSupported:
             return "Attachments need the server's /media endpoint — coming soon."
         case .invalidPromptReference(let id):
@@ -33,6 +30,31 @@ public final class JournalChatService: ChatService, @unchecked Sendable {
     }
 
     public func chatSummaries() -> AsyncThrowingStream<[ChatSummary], Error> {
+        summaries(of: { store in store.conversationsStream() })
+    }
+
+    public func archivedChatSummaries() -> AsyncStream<[ChatSummary]> {
+        let upstream = summaries(of: { store in store.archivedConversationsStream() })
+        return AsyncStream { continuation in
+            let task = Task {
+                do {
+                    for try await snapshot in upstream { continuation.yield(snapshot) }
+                } catch {}
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    public func setArchived(_ roomIDs: [String], archived: Bool) async {
+        await engine.archive.setArchived(roomIDs, archived: archived)
+    }
+
+    /// Summaries of the rows `records` streams: the chat list's or the
+    /// Archived list's, with their box chips and needs-you counts.
+    private func summaries(
+        of records: @escaping @Sendable (JournalStore) -> AsyncStream<[ConversationRecord]>
+    ) -> AsyncThrowingStream<[ChatSummary], Error> {
         let store = store
         let interval = coalesceInterval
         return AsyncThrowingStream { continuation in
@@ -50,7 +72,7 @@ public final class JournalChatService: ChatService, @unchecked Sendable {
             let inputs = SummaryInputs()
             let (signal, signalCont) = AsyncStream<Void>.makeStream(bufferingPolicy: .bufferingNewest(1))
             let producer = Task {
-                for await records in store.conversationsStream() {
+                for await records in records(store) {
                     inputs.setRecords(records)
                     signalCont.yield(())
                 }
@@ -84,6 +106,9 @@ public final class JournalChatService: ChatService, @unchecked Sendable {
                 }
             }
             let consumer = Task {
+                // The last snapshot's summaries by id, so an unchanged row
+                // goes out as the same instance; see `carryingOver`.
+                var previous: [String: ChatSummary] = [:]
                 for await _ in signal {
                     guard let records = inputs.records else { continue }
                     // The roster observation delivers its first value on a
@@ -102,10 +127,13 @@ public final class JournalChatService: ChatService, @unchecked Sendable {
                     let boxLetters = SessionTag.boxLetters(
                         for: boxNames, overrides: roster.tagChars)
                     let needsUser = inputs.needsUser
-                    continuation.yield(records.map {
+                    let summaries = records.map {
                         Self.summary(from: $0, boxNames: boxNames, boxLetters: boxLetters,
                                      needsUser: needsUser[$0.id] ?? 0)
-                    })
+                    }
+                    let carried = Self.carryingOver(summaries, from: previous)
+                    previous = Dictionary(carried.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                    continuation.yield(carried)
                     try? await Task.sleep(for: interval)
                 }
                 continuation.finish()
@@ -119,9 +147,24 @@ public final class JournalChatService: ChatService, @unchecked Sendable {
         }
     }
 
+    /// `summaries` with each one equal to its row in `previous` swapped for
+    /// that earlier instance. Done here, off the main actor: the chat list
+    /// compares every row of each snapshot with the last on the main
+    /// actor, and a carried-over row compares as a pointer check instead
+    /// of field by field.
+    static func carryingOver(_ summaries: [ChatSummary], from previous: [String: ChatSummary]) -> [ChatSummary] {
+        guard !previous.isEmpty else { return summaries }
+        return summaries.map { summary in
+            if let earlier = previous[summary.id], earlier == summary { return earlier }
+            return summary
+        }
+    }
+
     /// `boxNames` is the id → name map of the user's agent boxes. The chip
     /// gate lives here: fewer than two boxes means no chip on any row.
-    static func summary(from record: ConversationRecord, boxNames: [Int64: String], boxLetters: [Int64: String] = [:], needsUser: Int = 0) -> ChatSummary {
+    /// Public for the Mac's AppKit sidebar, which maps the chat-list
+    /// index's rows itself.
+    public static func summary(from record: ConversationRecord, boxNames: [Int64: String], boxLetters: [Int64: String] = [:], needsUser: Int = 0) -> ChatSummary {
         let activityMS = record.lastActivityTS ?? (record.createdAt > 0 ? record.createdAt : nil)
         // The bridge bakes a `[bc] ` session short into earned titles —
         // peel it off so rows show the clean title and restyle the short
@@ -202,25 +245,18 @@ public final class JournalChatService: ChatService, @unchecked Sendable {
         }
     }
 
-    public func createChat(with botID: String) async throws -> String {
-        throw JournalChatError.creationNotSupported
-    }
-
-    public func refresh() async throws {
-        try await engine.waitUntilReady()
-    }
-
     public func forceSnapshot() async throws {
         await engine.refreshSummaries()
     }
 
-    public func mute(roomID: String) async throws {
-        try store.setMuted(true, convoID: roomID)
+    public func listDidAppear(_ token: UUID) async {
+        await engine.chatListAppeared(token)
     }
 
-    public func leave(roomID: String) async throws {
-        try store.setHidden(true, convoID: roomID)
+    public func listDidDisappear(_ token: UUID) async {
+        await engine.chatListDisappeared(token)
     }
+
 }
 
 /// Latest value from each of the two observations feeding `chatSummaries()`,

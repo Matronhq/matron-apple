@@ -8,7 +8,17 @@ import MatronModels
 // responses (ItemsSync, a later task), never from the event log — the
 // `item` marker event is only an invalidation signal.
 
-private let itemsEncoder = JSONEncoder()
+/// Sorted keys, so one value always encodes to the same text: without it
+/// the key order of an encoded object (an attachment, a link, a handover)
+/// can differ from one encoding to the next, and `upsertItems` then saw a
+/// changed column in an unchanged item and rewrote the row, so every
+/// refresh page rewrote every item with one, and every item observation
+/// and the change feed fired for it.
+private let itemsEncoder: JSONEncoder = {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    return encoder
+}()
 private let itemsDecoder = JSONDecoder()
 
 /// `TrackerItem.createdAt`/`updatedAt` and `TrackerComment.createdAt` are
@@ -76,6 +86,21 @@ public struct ItemRecord: Codable, FetchableRecord, PersistableRecord, Equatable
     /// Nullable: added by the `item_handover` migration — an item cached
     /// before it shows no offer until its next fetch.
     public var handoverJson: String?
+    /// The contributor who filed the item, as JSON; `nil` for the user's
+    /// own items. Nullable: added by the `item_contributor` migration.
+    public var contributorJson: String?
+    /// The box that filed the item. Nullable: added by the
+    /// `item_device_name` migration.
+    public var deviceName: String?
+    /// Step-up mark and subject. Nullable: added by the `item_step_up`
+    /// migration; `nil` reads as not step-up.
+    public var stepUp: Bool?
+    public var subjectJson: String?
+    /// Multi-select mark and every label of the latest answer. Nullable:
+    /// added by the `item_multi_select` migration; `nil` reads as a
+    /// one-tap list whose answer is `chosen_action` alone.
+    public var multiSelect: Bool?
+    public var chosenActionsJson: String?
 
     enum CodingKeys: String, CodingKey {
         case id, num, kind, state, resolution, awaiting, rank, title, body, supersedes
@@ -89,6 +114,12 @@ public struct ItemRecord: Codable, FetchableRecord, PersistableRecord, Equatable
         case lastUserInputAt = "last_user_input_at"
         case workingJson = "working_json"
         case handoverJson = "handover_json"
+        case contributorJson = "contributor_json"
+        case deviceName = "device_name"
+        case stepUp = "step_up"
+        case subjectJson = "subject_json"
+        case multiSelect = "multi_select"
+        case chosenActionsJson = "chosen_actions_json"
     }
 
     public init(_ i: TrackerItem) {
@@ -104,6 +135,12 @@ public struct ItemRecord: Codable, FetchableRecord, PersistableRecord, Equatable
         lastUserInputAt = ms(i.lastUserInputAt)
         workingJson = i.working.map { enc(StoredItemWorking(launch: StoredItemWorking.launch, working: $0)) }
         handoverJson = i.handover.map { enc($0) }
+        contributorJson = i.contributor.map { enc($0) }
+        deviceName = i.deviceName
+        stepUp = i.stepUp ? true : nil
+        subjectJson = i.subject.map { enc($0) }
+        multiSelect = i.multiSelect ? true : nil
+        chosenActionsJson = i.chosenActions.count > 1 || i.chosenActions.first != i.chosenAction ? enc(i.chosenActions) : nil
     }
 
     public var item: TrackerItem {
@@ -119,7 +156,11 @@ public struct ItemRecord: Codable, FetchableRecord, PersistableRecord, Equatable
                     originConvoTitle: originConvoTitle, lastUserInputAt: date(lastUserInputAt),
                     working: workingJson.flatMap { dec($0, StoredItemWorking.self) }
                         .flatMap { $0.launch == StoredItemWorking.launch ? $0.working : nil },
-                    handover: handoverJson.flatMap { dec($0, ItemHandover.self) })
+                    handover: handoverJson.flatMap { dec($0, ItemHandover.self) },
+                    contributor: contributorJson.flatMap { dec($0, Contributor.self) },
+                    deviceName: deviceName,
+                    stepUp: stepUp ?? false, subject: subjectJson.flatMap { dec($0, [String: String].self) },
+                    multiSelect: multiSelect ?? false, chosenActions: chosenActionsJson.flatMap { dec($0, [String].self) })
     }
 }
 
@@ -141,6 +182,9 @@ public struct ItemCommentRecord: Codable, FetchableRecord, PersistableRecord, Eq
         var from: Snap?; var to: Snap?; var action: String?
         var actions: [String]?; var chosenAction: String?; var replyTo: String?
         var deviceName: String?; var convoID: String?; var convoTitle: String?
+        var contributor: Contributor?; var attribution: String?; var replaces: String?
+        var stepUp: Bool?; var subject: [String: String]?; var signedKeyID: String?
+        var multiSelect: Bool?; var chosenActions: [String]?; var selected: [String]?
     }
     private struct Snap: Codable { var state: String?; var resolution: String?; var awaiting: String? }
 
@@ -148,11 +192,19 @@ public struct ItemCommentRecord: Codable, FetchableRecord, PersistableRecord, Eq
         id = c.id; itemId = c.itemID; author = c.author.rawValue; deviceId = c.deviceID; kind = c.kind.rawValue
         body = c.body; attachmentsJson = enc(c.attachments); createdAt = ms(c.createdAt)
         if c.statusFrom != nil || c.statusTo != nil || c.action != nil || !c.actions.isEmpty || c.chosenAction != nil || c.replyTo != nil
-            || c.deviceName != nil || c.convoID != nil || c.convoTitle != nil {
+            || c.deviceName != nil || c.convoID != nil || c.convoTitle != nil
+            || c.contributor != nil || c.attribution != nil || c.replaces != nil
+            || c.stepUp || c.subject != nil || c.signedKeyID != nil
+            || c.multiSelect || !c.selected.isEmpty || c.chosenActions != (c.chosenAction.map { [$0] } ?? []) {
             let snap = { (s: TrackerItem.StatusSnapshot?) in s.map { Snap(state: $0.state?.rawValue, resolution: $0.resolution?.rawValue, awaiting: $0.awaiting?.rawValue) } }
             metaJson = enc(Meta(from: snap(c.statusFrom), to: snap(c.statusTo), action: c.action,
                                 actions: c.actions.isEmpty ? nil : c.actions, chosenAction: c.chosenAction, replyTo: c.replyTo,
-                                deviceName: c.deviceName, convoID: c.convoID, convoTitle: c.convoTitle))
+                                deviceName: c.deviceName, convoID: c.convoID, convoTitle: c.convoTitle,
+                                contributor: c.contributor, attribution: c.attribution, replaces: c.replaces,
+                                stepUp: c.stepUp ? true : nil, subject: c.subject, signedKeyID: c.signedKeyID,
+                                multiSelect: c.multiSelect ? true : nil,
+                                chosenActions: c.chosenActions == (c.chosenAction.map { [$0] } ?? []) ? nil : c.chosenActions,
+                                selected: c.selected.isEmpty ? nil : c.selected))
         } else { metaJson = nil }
     }
 
@@ -167,7 +219,11 @@ public struct ItemCommentRecord: Codable, FetchableRecord, PersistableRecord, Eq
                               statusFrom: snap(meta?.from), statusTo: snap(meta?.to), createdAt: date(createdAt),
                               action: meta?.action, actions: meta?.actions ?? [], chosenAction: meta?.chosenAction,
                               replyTo: meta?.replyTo,
-                              deviceName: meta?.deviceName, convoID: meta?.convoID, convoTitle: meta?.convoTitle)
+                              deviceName: meta?.deviceName, convoID: meta?.convoID, convoTitle: meta?.convoTitle,
+                              contributor: meta?.contributor, attribution: meta?.attribution, replaces: meta?.replaces,
+                              stepUp: meta?.stepUp ?? false, subject: meta?.subject, signedKeyID: meta?.signedKeyID,
+                              multiSelect: meta?.multiSelect ?? false, chosenActions: meta?.chosenActions,
+                              selected: meta?.selected ?? [])
     }
 }
 
@@ -216,6 +272,11 @@ public struct ItemOutboxRecord: Codable, FetchableRecord, PersistableRecord, Equ
     /// while it is still waiting to send.
     public var commentAction: String? { commentPayload?["action"] as? String }
 
+    /// The labels a queued `comment` row ticks when it is a multi-select
+    /// answer (its payload's `selected`), or `nil` for every other row —
+    /// lets the detail view show the answer as chosen while it waits.
+    public var commentSelected: [String]? { commentPayload?["selected"] as? [String] }
+
     /// A queued `comment` row's text (its payload's `body`); `nil` for any
     /// other op or a payload that doesn't decode.
     public var commentBody: String? { commentPayload?["body"] as? String }
@@ -231,6 +292,10 @@ public struct ItemOutboxRecord: Codable, FetchableRecord, PersistableRecord, Equ
     /// every row that is not a tap.
     public var commentReplyTo: String? { commentPayload?["replyTo"] as? String }
 
+    /// The cancelled reply a queued reply is the edited version of (its
+    /// payload's `replaces`); `nil` for every other row.
+    public var commentReplaces: String? { commentPayload?["replaces"] as? String }
+
     private var commentPayload: [String: Any]? {
         guard op == "comment", let data = payloadJSON.data(using: .utf8) else { return nil }
         return try? JSONSerialization.jsonObject(with: data) as? [String: Any]
@@ -240,7 +305,7 @@ public struct ItemOutboxRecord: Codable, FetchableRecord, PersistableRecord, Equ
 extension JournalStore {
     /// `"<box name> · <title>"` when a conversation has a known, non-empty
     /// agent box name, else the title alone. The one place this formatting
-    /// happens — `conversationOriginLabels()` and `conversationOriginLabel(id:)`
+    /// happens — `conversationOriginLabels()` and `conversationOriginStream(id:)`
     /// both call it, so the list rows and the item-detail origin button can
     /// never drift apart on separator or fallback rule.
     private static func originLabel(title: String, agentName: String?) -> String {
@@ -317,18 +382,11 @@ extension JournalStore {
         return parts.isEmpty ? nil : parts.joined(separator: " \u{00B7} ")
     }
 
-    /// Same label as `conversationOriginLabels()`, for one conversation.
-    /// `nil` when the conversation is unknown or has an empty title, same
-    /// discipline as the map form.
-    public func conversationOriginLabel(id: String) throws -> String? {
-        try db.read { db in try Self.conversationOrigin(db, id: id).label }
-    }
-
-    /// One conversation as the item detail's owner row reads it (mission
-    /// 10570): whether this device has its row, and its origin label.
+    /// One conversation as the item detail's owner row reads it: whether
+    /// this device has its row, and its origin label.
     public struct ConversationOrigin: Equatable, Sendable {
         public let exists: Bool
-        /// `conversationOriginLabel(id:)`'s label: `nil` when unknown or
+        /// Same label as `conversationOriginLabels()`: `nil` when unknown or
         /// untitled.
         public let label: String?
         public init(exists: Bool, label: String?) { self.exists = exists; self.label = label }
@@ -339,7 +397,7 @@ extension JournalStore {
     /// turns into a link with its real label when the conversation syncs to
     /// this device after the item has opened.
     public func conversationOriginStream(id: String) -> AsyncStream<ConversationOrigin> {
-        let observation = ValueObservation.measuredTracking("conversationOriginStream", in: metrics) { db in try Self.conversationOrigin(db, id: id) }
+        let observation = ValueObservation.measuredTrackingConstantRegion("conversationOriginStream", in: metrics) { db in try Self.conversationOrigin(db, id: id) }
             .removeDuplicates()
         return Self.stream(observation, in: db)
     }
@@ -349,7 +407,7 @@ extension JournalStore {
     /// is a chat here to land on, and gains the tap when one syncs later.
     public func knownConversationIDsStream(among ids: Set<String>) -> AsyncStream<Set<String>> {
         let wanted = Array(ids)
-        let observation = ValueObservation.measuredTracking("knownConversationIDsStream", in: metrics) { db -> Set<String> in
+        let observation = ValueObservation.measuredTrackingConstantRegion("knownConversationIDsStream", in: metrics) { db -> Set<String> in
             guard !wanted.isEmpty else { return [] }
             let marks = Array(repeating: "?", count: wanted.count).joined(separator: ",")
             return Set(try String.fetchAll(db, sql: "SELECT id FROM conversation WHERE id IN (\(marks))",
@@ -392,32 +450,30 @@ extension JournalStore {
     /// copies of one item; an equal stamp still saves.
     public func upsertItems(_ items: [TrackerItem]) throws {
         guard !items.isEmpty else { return }
-        try metrics.measureWrite("upsertItems") {
-            try db.write { db in
-                for i in items {
-                    try self.throwIfSuspended()
-                    let record = ItemRecord(i)
-                    // The poll re-sends every item: an unchanged one writes
-                    // nothing, and a changed one writes only its changed
-                    // columns, so the item observations re-fetch only for
-                    // real changes.
-                    if let stored = try ItemRecord.fetchOne(db, key: record.id) {
-                        if stored.updatedAt > record.updatedAt { continue }
-                        try record.updateChanges(db, from: stored)
-                    } else {
-                        try record.insert(db)
-                    }
+        try metrics.measureWrite("upsertItems", on: db) { db in
+            for i in items {
+                try self.throwIfSuspended()
+                let record = ItemRecord(i)
+                // The poll re-sends every item: an unchanged one writes
+                // nothing (its JSON columns encode with sorted keys, so
+                // equal values are equal text), and a changed one
+                // writes only its changed columns, so the item
+                // observations and the change feed hear only of real
+                // changes.
+                if let stored = try ItemRecord.fetchOne(db, key: record.id) {
+                    if stored.updatedAt > record.updatedAt { continue }
+                    try record.updateChanges(db, from: stored)
+                } else {
+                    try record.insert(db)
                 }
             }
         }
     }
 
     public func replaceComments(itemID: String, _ comments: [TrackerComment]) throws {
-        try metrics.measureWrite("replaceComments") {
-            try db.write { db in
-                try ItemCommentRecord.filter(Column("item_id") == itemID).deleteAll(db)
-                for c in comments { try ItemCommentRecord(c).insert(db) }
-            }
+        try metrics.measureWrite("replaceComments", on: db) { db in
+            try ItemCommentRecord.filter(Column("item_id") == itemID).deleteAll(db)
+            for c in comments { try ItemCommentRecord(c).insert(db) }
         }
     }
 
@@ -430,7 +486,7 @@ extension JournalStore {
     /// `drainOnce` comment case.
     public func insertComments(_ comments: [TrackerComment]) throws {
         guard !comments.isEmpty else { return }
-        try db.write { db in for c in comments { try ItemCommentRecord(c).save(db) } }
+        try metrics.measureWrite("insertComments", on: db) { db in for c in comments { try ItemCommentRecord(c).save(db) } }
     }
 
     public func item(id: String) throws -> TrackerItem? {
@@ -464,14 +520,45 @@ extension JournalStore {
         try db.read { db in try Self.itemsRequest(scope).fetchAll(db).map(\.item) }
     }
 
-    public func itemsStream(scope: ItemsScope) -> AsyncStream<[TrackerItem]> {
-        let name: StaticString = scope == .all ? "itemsStream.all" : "itemsStream.convo"
-        let observation = ValueObservation.measuredTracking(name, in: metrics) { db in try Self.itemsRequest(scope).fetchAll(db).map(\.item) }
-        return Self.stream(observation, in: db)
+    /// The open items awaiting the user, newest update first — the top of
+    /// the For you list. Served by the `item_state_rank` index, so it reads
+    /// the open rows only: at launch it returns long before a read of
+    /// every item would.
+    public func needsUserItems() throws -> [TrackerItem]? {
+        try db.read { db in
+            try ItemRecord
+                .filter(Column("state") == ItemState.open.rawValue && Column("awaiting") == ItemAwaiting.user.rawValue)
+                .order(Column("updated_at").desc)
+                .fetchAll(db).map(\.item)
+        }
+    }
+
+    /// The items panel's sections (`ItemsIndexSections`) over every item
+    /// (`.all`: the For you list) or over one conversation's (`.convo`: a
+    /// chat's pane), served by the store's `ItemsIndex`: delivered on the
+    /// main queue when first subscribed, then again each time an item
+    /// write changes one of them. A write in another conversation does not
+    /// re-deliver a conversation's sections.
+    public func itemSectionsStream(scope: ItemsScope) -> AsyncStream<ItemsIndexSections> {
+        switch scope {
+        case .all: return itemsIndex.sectionsStream()
+        case .convo(let id): return itemsIndex.sectionsStream(origin: id)
+        }
+    }
+
+    /// The For you list (the app-wide `needsYou` and `decided` sections,
+    /// in that order) as `ListUpdate`s, each with the items of its new
+    /// state, served by the store's `ItemsIndex`: a reset when first
+    /// subscribed, then one update per change of either section, on the
+    /// main queue. Applied in order, the updates reproduce those sections
+    /// of `itemSectionsStream(scope: .all)`. For a list host that edits
+    /// only the rows that changed.
+    public func forYouUpdatesStream() -> AsyncStream<ListPublication<TrackerItem, String>> {
+        itemsIndex.forYouUpdatesStream()
     }
 
     public func itemStream(id: String) -> AsyncStream<TrackerItem?> {
-        let observation = ValueObservation.measuredTracking("itemStream", in: metrics) { db in try ItemRecord.fetchOne(db, key: id)?.item }
+        let observation = ValueObservation.measuredTrackingConstantRegion("itemStream", in: metrics) { db in try ItemRecord.fetchOne(db, key: id)?.item }
         return Self.stream(observation, in: db)
     }
 
@@ -485,15 +572,65 @@ extension JournalStore {
         }
     }
 
+    /// Live thread of one item, in `comments(itemID:)`'s order, served
+    /// from the change feed: the item's comments are read once, on
+    /// subscribing (and again after a reset), and every later commit's
+    /// comment rows are applied without a read, so a comment on another
+    /// item costs this thread nothing.
     public func commentsStream(itemID: String) -> AsyncStream<[TrackerComment]> {
-        let observation = ValueObservation.measuredTracking("commentsStream", in: metrics) { db in
-            try ItemCommentRecord.filter(Column("item_id") == itemID).order(Column("created_at"), Column("id")).fetchAll(db).map(\.comment)
-        }
-        return Self.stream(observation, in: db)
+        feedCommentsStream(itemID: itemID)
     }
 
-    public func itemsMaxUpdatedAt() throws -> Date? {
-        try db.read { db in date(try Int64.fetchOne(db, sql: "SELECT MAX(updated_at) FROM item")) }
+    /// `commentsStream(itemID:)` from the change feed. The snapshot (the
+    /// thread's rows by rowid) is read on the writer in the registration
+    /// turn, timed as `commentsFeed`; each later change set's rows are
+    /// applied in commit order: an upserted rowid joins the thread when
+    /// its row is this item's and leaves it otherwise (a reused rowid), a
+    /// deleted one leaves it. Delivers the first thread, then only a
+    /// thread that differs from the last one delivered.
+    func feedCommentsStream(itemID: String) -> AsyncStream<[TrackerComment]> {
+        let metrics = self.metrics
+        let feed = changes(tables: .comment) { db in
+            try metrics.measureFetch("commentsFeed") { try StoreChangeFeed.commentRows(db, itemID: itemID) }
+        }
+        return AsyncStream(bufferingPolicy: .unbounded) { continuation in
+            let task = Task {
+                var rows: [Int64: ItemCommentRecord] = [:]
+                var last: [TrackerComment]?
+                for await event in feed {
+                    switch event {
+                    case .snapshot(let snapshot):
+                        rows = Dictionary(snapshot, uniquingKeysWith: { _, new in new })
+                    case .changes(let set):
+                        var touched = false
+                        for rowid in set.comments.deleted where rows.removeValue(forKey: rowid) != nil {
+                            touched = true
+                        }
+                        for (rowid, row) in set.comments.upserted {
+                            if row.itemId == itemID {
+                                touched = true
+                                rows[rowid] = row
+                            } else if rows.removeValue(forKey: rowid) != nil {
+                                touched = true
+                            }
+                        }
+                        guard touched else { continue }
+                    }
+                    let thread = rows.values.sorted(by: Self.threadOrder).map(\.comment)
+                    guard thread != last else { continue }
+                    last = thread
+                    continuation.yield(thread)
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// `ORDER BY created_at, id`, the id in SQLite's binary collation.
+    private static func threadOrder(_ a: ItemCommentRecord, _ b: ItemCommentRecord) -> Bool {
+        if a.createdAt != b.createdAt { return a.createdAt < b.createdAt }
+        return a.id.utf8.lexicographicallyPrecedes(b.id.utf8)
     }
 
     /// The persisted refresh watermark for this scope, or `nil` if it has
@@ -518,14 +655,14 @@ extension JournalStore {
     }
 
     public func setItemsLastUserInputBackfilled(_ done: Bool) throws {
-        try db.write { db in
+        try metrics.measureWrite("setItemsLastUserInputBackfilled", on: db) { db in
             try db.execute(sql: "INSERT INTO meta(key, value) VALUES('items_last_user_input_backfilled', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                            arguments: [done ? 1 : 0])
         }
     }
 
     public func setItemsWatermark(_ value: Date, scope: ItemsScope) throws {
-        try db.write { db in
+        try metrics.measureWrite("setItemsWatermark", on: db) { db in
             let msValue: Int64 = ms(value)
             try db.execute(
                 sql: "INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
@@ -544,7 +681,7 @@ extension JournalStore {
     public func needsUserCounts() throws -> [String: Int] { try db.read(Self.needsUserCountsQuery) }
 
     public func needsUserCountsStream() -> AsyncStream<[String: Int]> {
-        Self.stream(ValueObservation.measuredTracking("needsUserCountsStream", in: metrics, Self.needsUserCountsQuery), in: db)
+        itemsIndex.needsUserCountsStream()
     }
 
     /// `onConflict: .ignore` mirrors the text-message outbox
@@ -555,7 +692,7 @@ extension JournalStore {
     /// Several rows in one transaction — one reply split into batches is
     /// queued whole or not at all.
     public func itemOutboxInsert(_ recs: [ItemOutboxRecord]) throws {
-        try db.write { db in for rec in recs { try rec.insert(db, onConflict: .ignore) } }
+        try metrics.measureWrite("itemOutboxInsert", on: db) { db in for rec in recs { try rec.insert(db, onConflict: .ignore) } }
     }
     /// The rows the drain should try, oldest first: everything not refused.
     public func itemOutboxPending() throws -> [ItemOutboxRecord] {
@@ -565,7 +702,7 @@ extension JournalStore {
         try db.read { db in try ItemOutboxRecord.filter(Column("item_id") == itemID).order(Column("created_at"), Column("local_id")).fetchAll(db) }
     }
     public func itemOutboxStream(itemID: String) -> AsyncStream<[ItemOutboxRecord]> {
-        Self.stream(ValueObservation.measuredTracking("itemOutboxStream", in: metrics) { db in
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("itemOutboxStream", in: metrics) { db in
             try ItemOutboxRecord.filter(Column("item_id") == itemID).order(Column("created_at"), Column("local_id")).fetchAll(db)
         }, in: db)
     }
@@ -576,12 +713,12 @@ extension JournalStore {
     /// decodes each row's payload JSON itself and filters by scope, since
     /// this store-level stream has no notion of `ItemsScope`.
     public func itemOutboxCreatesStream() -> AsyncStream<[ItemOutboxRecord]> {
-        Self.stream(ValueObservation.measuredTracking("itemOutboxCreatesStream", in: metrics) { db in
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("itemOutboxCreatesStream", in: metrics) { db in
             try ItemOutboxRecord.filter(Column("op") == "create").order(Column("created_at"), Column("local_id")).fetchAll(db)
         }, in: db)
     }
     public func itemOutboxMarkAttempt(localID: String, error: String?) throws {
-        try db.write { db in
+        try metrics.measureWrite("itemOutboxMarkAttempt", on: db) { db in
             try db.execute(sql: "UPDATE item_outbox SET attempts = attempts + 1, last_error = ? WHERE local_id = ?", arguments: [error, localID])
         }
     }
@@ -590,7 +727,7 @@ extension JournalStore {
     /// one transaction, so a later part can never be left to post on its
     /// own (its files must not arrive without the text, or out of order).
     public func itemOutboxReject(localID: String, reason: String, holdingLaterPartsWith heldReason: String, at: Int64) throws {
-        try db.write { db in
+        try metrics.measureWrite("itemOutboxReject", on: db) { db in
             guard let row = try ItemOutboxRecord.fetchOne(db, key: localID) else { return }
             try db.execute(sql: "UPDATE item_outbox SET rejected_at = ?, last_error = ? WHERE local_id = ?", arguments: [at, reason, localID])
             guard let itemID = row.itemID else { return }
@@ -606,7 +743,7 @@ extension JournalStore {
     /// Send now). Returns how many it released.
     @discardableResult
     public func itemOutboxReleaseRejected(itemID: String) throws -> Int {
-        try db.write { db in
+        try metrics.measureWrite("itemOutboxReleaseRejected", on: db) { db in
             try db.execute(sql: "UPDATE item_outbox SET rejected_at = NULL, last_error = NULL WHERE item_id = ? AND rejected_at IS NOT NULL",
                            arguments: [itemID])
             return db.changesCount
@@ -619,11 +756,11 @@ extension JournalStore {
         try db.read { db in try ItemOutboxRecord.exists(db, key: localID) }
     }
     public func itemOutboxDelete(localID: String) throws {
-        try db.write { db in _ = try ItemOutboxRecord.deleteOne(db, key: localID) }
+        try metrics.measureWrite("itemOutboxDelete", on: db) { db in _ = try ItemOutboxRecord.deleteOne(db, key: localID) }
     }
     /// Several rows in one transaction: all go, or none do.
     public func itemOutboxDelete(localIDs: [String]) throws {
-        try db.write { db in _ = try ItemOutboxRecord.deleteAll(db, keys: localIDs) }
+        try metrics.measureWrite("itemOutboxDelete", on: db) { db in _ = try ItemOutboxRecord.deleteAll(db, keys: localIDs) }
     }
 
     /// One transaction for a drained outbox row: the server's item (and
@@ -636,17 +773,17 @@ extension JournalStore {
     /// the response carries only the tap, and the button must not drop to
     /// unselected between the outbox row going and that refetch landing.
     public func commitOutboxResult(item: TrackerItem, comment: TrackerComment? = nil, deletingLocalID localID: String) throws {
-        try metrics.measureWrite("commitOutboxResult") {
-            try db.write { db in
-                try ItemRecord(item).save(db)
-                if let comment {
-                    try ItemCommentRecord(comment).save(db)
-                    if let label = comment.action, let asking = comment.replyTo {
-                        try Self.markChosen(db, itemID: comment.itemID, commentID: asking, label: label)
-                    }
+        try metrics.measureWrite("commitOutboxResult", on: db) { db in
+            try ItemRecord(item).save(db)
+            if let comment {
+                try ItemCommentRecord(comment).save(db)
+                if !comment.selected.isEmpty, let asking = comment.replyTo {
+                    try Self.markChosen(db, itemID: comment.itemID, commentID: asking, labels: comment.selected)
+                } else if let label = comment.action, let asking = comment.replyTo {
+                    try Self.markChosen(db, itemID: comment.itemID, commentID: asking, label: label)
                 }
-                _ = try ItemOutboxRecord.deleteOne(db, key: localID)
             }
+            _ = try ItemOutboxRecord.deleteOne(db, key: localID)
         }
     }
 
@@ -656,13 +793,27 @@ extension JournalStore {
     /// comment that isn't cached, belongs to another item, or doesn't
     /// offer the label is left alone: the next refetch is the truth.
     public func markCommentActionChosen(itemID: String, commentID: String, label: String) throws {
-        try db.write { db in try Self.markChosen(db, itemID: itemID, commentID: commentID, label: label) }
+        try metrics.measureWrite("markCommentActionChosen", on: db) { db in try Self.markChosen(db, itemID: itemID, commentID: commentID, label: label) }
     }
 
     private static func markChosen(_ db: Database, itemID: String, commentID: String, label: String) throws {
-        guard let asking = try ItemCommentRecord.fetchOne(db, key: commentID)?.comment,
-              asking.itemID == itemID, asking.actions.contains(label), asking.chosenAction != label else { return }
-        try ItemCommentRecord(asking.choosing(label)).save(db)
+        try markChosen(db, itemID: itemID, commentID: commentID, labels: [label])
+    }
+
+    /// Records `labels` as a multi-select answer on a cached asking comment
+    /// (`comment.selected` + `comment.reply_to` on a `commented` marker),
+    /// under the same rule as a tap: only a cached comment of that item
+    /// that offers every label.
+    public func markCommentSelectionChosen(itemID: String, commentID: String, labels: [String]) throws {
+        try metrics.measureWrite("markCommentSelectionChosen", on: db) { db in
+            try Self.markChosen(db, itemID: itemID, commentID: commentID, labels: labels)
+        }
+    }
+
+    private static func markChosen(_ db: Database, itemID: String, commentID: String, labels: [String]) throws {
+        guard !labels.isEmpty, let asking = try ItemCommentRecord.fetchOne(db, key: commentID)?.comment,
+              asking.itemID == itemID, labels.allSatisfy(asking.actions.contains), asking.chosenActions != labels else { return }
+        try ItemCommentRecord(asking.choosing(labels)).save(db)
     }
 
     /// Also invoked inline (not via this method — see its doc comment) from
@@ -670,7 +821,11 @@ extension JournalStore {
     /// point too so callers that only need the tracker cache cleared
     /// (without touching the event mirror) can call it directly.
     public func wipeItems() throws {
-        try db.write { db in
+        try metrics.measureWrite("wipeItems", on: db) { db in
+            // One reset of the items and their comments for the change
+            // feed, rather than a deletion per row: every reader of either
+            // reloads, and a reader of the conversations hears nothing.
+            self.changeFeed.markReset([.item, .comment])
             try ItemCommentRecord.deleteAll(db); try ItemRecord.deleteAll(db); try ItemOutboxRecord.deleteAll(db)
             // The cache is gone, so any persisted refresh watermark (fix
             // round 1) is stale too — clearing it forces the next refresh
@@ -683,10 +838,59 @@ extension JournalStore {
         }
     }
 
+    /// Every cached item's id with its `updated_at`: the candidate set for
+    /// `ItemsSync.reconcile()`, which drops the rows the journal no longer
+    /// serves to this user.
+    public func itemUpdatedAts() throws -> [String: Date] {
+        try db.read { db in
+            var out: [String: Date] = [:]
+            let rows = try Row.fetchCursor(db, sql: "SELECT id, updated_at FROM item")
+            while let row = try rows.next() {
+                let id: String = row["id"]
+                let stamp: Int64 = row["updated_at"]
+                out[id] = Date(timeIntervalSince1970: Double(stamp) / 1000)
+            }
+            return out
+        }
+    }
+
+    /// The items that still have a row waiting in the outbox. Such an item
+    /// is never removed by a reconcile: the row is the user's own unsent
+    /// work, and its drain reports its own outcome.
+    public func itemOutboxItemIDs() throws -> Set<String> {
+        try db.read { db in
+            Set(try String.fetchAll(db, sql: "SELECT DISTINCT item_id FROM item_outbox WHERE item_id IS NOT NULL"))
+        }
+    }
+
+    /// Removes items this user can no longer read (another person's shared
+    /// mission whose share ended, for one) together with their comment
+    /// threads. Row by row rather than a reset, so the change feed reports
+    /// exactly these rows as gone. An item that still has an outbox row is
+    /// skipped, checked inside the same transaction so an enqueue that
+    /// lands between the caller's read and this write is never orphaned.
+    /// Returns the ids actually removed.
+    @discardableResult
+    public func deleteItems(ids: [String]) throws -> [String] {
+        guard !ids.isEmpty else { return [] }
+        return try metrics.measureWrite("deleteItems", on: db) { db in
+            try self.throwIfSuspended()
+            let pending = Set(try String.fetchAll(
+                db, ItemOutboxRecord.filter(ids.contains(Column("item_id"))).select(Column("item_id"), as: String.self)))
+            let doomed = ids.filter { !pending.contains($0) }
+            guard !doomed.isEmpty else { return [] }
+            try ItemCommentRecord.filter(doomed.contains(Column("item_id"))).deleteAll(db)
+            let present = try String.fetchAll(
+                db, ItemRecord.filter(keys: doomed).select(Column("id"), as: String.self))
+            try ItemRecord.filter(keys: doomed).deleteAll(db)
+            return present
+        }
+    }
+
     /// The mission page's open items: awaiting-you first (that is the
     /// section the page leads with), then newest activity. Closed items are
     /// excluded — the page shows what is still outstanding.
-    private static func missionItemsRequest(_ missionID: String) -> SQLRequest<ItemRecord> {
+    static func missionItemsRequest(_ missionID: String) -> SQLRequest<ItemRecord> {
         SQLRequest<ItemRecord>(sql: """
             SELECT * FROM item
             WHERE mission_id = ? AND state = 'open'
@@ -699,7 +903,7 @@ extension JournalStore {
     }
 
     public func itemsStream(missionID: String) -> AsyncStream<[TrackerItem]> {
-        Self.stream(ValueObservation.measuredTracking("itemsStream.mission", in: metrics) { db in try Self.missionItemsRequest(missionID).fetchAll(db).map(\.item) }, in: db)
+        itemsIndex.openItemsStream(missionID: missionID)
     }
 
     /// A mission's closed items, most recently closed first, at most
@@ -711,7 +915,7 @@ extension JournalStore {
     /// re-points its items server-side with only an `updated_at` bump, so a
     /// page that needs them current must run that list refresh itself
     /// (`MissionDetailViewModel.start()` does, when given one).
-    private static func missionClosedItemsRequest(_ missionID: String, limit: Int) -> SQLRequest<ItemRecord> {
+    static func missionClosedItemsRequest(_ missionID: String, limit: Int) -> SQLRequest<ItemRecord> {
         SQLRequest<ItemRecord>(sql: """
             SELECT * FROM item
             WHERE mission_id = ? AND state = 'closed'
@@ -723,16 +927,16 @@ extension JournalStore {
     /// How many closed items the mission has in this cache — the Done
     /// column's honest total, whatever `closedItemsStream`'s limit.
     public func closedItemsCountStream(missionID: String) -> AsyncStream<Int> {
-        Self.stream(ValueObservation.measuredTracking("closedItemsCountStream", in: metrics) { db in
-            try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM item WHERE mission_id = ? AND state = 'closed'",
-                             arguments: [missionID]) ?? 0
-        }.removeDuplicates(), in: db)
+        itemsIndex.closedItemsCountStream(missionID: missionID)
+    }
+
+    static func missionClosedItemsCount(_ db: Database, _ missionID: String) throws -> Int {
+        try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM item WHERE mission_id = ? AND state = 'closed'",
+                         arguments: [missionID]) ?? 0
     }
 
     public func closedItemsStream(missionID: String, limit: Int) -> AsyncStream<[TrackerItem]> {
-        Self.stream(ValueObservation.measuredTracking("closedItemsStream", in: metrics) { db in
-            try Self.missionClosedItemsRequest(missionID, limit: limit).fetchAll(db).map(\.item)
-        }, in: db)
+        itemsIndex.closedItemsStream(missionID: missionID, limit: limit)
     }
 }
 

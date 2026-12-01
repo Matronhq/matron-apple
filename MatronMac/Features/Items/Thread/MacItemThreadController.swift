@@ -14,6 +14,7 @@ import MatronModels
 final class MacItemThreadController: NSViewController, NSTableViewDataSource, NSTableViewDelegate {
     struct Geometry: Equatable {
         var atBottom = false
+        var atTop = false
         var scrollable = false
         var placed = false
     }
@@ -60,13 +61,14 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
     private var screenHeights: [String: ScreenHeights] = [:]
     /// Selection id → markdown source of every drawn text part, for the
     /// cross-card selection over rows that are not on screen.
-    private var sourceBySelectionID: [String: String] = [:]
+    private var sourceBySelectionID: [String: (source: String, links: TrackerLinkLookups?)] = [:]
     private var measuredWidth: CGFloat = 0
     private var shownItemID: String?
     private var threadWasLoaded = false
     private var isInSwiftUIUpdate = false
     private var isApplying = false
     private var catchUp: DispatchWorkItem?
+    private var jumpToTopKey: Any?
     private var commentsByID: [String: TrackerComment] = [:]
     /// Each card's selection ids, from one scan of its body, for as long
     /// as the body and attachments stay the same (a posted comment's do).
@@ -137,6 +139,7 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
         view = scrollView
         coalescer = MacFrameCoalescer(view: scrollView) { [weak self] in self?.widthSettled() }
         tableView.onEndLiveResize = { [weak self] in self?.catchUpWidth() }
+        installJumpToTopKey()
     }
 
     /// The SwiftUI thread's `.padding()`, and on Decisions its clearance
@@ -205,6 +208,7 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
             cache.removeAll()
             screenHeights.removeAll()
             cardIDs.removeAll()
+            expandedFences.removeAll()
             contents = []
             rowIDs = []
             measured = []
@@ -237,8 +241,11 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
     private func buildContents() -> [ItemThreadRowContent] {
         let detail = factory.detail
         commentsByID = Dictionary(detail.threadModel.comments.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let linkTitles = factory.environment.trackerNumberLinks?.titles
         return ItemThreadContentBuilder.contents(rows: detail.threadRows, model: detail.threadModel,
-                                                 answersCommentActions: detail.answersCommentActions)
+                                                 answersCommentActions: detail.answersCommentActions, now: detail.threadNow,
+                                                 expandedFences: expandedFences,
+                                                 trackerLinks: { linkTitles?.lookups(for: $0) })
     }
 
     /// Comments and pending replies: what "the thread grew" counts.
@@ -313,7 +320,7 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
     private func indexSources() {
         sourceBySelectionID.removeAll(keepingCapacity: true)
         for case .card(let layout) in measured {
-            for case .text(let id, let source) in layout.parts { sourceBySelectionID[id] = source }
+            for case .text(let id, let source, let links) in layout.parts { sourceBySelectionID[id] = (source, links) }
         }
     }
 
@@ -349,7 +356,7 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
                        attachments: model.item.attachments).drawn
         case .comment(let id):
             guard let comment = commentsByID[id] else { return [] }
-            return ids(ofCard: id, body: comment.body, attachments: comment.attachments).drawn
+            return ids(ofCard: id, body: comment.threadBody, attachments: comment.attachments).drawn
         default:
             return []
         }
@@ -417,6 +424,35 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
         reportGeometry()
     }
 
+    func scrollToTop() {
+        setOffset(minOffset)
+        reportGeometry()
+    }
+
+    /// ⌘↑ jumps to the top of the thread, unless the reader is typing:
+    /// in a text field it keeps its own meaning (caret to the start).
+    private func installJumpToTopKey() {
+        guard jumpToTopKey == nil else { return }
+        jumpToTopKey = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self, Self.isJumpToTopKey(event), self.takesJumpToTopKey(in: event.window) else { return event }
+            self.scrollToTop()
+            return nil
+        }
+    }
+
+    static func isJumpToTopKey(_ event: NSEvent) -> Bool {
+        event.type == .keyDown && event.keyCode == 126
+            && event.modifierFlags.intersection([.command, .shift, .option, .control]) == .command
+    }
+
+    /// Only for the window this thread is showing in, and never while an
+    /// editable text view has the keyboard.
+    func takesJumpToTopKey(in window: NSWindow?) -> Bool {
+        guard let window, window === view.window, !view.isHiddenOrHasHiddenAncestor else { return false }
+        if let text = window.firstResponder as? NSText, text.isEditable { return false }
+        return true
+    }
+
     private func placeInitiallyIfNeeded() {
         guard !geometry.placed, measuredWidth > 0, !rowIDs.isEmpty else { return }
         geometry.placed = true
@@ -453,6 +489,7 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
         let insets = scrollView.contentInsets
         next.scrollable = tableView.frame.height + insets.top + insets.bottom > clip.height + 8
         next.atBottom = clip.minY >= maxOffset - 8
+        next.atTop = clip.minY <= minOffset + 8
         guard next != geometry else { return }
         let bottomChanged = next.atBottom != geometry.atBottom
         geometry = next
@@ -469,7 +506,8 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
     private func installSelection() {
         let selection = factory.selection
         let model = factory.detail.threadModel
-        let order = ItemDetailView.selectionOrder(item: model.item, comments: model.comments) { [self] card, body, attachments in
+        let order = ItemDetailView.selectionOrder(item: model.item, comments: model.comments,
+                                                  showsBody: ItemDetailView.drawsBody(model)) { [self] card, body, attachments in
             ids(ofCard: card, body: body, attachments: attachments).all
         }
         if selection.orderedIDs != order { selection.orderedIDs = order }
@@ -478,12 +516,14 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
             return ItemDetailView.transcript(item: model.item, comments: model.comments, spans: selection.selectedSpans())
         }
         selection.contentProvider = { [weak self] id in
-            guard let source = self?.sourceBySelectionID[id] else { return nil }
-            return (MacItemCardGeometry.rendered(source).attributed, source)
+            guard let (source, links) = self?.sourceBySelectionID[id] else { return nil }
+            return (MacItemCardGeometry.rendered(source, trackerLinks: links).attributed, source)
         }
     }
 
     func tearDown() {
+        if let jumpToTopKey { NSEvent.removeMonitor(jumpToTopKey) }
+        jumpToTopKey = nil
         if let clip = scrollView?.contentView {
             NotificationCenter.default.removeObserver(self, name: NSView.boundsDidChangeNotification, object: clip)
         }
@@ -501,7 +541,23 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
                                       openConversation: environment.openConversation,
                                       openPageLink: environment.openPageLink,
                                       trackerNumberLinks: environment.trackerNumberLinks,
-                                      conversationLinkHost: environment.conversationLinkHost)
+                                      conversationLinkHost: environment.conversationLinkHost,
+                                      foldLink: { [weak self] link in self?.handleFoldLink(link) })
+    }
+
+    /// The `collapsed` code blocks the reader has opened (`CollapsedFences`
+    /// ids). Cleared when the controller swaps items; a toggle draws the
+    /// thread again.
+    private var expandedFences = Set<String>()
+
+    func handleFoldLink(_ link: CollapsedFences.Link) {
+        switch link {
+        case .toggle(let id):
+            if expandedFences.remove(id) == nil { expandedFences.insert(id) }
+            update(factory: factory)
+        case .copy(let id):
+            if let code = ItemThreadContentBuilder.foldedCode(id, in: contents) { Pasteboard.copy(code) }
+        }
     }
 
     func numberOfRows(in tableView: NSTableView) -> Int { measured.count }
@@ -553,7 +609,8 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
         let id = rowIDs[row]
         switch (measured[row], contents[row], view) {
         case (.card(let layout), .card(let card), let cell as MacItemCardCell):
-            cell.configure(rowID: id, layout: layout, mine: card.mine, dimmed: card.hasDelivery, factory: factory,
+            cell.configure(rowID: id, layout: layout, copyText: card.copyText, mine: card.mine,
+                           dimmed: card.hasDelivery, factory: factory,
                            selection: factory.selection, routing: routing)
         case (.hosted(let height), .hosted(let threadRow, _), let cell as MacItemHostedCell):
             cell.configure(rowID: id, expectedHeight: height, view: factory.view(.row(threadRow)))

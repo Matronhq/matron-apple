@@ -18,6 +18,7 @@ struct SignInView: View {
     var body: some View {
         NavigationStack {
             Form {
+                MatronGroupedRows {
                 Section {
                     Image("app-logo")
                         .resizable()
@@ -27,7 +28,17 @@ struct SignInView: View {
                         .accessibilityHidden(true)
                 }
                 .listRowBackground(Color.clear)
-                if case .waitingForApproval = linkViewModel.phase {
+                if let notice = viewModel.notice, viewModel.step == .password {
+                    Section {
+                        Label(notice, systemImage: "exclamationmark.circle")
+                            .accessibilityIdentifier("signin.notice")
+                    }
+                }
+                if viewModel.step != .password {
+                    // The password was right and the server wants a second
+                    // step: a code, or setting up an authenticator.
+                    TwoFactorSignInSections(viewModel: viewModel)
+                } else if case .waitingForApproval = linkViewModel.phase {
                     linkWaiting
                 } else {
                     Section("Server") {
@@ -48,6 +59,12 @@ struct SignInView: View {
                             .accessibilityIdentifier("signin.username")
                         SecureField("Password", text: $viewModel.password)
                             .accessibilityIdentifier("signin.password")
+                        // Only once the typed server has said it mails
+                        // reset links.
+                        if viewModel.forgotPasswordAvailable {
+                            Button(SignInViewModel.forgotLinkTitle) { viewModel.openForgotPassword() }
+                                .accessibilityIdentifier("signin.forgotPassword")
+                        }
                     }
                     if case .error(let message) = viewModel.state {
                         Section {
@@ -72,8 +89,19 @@ struct SignInView: View {
                     }
                     linkSignIn
                 }
+                }
             }
             .navigationTitle("Sign in to Matron")
+            // Re-asked, after a pause in typing, whenever the server
+            // changes; editing it hides the link until the answer is in.
+            .task(id: viewModel.serverURL) {
+                guard (try? await Task.sleep(for: .milliseconds(600))) != nil else { return }
+                await viewModel.checkPasswordReset()
+            }
+            .sheet(isPresented: $viewModel.isShowingForgotPassword,
+                   onDismiss: { viewModel.closeForgotPassword() }) {
+                ForgotPasswordSheet(viewModel: viewModel)
+            }
             .onChange(of: viewModel.state) { _, new in
                 if case .signedIn(let session) = new {
                     onSignedIn(session)

@@ -1,5 +1,4 @@
 import Foundation
-import Network
 import os
 import MatronModels
 import MatronSearch
@@ -61,15 +60,17 @@ public enum CoordinatorUpdate: Equatable, Sendable {
 /// Any failure converges to "reconnect and resume from the store cursor" —
 /// there is no other recovery path, so there is nothing to wedge.
 ///
-/// Lifecycle methods are named `beginSync()` / `endSync()` (not
-/// `start()` / `stop()`) so a later `SyncService` conformance shim can add
-/// protocol-named wrappers without colliding with these concrete methods.
+/// Lifecycle: `beginSync()` starts the reconnect loop (a no-op when it is
+/// already running), `endSync()` stops it.
 public actor JournalSyncEngine {
     private static let logger = os.Logger(subsystem: "chat.matron", category: "journal-sync")
     private let api: JournalAPI
+    /// The user's archived conversations, kept in step with the journal
+    /// (`hello_ok.archive`, `archive` frames, `POST /archive`).
+    public nonisolated let archive: ArchiveSync
     private let store: JournalStore
     private let connector: any WebSocketConnecting
-    private let token: String
+    private var token: String
     private let ownSender: String
     /// `var`, not `let`, purely so `attachSearch(_:)` can fill it in later —
     /// see there. Only ever goes nil → non-nil.
@@ -83,18 +84,46 @@ public actor JournalSyncEngine {
     private let backoffBaseSeconds: Double
 
     private var runTask: Task<Void, Never>?
-    private var pathMonitor: NWPathMonitor?
+    /// Bumped by every `beginSync()` and `endSync()`. A run loop carries the
+    /// value it started under and stops touching shared state (the live
+    /// connection, the connection state, the RPC waiters) once it no longer
+    /// matches: a stopped loop can still be mid-handshake, mid-replay or
+    /// mid-teardown when the next one starts, and must not close the new
+    /// socket or overwrite the new state.
+    private var runGeneration = 0
+    /// The generations whose run loop is inside a hello.
+    /// `JournalConnection.establish` cannot observe cancellation (its receive
+    /// only ends when the socket does, or after the handshake timeout), so
+    /// `endSync()` does not wait for a loop that is inside one: that loop
+    /// notices it is stale when the hello returns and drops the socket. Per
+    /// generation, so a newer loop's hello never excuses waiting for an older
+    /// loop that is somewhere else.
+    private var handshakingGenerations: Set<Int> = []
+    private var pathMonitor: (any NetworkPathMonitoring)?
+    /// Builds the path monitor each `beginSync()` starts. The system monitor
+    /// by default; a test swaps in one it controls.
+    private let makePathMonitor: @Sendable () -> any NetworkPathMonitoring
     /// Status + sorted interface names of the last observed network path.
     /// macOS fires a burst of path callbacks at app startup (interface
     /// enumeration, VPN utuns coming up) that all describe the same usable
     /// path; comparing signatures lets us ignore those instead of tearing
     /// down a healthy connection per callback.
     private var lastPathSignature: String?
+    /// Whether the last observed network path was usable. True until the
+    /// monitor says otherwise (and while it is not running).
+    private var pathSatisfied = true
+    /// Identifies the running path monitor. Bumped by every
+    /// `startPathMonitor()`; a callback from a monitor that has since been
+    /// cancelled and replaced carries the old value and is dropped.
+    private var pathMonitorEpoch = 0
     /// Set when the engine itself closes the socket because the network
     /// path changed. The run loop then goes straight back to `.connecting`
     /// (no `.offline` blip in the UI, no backoff sleep) — the network is
     /// there, we're just rebinding to it.
     private var pathChangeReconnect = false
+    /// Sync stopped because the journal refused this device's token. A new
+    /// token (an unlock) starts it again.
+    private var stoppedByRejection = false
     /// Trailing-edge debounce for path-change rebinds. A flapping network
     /// (Wi-Fi↔cellular handoff, train travel) fires the monitor in bursts;
     /// each burst used to close the socket and start a zero-delay
@@ -108,6 +137,41 @@ public actor JournalSyncEngine {
     private var lastPathRebind: ContinuousClock.Instant?
     private static let pathDebounce: Duration = .seconds(1)
     private static let pathRebindCooldown: Duration = .seconds(10)
+    /// This device's sync scope (protocol "Sync scope"), named in every
+    /// hello. On `forYou` the socket carries the tracker, missions, the
+    /// Coordinator conversation and conversation metadata, plus the
+    /// conversations on screen; any other conversation is fetched when it
+    /// is opened (`catchUpConversation`).
+    private var syncScope: SyncScope
+    /// `forYou`: conversations on screen fetched since the current socket
+    /// came up. Only these are known to be complete up to the cursor.
+    private var caughtUpViewed: Set<String> = []
+    /// Conversation → the socket its running fetch belongs to. A fetch from
+    /// a socket since replaced must not hold back the new socket's.
+    private var catchUpsInFlight: [String: UUID] = [:]
+    /// Conversation → the socket whose running fetch it fell out of the
+    /// `viewing` set during. That fetch may predate events the socket never
+    /// carried, so it must not mark the conversation complete; if it is
+    /// carried again by the time the fetch ends, a fresh fetch follows.
+    private var catchUpsGapped: [String: UUID] = [:]
+    /// Whether the current `forYou` socket's replay is over (its `cursor`
+    /// frame arrived). Until then the journal holds back the socket's live
+    /// frames, so a conversation fetched then could miss what lands between
+    /// the fetch and the end of the replay.
+    private var scopedReplayDone = false
+    /// The conversations the last `viewing` op named: what the socket
+    /// carries. A chat on screen can fall outside it (the journal takes at
+    /// most `maxViewedConvos`), and then its stored copy stops being kept.
+    private var carriedConvoIDs: Set<String> = []
+    /// One fetch of an opened conversation reads at most this many pages of
+    /// this size. A gap longer than that is not filled: the stored events
+    /// before it are dropped, and scrolling back fetches them again.
+    static let conversationPageSize = 200
+    static let conversationMaxPages = 3
+    /// Per-day counts of sync work, shown in Settings.
+    public nonisolated let stats: SyncStatsRecorder?
+    /// When the current catch-up began, for `stats`.
+    private var catchUpStartedAt: ContinuousClock.Instant?
     private var liveConnection: JournalConnection?
     /// Every timeline currently on screen, in registration order (a Mac
     /// window's main chat + its Coordinator panel, an iOS sheet over a
@@ -127,6 +191,8 @@ public actor JournalSyncEngine {
     private var suspensionParker: Task<Void, Never>?
     /// Safety-net re-check while parked, in case a resume wake is missed.
     static let suspensionParkRecheck: Duration = .seconds(30)
+    /// How long the watchdog or a send-confirmation check waits for one pong.
+    private static let watchdogPingTimeout: Duration = .seconds(10)
     private var refreshSummariesTask: Task<Void, Never>?
     /// Bumped on every store wipe; in-flight refreshSummaries results from
     /// before the wipe are discarded (pull-to-refresh racing snapshot_required).
@@ -140,12 +206,13 @@ public actor JournalSyncEngine {
     private var routineMarkerContinuations: [UUID: AsyncStream<RoutineMarkerEvent>.Continuation] = [:]
     private var coordinatorContinuations: [UUID: AsyncStream<CoordinatorUpdate>.Continuation] = [:]
     private var boxStatusContinuations: [UUID: AsyncStream<(deviceID: Int64, status: BoxStatus)>.Continuation] = [:]
+    private var boxLockContinuations: [UUID: AsyncStream<(deviceID: Int64, lock: BoxLock?)>.Continuation] = [:]
     private var notifyContinuations: [UUID: AsyncStream<NotifySettings>.Continuation] = [:]
     private var pinsContinuations: [UUID: AsyncStream<[ConvoPin]>.Continuation] = [:]
     private var defaultsContinuations: [UUID: AsyncStream<NewChatDefaults>.Continuation] = [:]
     private var boxDefaultsContinuations: [UUID: AsyncStream<BoxDefaultsUpdate>.Continuation] = [:]
     private var userSettingsContinuations: [UUID: AsyncStream<UserSettings>.Continuation] = [:]
-    private var briefingContinuations: [UUID: AsyncStream<BriefingSignal>.Continuation] = [:]
+    private var sharedMissionContinuations: [UUID: AsyncStream<SharedMissionSignal>.Continuation] = [:]
     /// The latest known whole answer, replayed to a late subscriber: the
     /// hello arrives during the handshake, before any subscriber can exist.
     private var lastCoordinatorSnapshot: CoordinatorUpdate?
@@ -160,6 +227,7 @@ public actor JournalSyncEngine {
     private var lastHelloHeadSeq: Int64?
     private var ephemeralContinuations: [UUID: (convoID: String, continuation: AsyncStream<EphemeralUpdate>.Continuation)] = [:]
     private var activityContinuations: [UUID: (convoID: String, continuation: AsyncStream<ActivityUpdate>.Continuation)] = [:]
+    private var historyResetContinuations: [UUID: (convoID: String, continuation: AsyncStream<Void>.Continuation)] = [:]
     private var toolStreamContinuations: [UUID: (convoID: String, continuation: AsyncStream<ToolStreamUpdate>.Continuation)] = [:]
     private var sessionStatusContinuations: [UUID: (convoID: String, continuation: AsyncStream<SessionStatusUpdate>.Continuation)] = [:]
     /// Merged session-status per convo, so a subscriber that registers
@@ -176,6 +244,16 @@ public actor JournalSyncEngine {
     /// on their title: the first frame was neither the `convo_meta` that
     /// carries it nor a message (see `considerAutoOpen`).
     private var pendingAutoOpen: Set<String> = []
+    /// Live frames waiting to be written together (`bufferLiveFrame`).
+    private var liveBuffer: [JournalEvent] = []
+    /// Writes `liveBuffer` once its first frame has waited `liveFlushDelay`.
+    private var liveFlushTask: Task<Void, Never>?
+    /// A batch write failed part-way (a timed write of `liveBuffer`, or a
+    /// salvage in `applyReplayBatch`). Set before anything awaits, and
+    /// checked before every write: no later frame may move the cursor past
+    /// the frames that did not land. The frame loop throws it; the next
+    /// socket clears it.
+    private var writeFailure: (any Error)?
     /// Session starts this device asked for and has not yet seen born —
     /// the only thing that lets a live-born conversation open itself.
     private var localStartIntents: LocalStartIntents
@@ -202,17 +280,35 @@ public actor JournalSyncEngine {
     /// proof of liveness — the watchdog skips its ping (and the radio wake
     /// it costs) whenever one arrived within the last interval.
     private var lastFrameAt: ContinuousClock.Instant?
+    /// Told whether each handshake's token was accepted or refused, so the
+    /// owner can sign out when this device has been signed out elsewhere
+    /// (see `CredentialRevocationMonitor`). Passed at init, not set later,
+    /// so a rejection on the very first connect after launch is never
+    /// missed.
+    private let credentialSignals: (@Sendable (CredentialSignal) -> Void)?
 
     public init(
         api: JournalAPI, store: JournalStore, connector: any WebSocketConnecting,
         token: String, ownSender: String, search: (any SearchService)?,
         backoffBaseSeconds: Double = 1.0, pingInterval: Duration = .seconds(60),
         startIntentWindow: Duration = .seconds(60),
-        databasesSuspended: @escaping @Sendable () -> Bool = { false }
+        sendConfirmationTimeout: Duration = .seconds(60),
+        databasesSuspended: @escaping @Sendable () -> Bool = { false },
+        credentialSignals: (@Sendable (CredentialSignal) -> Void)? = nil,
+        syncScope: SyncScope = .everything,
+        stats: SyncStatsRecorder? = nil,
+        pathMonitorFactory: @escaping @Sendable () -> any NetworkPathMonitoring = { SystemNetworkPathMonitor() },
+        activity: AppActivity = .shared
     ) {
+        self.activity = activity
+        self.makePathMonitor = pathMonitorFactory
+        self.credentialSignals = credentialSignals
+        self.syncScope = syncScope
+        self.stats = stats
         self.localStartIntents = LocalStartIntents(window: startIntentWindow)
         self.databasesSuspended = databasesSuspended
         self.api = api
+        self.archive = ArchiveSync(store: store, writer: api)
         self.store = store
         self.connector = connector
         self.token = token
@@ -220,12 +316,13 @@ public actor JournalSyncEngine {
         self.search = search
         self.backoffBaseSeconds = backoffBaseSeconds
         self.pingInterval = pingInterval
+        self.sendConfirmationTimeout = sendConfirmationTimeout
     }
 
     /// Hands the engine a search index it was built without.
     ///
-    /// On iOS the index is `NSFileProtectionComplete`, so it cannot be opened
-    /// while the device is locked — and the app is launched locked, by push
+    /// On iOS the index is only opened while protected data is available
+    /// — and the app is launched locked, by push
     /// wake and background refresh. An engine built during one of those
     /// launches captured `nil` and stopped indexing for the entire life of the
     /// process, even though the index became available the moment the user
@@ -286,17 +383,29 @@ public actor JournalSyncEngine {
 
     public func beginSync() {
         guard runTask == nil else { return }
+        stoppedByRejection = false
         attempt = 0
-        runTask = Task { await runLoop() }
+        runGeneration &+= 1
+        let generation = runGeneration
+        runTask = Task { await runLoop(generation: generation) }
         startPathMonitor()
     }
 
+    /// Stops sync and returns once the run loop that was running has ended,
+    /// so a `beginSync()` that follows never overlaps the old loop's
+    /// teardown. The generation bump below makes the old loop inert from
+    /// here on even while it unwinds.
     public func endSync() async {
+        stoppedByRejection = false
+        let stoppedTask = runTask
+        let stoppedGeneration = runGeneration
+        runGeneration &+= 1
         runTask?.cancel()
         runTask = nil
         pathMonitor?.cancel()
         pathMonitor = nil
         lastPathSignature = nil
+        pathSatisfied = true
         pathChangeReconnect = false
         pathDebounceTask?.cancel()
         pathDebounceTask = nil
@@ -317,6 +426,16 @@ public actor JournalSyncEngine {
         if case .offline = state {} else {
             setState(.offline(reason: nil))
         }
+        if !handshakingGenerations.contains(stoppedGeneration) { await stoppedTask?.value }
+    }
+
+    private func isCurrent(_ generation: Int) -> Bool { generation == runGeneration }
+
+    /// `setState` for the run loop: a stopped loop's late transitions are
+    /// dropped.
+    private func setState(_ new: SyncConnectionState, generation: Int) {
+        guard isCurrent(generation) else { return }
+        setState(new)
     }
 
     public var isRunning: Bool { runTask != nil }
@@ -329,6 +448,12 @@ public actor JournalSyncEngine {
         return false
     }
 
+    /// How many journal events this engine has written since it started.
+    /// A background wake compares it before and after to tell iOS whether
+    /// it brought news: on "For you only" the cursor also moves for events
+    /// the socket never carried, so the cursor cannot say.
+    public private(set) var appliedEventCount = 0
+
     public func waitUntilReady() async throws {
         if case .running = state { return }
         guard runTask != nil else { throw JournalSyncError.offline }
@@ -337,11 +462,61 @@ public actor JournalSyncEngine {
         }
     }
 
+    /// Replaces this device's token (an unlock of a locked account gave it
+    /// a new one) and starts over on a new socket with it: the old socket,
+    /// and every request waiting on it, belong to the old token.
+    public func replaceToken(_ newToken: String) {
+        token = newToken
+        failAllRPC(RPCRequestError.offline)
+        if stoppedByRejection {
+            // The old token was refused while the unlock's answer was on
+            // its way: sync stopped, and starts again with the new one.
+            beginSync()
+            return
+        }
+        if let connection = liveConnection {
+            pathChangeReconnect = true
+            setState(.connecting)
+            connection.close()
+        }
+        nudge()
+    }
+
     public func nudge() {
         backoffSleeper?.cancel()
         // A parked loop re-checks suspension and parks again if it still
         // holds, so waking it here is always safe.
         suspensionParker?.cancel()
+    }
+
+    /// Replaces the socket if it can't prove it is alive.
+    ///
+    /// iOS can suspend the process with the socket open, and the network may
+    /// drop it meanwhile without either end hearing. On resuming, the engine
+    /// still reads `.running`, and nothing would notice until the watchdog's
+    /// next pings, a minute or more later: the app sits showing old data with
+    /// no sign of it. So when the app regains the CPU (a return to the
+    /// foreground, a background wake) it asks here. A frame in the last few
+    /// seconds is proof enough; otherwise one short ping decides.
+    ///
+    /// Leaves the state at `.connecting` when it replaces the socket, so a
+    /// caller waiting for `.running` waits for the new one's catch-up.
+    public func verifyConnection(timeout: Duration = .seconds(3), frameProofWindow: Duration = .seconds(5)) async {
+        guard let connection = liveConnection else { return }
+        if let last = lastFrameAt, ContinuousClock.now - last < frameProofWindow { return }
+        do {
+            try await connection.ping(timeout: timeout)
+        } catch {
+            // Only the socket that was probed: a reconnect may have replaced
+            // it during the wait. `lastFrameAt` belongs to the current socket,
+            // so a frame during the wait also counts as proof.
+            guard let current = liveConnection, current.id == connection.id else { return }
+            if let last = lastFrameAt, ContinuousClock.now - last < frameProofWindow { return }
+            Self.logger.info("socket failed its liveness check; reconnecting")
+            pathChangeReconnect = true
+            setState(.connecting)
+            current.close()
+        }
     }
 
     /// Host hook: the databases were resumed. Wakes a reconnect loop parked
@@ -379,17 +554,26 @@ public actor JournalSyncEngine {
     /// the offline banner and the backoff sleep.
     private func startPathMonitor() {
         guard pathMonitor == nil else { return }
-        let monitor = NWPathMonitor()
-        monitor.pathUpdateHandler = { [weak self] path in
-            let satisfied = path.status == .satisfied
-            let signature = "\(path.status)|\(path.availableInterfaces.map(\.name).sorted().joined(separator: ","))"
-            Task { await self?.handlePathUpdate(satisfied: satisfied, signature: signature) }
+        let monitor = makePathMonitor()
+        pathMonitorEpoch &+= 1
+        let epoch = pathMonitorEpoch
+        monitor.start { [weak self] satisfied, signature in
+            Task { await self?.handlePathUpdate(satisfied: satisfied, signature: signature, epoch: epoch) }
         }
-        monitor.start(queue: DispatchQueue(label: "chat.matron.journal.path-monitor"))
         pathMonitor = monitor
     }
 
-    private func handlePathUpdate(satisfied: Bool, signature: String) {
+    /// True while the engine is not connected and the network path is down:
+    /// nothing it does can succeed until the path returns, and the monitor
+    /// then wakes it (`nudge()` below), so a host may stop holding the
+    /// process awake for it. Never true while running or after `endSync()`.
+    public var isWaitingForNetwork: Bool { !pathSatisfied && !isConnectedAndCaughtUp }
+
+    func handlePathUpdate(satisfied: Bool, signature: String, epoch: Int) {
+        // A callback that was in flight when its monitor was cancelled (and
+        // maybe replaced by a restart's) says nothing about this run.
+        guard pathMonitor != nil, epoch == pathMonitorEpoch else { return }
+        pathSatisfied = satisfied
         let previous = lastPathSignature
         lastPathSignature = signature
         // First callback reports the current path (not a change), and
@@ -470,6 +654,14 @@ public actor JournalSyncEngine {
     /// the in-flight flush's last outbox read can't strand until the next
     /// reconnect (bugbot "Concurrent flush task dropped").
     private var flushRequestedWhileBusy = false
+    /// How long a row written to a live socket may go without its journal
+    /// frame before it stops being treated as in flight. The frame normally
+    /// comes back within milliseconds.
+    private let sendConfirmationTimeout: Duration
+    /// The current confirmation wait for each row written to this socket. A
+    /// wait whose token has been replaced (a retry) or dropped (a new
+    /// connection) has nothing left to decide.
+    private var confirmationWaits: [String: UUID] = [:]
 
     /// Queue-and-flush text send — the offline-tolerant replacement for
     /// `sendOp(.send(...))`. The message is durably enqueued first (it
@@ -486,7 +678,41 @@ public actor JournalSyncEngine {
         }
         if liveConnection != nil {
             Task { await self.flushOutbox() }
+        } else {
+            announceQueuedWithoutConnection()
         }
+    }
+
+    /// Fires each time a row is queued (a new send, or a retry) while no
+    /// connection is live, so a host that closes the socket when idle can
+    /// open it again to deliver the row. Nothing is sent for a row queued
+    /// with a live connection: the engine flushes that itself. A host that
+    /// has not asked is not affected.
+    public nonisolated func queuedWithoutConnectionStream() -> AsyncStream<Void> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let id = UUID()
+            Task { await self.registerQueuedWithoutConnection(id: id, continuation: continuation) }
+            continuation.onTermination = { _ in
+                Task { await self.unregisterQueuedWithoutConnection(id: id) }
+            }
+        }
+    }
+
+    private var queuedWithoutConnectionContinuations: [UUID: AsyncStream<Void>.Continuation] = [:]
+
+    /// Observers currently registered on `queuedWithoutConnectionStream()`.
+    var queuedWithoutConnectionObserverCount: Int { queuedWithoutConnectionContinuations.count }
+
+    private func registerQueuedWithoutConnection(id: UUID, continuation: AsyncStream<Void>.Continuation) {
+        queuedWithoutConnectionContinuations[id] = continuation
+    }
+
+    private func unregisterQueuedWithoutConnection(id: UUID) {
+        queuedWithoutConnectionContinuations.removeValue(forKey: id)
+    }
+
+    private func announceQueuedWithoutConnection() {
+        for continuation in queuedWithoutConnectionContinuations.values { continuation.yield() }
     }
 
     /// The box a `/start` sent in `convoID` asks: the one that owns it.
@@ -516,6 +742,7 @@ public actor JournalSyncEngine {
         if liveConnection != nil {
             Task { await self.flushOutbox() }
         } else {
+            announceQueuedWithoutConnection()
             nudge()
         }
     }
@@ -635,6 +862,7 @@ public actor JournalSyncEngine {
                                                 localID: next.localID))
                 sentOnThisConnection.insert(next.localID)
                 sendOrderThisConnection.append(next.localID)
+                awaitConfirmation(of: next.localID, on: connection)
             } catch {
                 Self.logger.warning("outbox flush stopped — socket write failed: \(error.localizedDescription, privacy: .public)")
                 return
@@ -642,22 +870,256 @@ public actor JournalSyncEngine {
         }
     }
 
+    /// Gives up on a written row that gets no journal frame, so a send this
+    /// client can't see confirmed doesn't stay on "Sending…" and re-send on
+    /// every reconnect. The server dedups the resend, so no new frame comes
+    /// for it either. The suspending clock doesn't count time asleep, when
+    /// the socket can be dead without anyone having noticed yet.
+    private func awaitConfirmation(of localID: String, on connection: JournalConnection) {
+        let token = UUID()
+        confirmationWaits[localID] = token
+        let timeout = sendConfirmationTimeout
+        Task { [weak self] in
+            var keepWaiting = true
+            while keepWaiting {
+                try? await Task.sleep(for: timeout, clock: .suspending)
+                keepWaiting = await self?.confirmationWaitElapsed(localID: localID, token: token,
+                                                                  connection: connection) ?? false
+            }
+        }
+    }
+
+    /// Returns whether to wait another round. The row fails only on a socket
+    /// that has finished catching up and still answers a ping: by then the
+    /// frame isn't merely behind the backlog and the write didn't just go
+    /// down a dead socket, which the next connection would re-send. A row
+    /// that fails here is still deleted if its frame does turn up.
+    private func confirmationWaitElapsed(localID: String, token: UUID, connection: JournalConnection) async -> Bool {
+        func stillOwed() -> OutboxRecord? {
+            guard confirmationWaits[localID] == token,
+                  let row = (try? store.outboxRow(localID: localID)) ?? nil, row.state == .queued
+            else { return nil }
+            return row
+        }
+        guard stillOwed() != nil else {
+            if confirmationWaits[localID] == token { confirmationWaits[localID] = nil }
+            return false
+        }
+        switch state {
+        case .running: break
+        case .catchingUp: return true
+        // The socket it was written to has gone, and the next one re-sends it.
+        default: return false
+        }
+        do {
+            try await connection.ping(timeout: Self.watchdogPingTimeout)
+        } catch {
+            return true
+        }
+        guard let row = stillOwed() else { return false }
+        Self.logger.warning("outbox send \(localID, privacy: .public) unconfirmed after \(self.sendConfirmationTimeout, privacy: .public), attempts=\(row.attempts, privacy: .public)")
+        try? store.outboxMarkFailed(localID: localID, error: "No delivery confirmation")
+        sentOnThisConnection.remove(localID)
+        // Its rejection would have come ahead of the pong, so a slot left
+        // here would only absorb the next send's rejection.
+        sendOrderThisConnection.removeAll { $0 == localID }
+        confirmationWaits[localID] = nil
+        withdrawStartAsk(for: row)
+        return false
+    }
+
     /// A timeline started showing `convoID`. Sends the whole viewing set.
     public func registerViewer(_ token: UUID, convoID: String) async {
         if retiredViewerTokens.remove(token) != nil { return }
         viewers.removeAll { $0.token == token }
         viewers.append((token, convoID))
+        // Its frames from now on are written as they arrive; the ones
+        // already waiting for the next group are written now, so the chat
+        // that just opened (an auto-open included) shows them at once.
+        if liveBuffer.contains(where: { $0.convoID == convoID }) { await flushLiveBufferOffLoop() }
         await sendViewing()
+        startConversationCatchUp(convoID)
+    }
+
+    /// The conversations open on screen right now: maintenance leaves
+    /// their stored history alone.
+    public func viewedConversationIDs() -> Set<String> {
+        Set(viewers.map(\.convoID))
     }
 
     /// The timeline behind `token` went away. Other viewers stay viewed.
     public func unregisterViewer(_ token: UUID) async {
-        guard viewers.contains(where: { $0.token == token }) else {
+        guard let leaving = viewers.first(where: { $0.token == token }) else {
             retiredViewerTokens.insert(token)
             return
         }
         viewers.removeAll { $0.token == token }
+        noteConversationLeft(leaving.convoID)
         await sendViewing()
+    }
+
+    /// Whether this device's stored `session_state` for `convoID` follows
+    /// the journal as it changes. On `everything` the socket carries every
+    /// conversation's `session_status`. On `forYou` it carries only the
+    /// Coordinator conversation's (protocol "Sync scope"); any other
+    /// conversation's state is whatever the last `/snapshot` said, which
+    /// may be long out of date. A chat on screen is left out too: its
+    /// socket carries what changes from now on, but the state it opened
+    /// with came from that same snapshot.
+    public func followsSessionStateLive(convoID: String) -> Bool {
+        guard syncScope == .forYou else { return true }
+        if case .snapshot(let coordinator)? = lastCoordinatorSnapshot, coordinator == convoID { return true }
+        return false
+    }
+
+    // MARK: Sync scope
+
+    /// Switches this device's sync scope and reconnects under it.
+    ///
+    /// To `forYou`: the mirror stays as it is, and the switch point is
+    /// recorded, since every conversation is complete up to it. Back to
+    /// `everything`: the mirror is missing whatever the `forYou` socket
+    /// never carried, and nothing can tell which events those were, so the
+    /// next connect rebuilds it from the snapshot, as after
+    /// `snapshot_required`.
+    public func setSyncScope(_ scope: SyncScope) {
+        guard scope != syncScope else { return }
+        // `everything`: the next connect sees the `forYou` marker and
+        // rebuilds the mirror.
+        if scope == .forYou { try? store.markForYouStart() }
+        syncScope = scope
+        guard let liveConnection else { return }
+        // A deliberate reconnect: straight back to `.connecting`, no
+        // offline banner (same path as a network-path rebind).
+        pathChangeReconnect = true
+        liveConnection.close()
+    }
+
+    /// Wipes the mirror for a fresh bootstrap (`snapshot_required`, or the
+    /// switch back to `everything`). The next connect's
+    /// `coldStartIfNeeded()` refills it from `/snapshot`.
+    private func resetMirror() {
+        // An in-flight refresh's answer predates the wipe: landing it after
+        // would repopulate the store and defeat the cold start's
+        // empty-store check.
+        refreshSummariesTask?.cancel()
+        storeEpoch += 1
+        // The status replay cache mirrors journal state; a wiped mirror
+        // must not replay pre-wipe meters to post-wipe subscribers.
+        lastSessionStatus.removeAll()
+        caughtUpViewed.removeAll()
+        // Pre-wipe frames must never land on the wiped store.
+        dropLiveBuffer()
+        try? store.wipe()
+    }
+
+    /// `forYou`: fetches what `convoID` is missing, unless a fetch is
+    /// already running or it was fetched since this socket came up.
+    /// `attempt` counts the retries after a failed fetch.
+    private func startConversationCatchUp(_ convoID: String, attempt: Int = 0) {
+        guard syncScope == .forYou, let connection = liveConnection, scopedReplayDone,
+              connection.syncHello == .forYou, viewers.contains(where: { $0.convoID == convoID }),
+              catchUpsInFlight[convoID] != connection.id, !caughtUpViewed.contains(convoID) else { return }
+        catchUpsInFlight[convoID] = connection.id
+        Task { await self.catchUpConversation(convoID, on: connection, attempt: attempt) }
+    }
+
+    /// Fetch attempts per open, while the socket stays up. A reconnect's
+    /// `cursor` frame starts afresh for whatever is still on screen.
+    static let conversationCatchUpAttempts = 4
+
+    /// Fetches an opened conversation's newest events until they reach what
+    /// the mirror already holds (`JournalStore.syncedSeq`), or for at most
+    /// `conversationMaxPages` pages.
+    ///
+    /// The `viewing` op has gone out before this runs, and the ping proves
+    /// the journal applied it: it handles a socket's frames in order. From
+    /// then on the socket carries this conversation's new events, so the
+    /// fetch only has to cover what came before.
+    private func catchUpConversation(_ convoID: String, on connection: JournalConnection, attempt: Int) async {
+        // Set when the socket stopped carrying this conversation while the
+        // fetch ran and carries it again now: fetch it once more.
+        var refetch = false
+        defer {
+            if catchUpsGapped[convoID] == connection.id { catchUpsGapped[convoID] = nil }
+            if catchUpsInFlight[convoID] == connection.id { catchUpsInFlight[convoID] = nil }
+            if refetch { startConversationCatchUp(convoID) }
+        }
+        do {
+            try await connection.ping(timeout: Self.watchdogPingTimeout)
+            let floor = try store.syncedSeq(convoID: convoID)
+            var fetched: [JournalEvent] = []
+            var before: Int64?
+            var reaches = false
+            for _ in 0..<Self.conversationMaxPages {
+                let page = try await api.messages(convoID: convoID, beforeSeq: before,
+                                                  limit: Self.conversationPageSize)
+                fetched.insert(contentsOf: page, at: 0)
+                guard let oldest = page.first, page.count >= Self.conversationPageSize,
+                      oldest.seq > floor + 1 else {
+                    reaches = true
+                    break
+                }
+                before = oldest.seq
+            }
+            // A wipe or a newer socket since: these rows answer an older
+            // question.
+            guard liveConnection?.id == connection.id else { return }
+            let dropped = try store.insertConversationTail(fetched, convoID: convoID, reachesSyncedSeq: reaches)
+            if !dropped.isEmpty {
+                for (_, entry) in historyResetContinuations where entry.convoID == convoID { entry.continuation.yield() }
+            }
+            if let search {
+                // The dropped events leave search with the store: a hit on
+                // one would open a timeline that no longer holds it.
+                let indexedAt = Date()
+                let entries = fetched.compactMap { $0.searchIndexEntry(now: indexedAt) }
+                let removed = dropped.map(String.init)
+                if !entries.isEmpty || !removed.isEmpty {
+                    Task {
+                        if !removed.isEmpty { try? await search.removeAll(eventIDs: removed) }
+                        if !entries.isEmpty { try? await search.indexBatch(entries) }
+                    }
+                }
+            }
+            stats?.noteConversationFetch()
+            // Kept current from here only while the socket carries it, and
+            // only if it carried it throughout: a gap during the fetch may
+            // hold events the fetch was too early to see.
+            let carried = viewers.contains(where: { $0.convoID == convoID }) && carriedConvoIDs.contains(convoID)
+            if catchUpsGapped[convoID] == connection.id {
+                refetch = carried
+            } else if carried {
+                caughtUpViewed.insert(convoID)
+            }
+        } catch {
+            Self.logger.info("conversation catch-up failed: \(String(describing: error), privacy: .public)")
+            // A dropped socket: the reconnect's `cursor` frame runs this
+            // again for whatever is still on screen. A failed request on a
+            // live socket would otherwise leave the chat on its old copy
+            // until it is reopened, so try again, backing off.
+            let next = attempt + 1
+            guard next < Self.conversationCatchUpAttempts, liveConnection?.id == connection.id else { return }
+            let delay = min(backoffBaseSeconds * pow(2, Double(attempt)), 30)
+            Task {
+                try? await Task.sleep(for: .seconds(delay))
+                await self.retryConversationCatchUp(convoID, attempt: next, on: connection)
+            }
+        }
+    }
+
+    private func retryConversationCatchUp(_ convoID: String, attempt: Int, on connection: JournalConnection) {
+        guard liveConnection?.id == connection.id else { return }
+        startConversationCatchUp(convoID, attempt: attempt)
+    }
+
+    /// `forYou`: the last timeline showing `convoID` closed. Everything the
+    /// socket carried for it up to the cursor is stored, so the next open
+    /// fetches only what came after.
+    private func noteConversationLeft(_ convoID: String) {
+        guard syncScope == .forYou, !viewers.contains(where: { $0.convoID == convoID }),
+              caughtUpViewed.remove(convoID) != nil else { return }
+        try? store.setSyncedSeq(store.cursor, convoID: convoID)
     }
 
     /// Re-sends the unchanged set with `convo_id` = `convoID`: the journal
@@ -665,7 +1127,7 @@ public actor JournalSyncEngine {
     /// `convo_id` even when it is already viewed — the tool-stream resync.
     public func resendViewing(for convoID: String) async {
         guard viewers.contains(where: { $0.convoID == convoID }) else { return }
-        try? await liveConnection?.send(viewingOp(focus: convoID))
+        await send(viewing: viewingOp(focus: convoID))
     }
 
     /// The frame for the current set: `convo_ids` = every viewed convo
@@ -685,6 +1147,9 @@ public actor JournalSyncEngine {
 
     private static let maxViewedConvos = 4
 
+    /// The switch back to `everything` could not wipe the mirror.
+    private struct MirrorResetFailed: Error {}
+
     /// The empty `seen` sent on every connect. The journal needs a
     /// `convo_id` but doesn't look it up for an empty `ranges`, so any id
     /// will do; a real one is used when there is one to hand.
@@ -695,7 +1160,29 @@ public actor JournalSyncEngine {
     }
 
     private func sendViewing() async {
-        try? await liveConnection?.send(viewingOp())
+        await send(viewing: viewingOp())
+    }
+
+    private func send(viewing op: ClientOp) async {
+        guard case .viewing(_, let ids) = op else { return }
+        let carried = Set(ids)
+        let previous = carriedConvoIDs
+        carriedConvoIDs = carried
+        // `forYou`: a chat still on screen but no longer carried misses
+        // what comes next, so it must not be marked complete when it
+        // closes; one carried again is fetched again once the op is out.
+        for convoID in previous.subtracting(carried) {
+            // A fetch already running cannot start again (one per
+            // conversation and socket): it must not mark this one complete,
+            // and fetches again when it ends if it is carried by then. This
+            // holds for a chat closed and reopened while it runs, too.
+            if let running = catchUpsInFlight[convoID], running == liveConnection?.id {
+                catchUpsGapped[convoID] = running
+            }
+            if viewers.contains(where: { $0.convoID == convoID }) { caughtUpViewed.remove(convoID) }
+        }
+        try? await liveConnection?.send(op)
+        for convoID in carried.subtracting(previous) { startConversationCatchUp(convoID) }
     }
 
     /// Sends a structured request to one of the user's agent devices and
@@ -842,11 +1329,67 @@ public actor JournalSyncEngine {
         for (_, entry) in pending { entry.continuation.resume(throwing: error) }
     }
 
+    /// When `refreshSummaries` last landed, for `refreshSummariesForList`.
+    private var lastSummaryRefresh: ContinuousClock.Instant?
+    /// Counts the connects that left the summaries behind (they cleared
+    /// `lastSummaryRefresh`). A fetch that started before one of them does
+    /// not mark the summaries current when it lands.
+    private var summaryInvalidations = 0
+    private static let listRefreshInterval: Duration = .seconds(60)
+
+    /// The chat lists on screen now, by the token each passed to
+    /// `chatListAppeared`. A set rather than a flag, so a list that leaves
+    /// and comes back can report the two in either order.
+    private var chatListsOnScreen: Set<UUID> = []
+    /// Whether the app is in front (`refreshesSummariesOnConnect`).
+    private let activity: AppActivity
+
+    /// A chat list came on screen: refreshes its summaries if they are due
+    /// (`refreshSummariesForList`), and makes every connect refresh them
+    /// until `chatListDisappeared` with the same token.
+    public func chatListAppeared(_ token: UUID) async {
+        chatListsOnScreen.insert(token)
+        await refreshSummariesForList()
+    }
+
+    public func chatListDisappeared(_ token: UUID) {
+        chatListsOnScreen.remove(token)
+    }
+
+    /// Whether a new socket fetches `/snapshot` as soon as it is up. On
+    /// `everything` it always does. On `forYou` the snapshot is the whole
+    /// conversation list (every sub-chat included, megabytes for a busy
+    /// account), and only the chat list reads what it brings, so a phone
+    /// that reconnects each time it is opened or woken fetches it only
+    /// while a chat list is on screen and the app is in front (a list left
+    /// on screen when the app went to the background must not make every
+    /// silent push's wake fetch it). The list fetches it when it comes back
+    /// on screen otherwise.
+    var refreshesSummariesOnConnect: Bool {
+        syncScope == .everything || (!chatListsOnScreen.isEmpty && activity.isActive)
+    }
+
+    /// The chat list came on screen. On `forYou` most messages never reach
+    /// this device, so the list's unread counts and snippets come from the
+    /// journal's summary: refreshed here, at most once a minute. On
+    /// `everything` the live stream keeps them current, so nothing to do.
+    public func refreshSummariesForList() async {
+        guard syncScope == .forYou else { return }
+        if let last = lastSummaryRefresh, ContinuousClock.now - last < Self.listRefreshInterval { return }
+        await refreshSummaries()
+    }
+
     public func refreshSummaries() async {
         let epoch = storeEpoch
+        let invalidations = summaryInvalidations
         guard let snapshot = try? await api.snapshot() else { return }
         guard epoch == storeEpoch else { return } // store wiped mid-flight; stale
-        try? store.refreshSummaries(snapshot.conversations)
+        // A connect since this fetch started left the summaries behind, and a
+        // fetch started after it may already have written newer ones: this
+        // answer is dropped, and the list's next appearance fetches again.
+        guard invalidations == summaryInvalidations else { return }
+        lastSummaryRefresh = .now
+        try? store.refreshSummaries(snapshot.conversations, adoptUnread: syncScope == .forYou)
         try? store.replaceAgents(snapshot.agents)
     }
 
@@ -882,6 +1425,27 @@ public actor JournalSyncEngine {
                 Task { await self.unregisterActivity(id: id) }
             }
         }
+    }
+
+    /// Fires when a `forYou` fetch dropped `convoID`'s older stored events
+    /// (`JournalStore.insertConversationTail`): an open timeline drops the
+    /// older rows it holds in memory, which may now sit across a gap.
+    public nonisolated func historyResets(convoID: String) -> AsyncStream<Void> {
+        AsyncStream { continuation in
+            let id = UUID()
+            Task { await self.registerHistoryReset(id: id, convoID: convoID, continuation: continuation) }
+            continuation.onTermination = { _ in
+                Task { await self.unregisterHistoryReset(id: id) }
+            }
+        }
+    }
+
+    private func registerHistoryReset(id: UUID, convoID: String, continuation: AsyncStream<Void>.Continuation) {
+        historyResetContinuations[id] = (convoID, continuation)
+    }
+
+    private func unregisterHistoryReset(id: UUID) {
+        historyResetContinuations.removeValue(forKey: id)
     }
 
     /// Per-conversation stream of live tool-output frames (`tool_stream`
@@ -1015,6 +1579,21 @@ public actor JournalSyncEngine {
     }
     private func unregisterBoxStatus(id: UUID) { boxStatusContinuations.removeValue(forKey: id) }
 
+    /// A box's lock state each time it changes (the `locked` key of a live
+    /// `device_meta` frame). No replay: a subscriber seeds from `GET
+    /// /devices`. Mirrors `boxStatusUpdates()`.
+    public nonisolated func boxLockUpdates() -> AsyncStream<(deviceID: Int64, lock: BoxLock?)> {
+        AsyncStream { continuation in
+            let id = UUID()
+            Task { await self.registerBoxLock(id: id, continuation: continuation) }
+            continuation.onTermination = { _ in Task { await self.unregisterBoxLock(id: id) } }
+        }
+    }
+    private func registerBoxLock(id: UUID, continuation: AsyncStream<(deviceID: Int64, lock: BoxLock?)>.Continuation) {
+        boxLockContinuations[id] = continuation
+    }
+    private func unregisterBoxLock(id: UUID) { boxLockContinuations.removeValue(forKey: id) }
+
     /// Live `notify` frames (journal spec 2026-10-01 notification settings):
     /// another device (or this one) changed what may push.
     /// `NotifySettingsStore` subscribes. No replay: the store reads `GET
@@ -1091,21 +1670,21 @@ public actor JournalSyncEngine {
     }
     private func unregisterBoxDefaults(id: UUID) { boxDefaultsContinuations.removeValue(forKey: id) }
 
-    /// Live `briefing` frames (journal "Coordinator briefings"): a briefing
-    /// was published, or a refresh was asked for or failed.
-    /// `LatestBriefingStore` subscribes and refetches on each. No replay:
-    /// the store also refetches on every connect. Mirrors `notifyUpdates()`.
-    public nonisolated func briefingUpdates() -> AsyncStream<BriefingSignal> {
+    /// Live `shared` frames: a mission another person shares with this
+    /// user was added, changed or removed. `ItemsSync` subscribes and
+    /// reconciles its cache on a removal. No replay: it also reconciles on
+    /// every launch and sign-in. Mirrors `notifyUpdates()`.
+    public nonisolated func sharedMissionUpdates() -> AsyncStream<SharedMissionSignal> {
         AsyncStream { continuation in
             let id = UUID()
-            Task { await self.registerBriefing(id: id, continuation: continuation) }
-            continuation.onTermination = { _ in Task { await self.unregisterBriefing(id: id) } }
+            Task { await self.registerSharedMission(id: id, continuation: continuation) }
+            continuation.onTermination = { _ in Task { await self.unregisterSharedMission(id: id) } }
         }
     }
-    private func registerBriefing(id: UUID, continuation: AsyncStream<BriefingSignal>.Continuation) {
-        briefingContinuations[id] = continuation
+    private func registerSharedMission(id: UUID, continuation: AsyncStream<SharedMissionSignal>.Continuation) {
+        sharedMissionContinuations[id] = continuation
     }
-    private func unregisterBriefing(id: UUID) { briefingContinuations.removeValue(forKey: id) }
+    private func unregisterSharedMission(id: UUID) { sharedMissionContinuations.removeValue(forKey: id) }
 
     /// The Coordinator setting's live feed — `CoordinatorSync` subscribes.
     /// Mirrors `missionMarkers()`, plus a replay of the latest snapshot.
@@ -1283,6 +1862,16 @@ public actor JournalSyncEngine {
 
     private func setState(_ new: SyncConnectionState) {
         guard new != state else { return }
+        if case .catchingUp = new {
+            catchUpStartedAt = .now
+        } else if case .running = new, let started = catchUpStartedAt {
+            let elapsed = ContinuousClock.now - started
+            stats?.noteCatchUp(seconds: Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18)
+            catchUpStartedAt = nil
+        } else if case .catchingUp = state {
+            // Dropped before reaching the head: not a finished catch-up.
+            catchUpStartedAt = nil
+        }
         state = new
         for continuation in stateContinuations.values { continuation.yield(new) }
         if case .running = new {
@@ -1317,8 +1906,8 @@ public actor JournalSyncEngine {
 
     // MARK: Run loop
 
-    private func runLoop() async {
-        while !Task.isCancelled {
+    private func runLoop(generation: Int) async {
+        while !Task.isCancelled, isCurrent(generation) {
             // Catch-up replay buffer: while `.catchingUp`, frames accumulate
             // here and land via `applyJournalBatch` — one transaction + one
             // observation fire per batch instead of per frame (see that
@@ -1329,15 +1918,77 @@ public actor JournalSyncEngine {
             // the same head-of-backlog forever without ever advancing the
             // cursor (livelock).
             var replayBuffer: [JournalEvent] = []
+            // The token this pass says hello with. A refusal of it means
+            // nothing once it has been replaced (an unlock gave this device
+            // a new one while the hello was out): the next pass uses the new.
+            var helloToken = token
             await parkWhileDatabasesSuspended()
-            if Task.isCancelled { break }
+            if Task.isCancelled || !isCurrent(generation) { break }
             do {
-                setState(.connecting)
+                setState(.connecting, generation: generation)
+                // Back on `everything` with a mirror that was `forYou`: it
+                // lacks whatever that socket never carried, so rebuild it.
+                // Read from the store rather than remembered, so a switch
+                // made offline, or just before the app was killed, still
+                // takes effect; a failed wipe leaves the marker to retry.
+                if syncScope == .everything, (try? store.forYouSince()) != nil {
+                    Self.logger.info("sync scope back to everything — rebuilding the local mirror")
+                    resetMirror()
+                    // Connecting on a half-wiped mirror would skip the
+                    // snapshot and leave the gaps for good: back off and
+                    // try the wipe again.
+                    if (try? store.forYouSince()) != nil { throw MirrorResetFailed() }
+                }
                 try await coldStartIfNeeded()
+                // `endSync()` (or a restart) may have landed during the
+                // bootstrap; do not start a hello nobody will use.
+                guard !Task.isCancelled, isCurrent(generation) else { return }
+                // Every conversation is complete up to here. Idempotent, and
+                // also covers a scope that came from settings at launch.
+                if syncScope == .forYou { try? store.markForYouStart() }
                 let cursor = store.cursor
-                let (connection, headSeq) = try await JournalConnection.establish(
-                    connector: connector, wsURL: api.wsURL, token: token, cursor: cursor)
+                helloToken = token
+                handshakingGenerations.insert(generation)
+                let established: (connection: JournalConnection, headSeq: Int64)
+                do {
+                    established = try await JournalConnection.establish(
+                        connector: connector, wsURL: api.wsURL, token: helloToken, cursor: cursor,
+                        archiveSince: archive.helloArchiveSince(), sync: syncScope)
+                } catch {
+                    handshakingGenerations.remove(generation)
+                    throw error
+                }
+                handshakingGenerations.remove(generation)
+                let (connection, headSeq) = established
+                guard helloToken == token else {
+                    // Accepted with a token that has since been replaced:
+                    // start again with the new one.
+                    connection.close()
+                    continue
+                }
+                // `endSync()` cancelled this loop while the handshake ran (it
+                // cannot observe cancellation): drop the socket instead of
+                // publishing it over the stopped state. Hosts that stop and
+                // restart sync as windows come and go can land here.
+                if Task.isCancelled || !isCurrent(generation) {
+                    connection.close()
+                    return
+                }
                 liveConnection = connection
+                writeFailure = nil
+                // Fetched over the last socket; this one starts behind them.
+                caughtUpViewed.removeAll()
+                // Nothing is carried until this socket's own `viewing` op.
+                carriedConvoIDs.removeAll()
+                scopedReplayDone = false
+                credentialSignals?(.accepted)
+                // Before the replay: a message the replay brings back is
+                // then judged against the archive as the journal has it.
+                await archive.applyHello(connection.archiveHello)
+                // Stopped (and maybe restarted) while the hello was applied:
+                // `endSync()` already closed this socket, and the loop that
+                // owns the live one is another.
+                guard isCurrent(generation) else { connection.close(); return }
                 publishCoordinatorHello(connection.coordinatorHello, headSeq: headSeq)
                 attempt = 0
                 // Read state: register this device as a seen-range reporter
@@ -1348,7 +1999,7 @@ public actor JournalSyncEngine {
                 try? await connection.send(Self.seenRegistrationOp(
                     viewedConvoID: viewers.last?.convoID, coordinator: connection.coordinatorHello))
                 if !viewers.isEmpty {
-                    try? await connection.send(viewingOp())
+                    await send(viewing: viewingOp())
                 }
                 // Ack cursor progress on every connect: a dead socket can't
                 // take a final flush, so the only place to guarantee the
@@ -1358,8 +2009,19 @@ public actor JournalSyncEngine {
                 if store.cursor > 0 {
                     try? await connection.send(.ack(cursor: store.cursor))
                 }
+                // Stopped (and maybe restarted) during the sends above: the
+                // state below belongs to the loop that owns the live socket.
+                guard isCurrent(generation) else { connection.close(); return }
                 refreshSummariesTask?.cancel()
-                refreshSummariesTask = Task { await self.refreshSummaries() } // title/state stopgap (spec §7 ask 4)
+                if refreshesSummariesOnConnect {
+                    refreshSummariesTask = Task { await self.refreshSummaries() } // title/state stopgap (spec §7 ask 4)
+                } else {
+                    // Whatever this socket missed is not in the summaries:
+                    // the list's next appearance must fetch them, however
+                    // recently the last fetch was.
+                    lastSummaryRefresh = nil
+                    summaryInvalidations += 1
+                }
                 // Fresh socket: everything unconfirmed is eligible to resend
                 // once (idem-dedup'd server-side), including messages queued
                 // while offline. Kicked as a child task so the frame loop
@@ -1367,6 +2029,7 @@ public actor JournalSyncEngine {
                 sentOnThisConnection.removeAll()
                 sendOrderThisConnection.removeAll()
                 mediaSendsThisConnection.removeAll()
+                confirmationWaits.removeAll()
                 Task { await self.flushOutbox() }
                 // Socket is up: either we're already caught up, or the
                 // server is about to replay the backlog. The latter is
@@ -1374,7 +2037,7 @@ public actor JournalSyncEngine {
                 // matters after a long offline stretch, where the replay
                 // can take visible seconds and a "Connecting…" banner
                 // reads as a connection that never completes.
-                setState(store.cursor >= headSeq ? .running : .catchingUp)
+                setState(store.cursor >= headSeq ? .running : .catchingUp, generation: generation)
 
                 lastFrameAt = ContinuousClock.now
                 let watchdog = Task {
@@ -1390,7 +2053,7 @@ public actor JournalSyncEngine {
                             continue
                         }
                         do {
-                            try await connection.ping()
+                            try await connection.ping(timeout: Self.watchdogPingTimeout)
                             misses = 0
                         } catch {
                             misses += 1
@@ -1407,6 +2070,9 @@ public actor JournalSyncEngine {
                 var lastReplayFlush = ContinuousClock.now
                 frameLoop: for try await frame in connection.frames() {
                     lastFrameAt = ContinuousClock.now
+                    // Kept set: the teardown must not write later frames
+                    // either. The next socket clears it.
+                    if let failure = writeFailure { throw failure }
                     switch frame {
                     case .journal(let event):
                         // Backlog frame mid-catch-up: buffer it. The
@@ -1442,7 +2108,7 @@ public actor JournalSyncEngine {
                                 try? await connection.send(.ack(cursor: store.cursor))
                                 appliedSinceAck = 0
                             }
-                            if store.cursor >= headSeq { setState(.running) }
+                            if store.cursor >= headSeq { setState(.running, generation: generation) }
                             continue
                         }
                         // Propagate a throw (disk full, sqlite I/O error) rather than
@@ -1464,11 +2130,22 @@ public actor JournalSyncEngine {
                         // first-ever frame of a convo sees `false`, so this
                         // is true exactly once per new conversation.
                         let isNewConvo = (try? store.conversationExists(event.convoID)) == false
+                        if case .running = state, !isNewConvo, !appliesLiveFrameAtOnce(event) {
+                            try await bufferLiveFrame(event, connection: connection)
+                            continue
+                        }
+                        // Whatever is applied on its own lands after the
+                        // frames buffered before it, in journal order.
+                        try await flushLiveBuffer(connection: connection)
+                        // A timed write may have failed while that flush
+                        // waited on its ack.
+                        if let failure = writeFailure { throw failure }
                         // Note: delivery-confirmed outbox deletion happens
                         // INSIDE applyJournal's transaction (atomic with the
                         // row insert) — see JournalStore.applyJournal.
                         if try store.applyJournal(event) {
                             didApply(event)
+                            stats?.noteEvents(1)
                             appliedSinceAck += 1
                             if appliedSinceAck >= 50 {
                                 try? await connection.send(.ack(cursor: store.cursor))
@@ -1519,7 +2196,7 @@ public actor JournalSyncEngine {
                                 considerAutoOpen(event, firstFrame: false)
                             }
                         }
-                        if store.cursor >= headSeq { setState(.running) }
+                        if store.cursor >= headSeq { setState(.running, generation: generation) }
                     case .ephemeral(let update):
                         for (_, entry) in ephemeralContinuations where entry.convoID == update.convoID {
                             entry.continuation.yield(update)
@@ -1544,16 +2221,10 @@ public actor JournalSyncEngine {
                         // so the buffer should already be empty — belt and
                         // braces.)
                         replayBuffer.removeAll()
-                        refreshSummariesTask?.cancel()
-                        storeEpoch += 1
-                        // The status replay cache mirrors journal state; a
-                        // wiped mirror must not replay pre-wipe meters to
-                        // post-wipe subscribers.
-                        lastSessionStatus.removeAll()
                         // A failed wipe leaves stale rows in place; the server will
                         // simply re-issue snapshot_required on the next connect
                         // (bounded by the reconnect backoff), so this isn't silently lost.
-                        try? store.wipe()
+                        resetMirror()
                         // Force the reconnect deterministically rather than relying on
                         // the server closing the socket right after this frame: if it
                         // ever kept the connection open, later journal frames would
@@ -1615,6 +2286,15 @@ public actor JournalSyncEngine {
                                                    tagCharKnown: tagCharKnown)
                     case .boxStatus(let deviceID, let status):
                         for c in boxStatusContinuations.values { c.yield((deviceID: deviceID, status: status)) }
+                    case .boxLock(let deviceID, let lock):
+                        for c in boxLockContinuations.values { c.yield((deviceID: deviceID, lock: lock)) }
+                    case .accountPanic(let on, let lock):
+                        // The journal closes the socket next: with a
+                        // "revoked" error when it signed this device out
+                        // (the app must say the account is locked, not
+                        // that the device was signed out elsewhere), an
+                        // ordinary close when it froze it.
+                        if on { credentialSignals?(.accountLocked(lock)) }
                     case .notify(let settings):
                         for c in notifyContinuations.values { c.yield(settings) }
                     case .defaults(let defaults):
@@ -1623,10 +2303,36 @@ public actor JournalSyncEngine {
                         for c in boxDefaultsContinuations.values { c.yield(update) }
                     case .settings(let settings):
                         for c in userSettingsContinuations.values { c.yield(settings) }
-                    case .briefing(let signal):
-                        for c in briefingContinuations.values { c.yield(signal) }
                     case .pins(let pins):
                         for c in pinsContinuations.values { c.yield(pins) }
+                    case .archive(let delta):
+                        await archive.apply(delta)
+                    case .sharedMission(let signal):
+                        for c in sharedMissionContinuations.values { c.yield(signal) }
+                    case .cursor(let seq):
+                        guard connection.syncHello == .forYou else { break }
+                        // A `forYou` replay is over. Its frames skip most
+                        // seqs, so land what it buffered, then take the head
+                        // it reached as the cursor.
+                        if !replayBuffer.isEmpty {
+                            appliedSinceAck += try await applyReplayBatch(replayBuffer, connection: connection)
+                            replayBuffer.removeAll(keepingCapacity: true)
+                            lastReplayFlush = ContinuousClock.now
+                        }
+                        // The head can be past `headSeq` (the bridge wrote
+                        // while the replay ran), so frames after `headSeq`
+                        // may be waiting as live ones: land them before the
+                        // cursor passes them, or they would read as already
+                        // written and be lost.
+                        try await flushLiveBuffer(connection: connection)
+                        if let failure = writeFailure { throw failure }
+                        try store.advanceCursor(to: seq)
+                        scopedReplayDone = true
+                        try? await connection.send(.ack(cursor: store.cursor))
+                        appliedSinceAck = 0
+                        if store.cursor >= headSeq { setState(.running, generation: generation) }
+                        // The replay never carries the chats on screen.
+                        for convoID in Set(viewers.map(\.convoID)) { startConversationCatchUp(convoID) }
                     case .helloOK, .unknownControl:
                         break // post-hello control frames are advisory
                     }
@@ -1635,17 +2341,42 @@ public actor JournalSyncEngine {
                 // replay buffered before the cut. The next connect's hello
                 // acks the advanced cursor, so the server resumes past it.
                 flushReplayBufferOnTeardown(&replayBuffer)
+                guard isCurrent(generation) else { return }
+            } catch JournalConnectionError.authRejected where helloToken != token {
+                // The old token was refused after it was replaced: say
+                // hello again at once with the new one.
+                flushReplayBufferOnTeardown(&replayBuffer)
+                guard isCurrent(generation) else { return }
+                liveConnection = nil
+                continue
             } catch JournalConnectionError.authRejected {
                 flushReplayBufferOnTeardown(&replayBuffer)
+                guard isCurrent(generation) else { return }
                 Self.logger.warning("server rejected auth — stopping sync (signed out by server)")
                 liveConnection = nil
                 setState(.offline(reason: "Signed out by server"))
                 failReadyWaiters(JournalSyncError.authRevoked)
                 failAllRPC(RPCRequestError.offline)
                 runTask = nil
+                stoppedByRejection = true
+                credentialSignals?(.rejected)
                 return
+            } catch JournalConnectionError.accountLocked where helloToken != token {
+                flushReplayBufferOnTeardown(&replayBuffer)
+                guard isCurrent(generation) else { return }
+                liveConnection = nil
+                continue
+            } catch JournalConnectionError.accountLocked(let lock) {
+                flushReplayBufferOnTeardown(&replayBuffer)
+                guard isCurrent(generation) else { return }
+                // The token still exists but the account is locked. The
+                // journal does not say when the lock is cleared, so keep
+                // trying at the backoff's pace.
+                Self.logger.warning("server refused the hello: account locked")
+                credentialSignals?(.accountLocked(lock))
             } catch {
                 flushReplayBufferOnTeardown(&replayBuffer)
+                guard isCurrent(generation) else { return }
                 // Fall through to backoff — but never silently: the
                 // 2026-07-13 phone incident sat in this loop for 90
                 // minutes (proxy refusing the ws upgrade) with nothing in
@@ -1653,6 +2384,9 @@ public actor JournalSyncEngine {
                 // line/min at steady state.
                 Self.logger.warning("connect/stream failed (attempt \(self.attempt + 1, privacy: .public)): \(String(describing: error), privacy: .public)")
             }
+            // A stopped loop must not close the connection a newer one now
+            // owns, fail its RPCs or flip its state.
+            guard isCurrent(generation) else { return }
             liveConnection?.close()
             liveConnection = nil
             // The relay is stateless — an in-flight request's answer cannot
@@ -1669,10 +2403,10 @@ public actor JournalSyncEngine {
                 // genuinely fails, the next loop iteration lands in the
                 // normal offline/backoff path (the flag is already cleared).
                 pathChangeReconnect = false
-                setState(.connecting)
+                setState(.connecting, generation: generation)
                 continue
             }
-            setState(.offline(reason: nil))
+            setState(.offline(reason: nil), generation: generation)
             await backoff()
         }
     }
@@ -1721,6 +2455,7 @@ public actor JournalSyncEngine {
     /// and is acked-able, the cursor stops right before the failure, and the
     /// throw still escapes to the reconnect path.
     private func applyReplayBatch(_ batch: [JournalEvent], connection: JournalConnection) async throws -> Int64 {
+        if let writeFailure { throw writeFailure }
         var applied: [JournalEvent]
         do {
             applied = try store.applyJournalBatch(batch)
@@ -1731,6 +2466,10 @@ public actor JournalSyncEngine {
                     if try store.applyJournal(event) { applied.append(event) }
                 }
             } catch let salvageError {
+                // Recorded before the ack suspends: a write that runs
+                // meanwhile (a frame written at once, a timed write) must
+                // not land past the frame that failed.
+                writeFailure = salvageError
                 didApplyBatch(applied)
                 try? await connection.send(.ack(cursor: store.cursor))
                 throw salvageError
@@ -1739,6 +2478,7 @@ public actor JournalSyncEngine {
             // transient): fall through to the normal side-effect pass.
         }
         didApplyBatch(applied)
+        stats?.noteEvents(applied.count)
         return Int64(applied.count)
     }
 
@@ -1748,11 +2488,102 @@ public actor JournalSyncEngine {
     /// failed apply here just leaves the cursor where it was; the reconnect
     /// replays the same frames.
     private func flushReplayBufferOnTeardown(_ buffer: inout [JournalEvent]) {
-        guard !buffer.isEmpty else { return }
-        if let applied = try? store.applyJournalBatch(buffer) {
-            didApplyBatch(applied)
+        if !buffer.isEmpty {
+            if let applied = try? store.applyJournalBatch(buffer) {
+                didApplyBatch(applied)
+            }
+            buffer.removeAll()
         }
-        buffer.removeAll()
+        // Live frames come after the replay's, so they land second, unless
+        // a timed write of earlier ones failed: then none may land, or the
+        // cursor would pass the lost ones. The journal replays them all.
+        let live = liveBuffer
+        dropLiveBuffer()
+        if writeFailure == nil, !live.isEmpty, let applied = try? store.applyJournalBatch(live) {
+            didApplyBatch(applied)
+            stats?.noteEvents(applied.count)
+        }
+    }
+
+    // MARK: Live frames written together
+
+    /// How long a live frame may wait to be written with the ones after it.
+    /// A phone that only follows the tracker takes in thousands of frames a
+    /// day while it is open; written one transaction each, every frame cost
+    /// over ten times the disk writes of the same frames written together.
+    static let liveFlushDelay: Duration = .seconds(1)
+    /// A buffer this full is written at once.
+    static let liveBatchMax = 200
+
+    /// Whether a live frame is written as it arrives rather than with the
+    /// next group: one the user is looking at (an open conversation), one
+    /// this device sent (its echo confirms the send and clears the outbox),
+    /// and one a pending auto-open is waiting on. The rest (tracker and
+    /// mission markers, status and titles of conversations not on screen)
+    /// shows nowhere a second's delay can be seen.
+    private func appliesLiveFrameAtOnce(_ event: JournalEvent) -> Bool {
+        event.sender == ownSender
+            || viewers.contains(where: { $0.convoID == event.convoID })
+            || pendingAutoOpen.contains(event.convoID)
+    }
+
+    private func bufferLiveFrame(_ event: JournalEvent, connection: JournalConnection) async throws {
+        liveBuffer.append(event)
+        if liveBuffer.count >= Self.liveBatchMax {
+            try await flushLiveBuffer(connection: connection)
+            return
+        }
+        guard liveFlushTask == nil else { return }
+        liveFlushTask = Task { [weak self] in
+            try? await Task.sleep(for: Self.liveFlushDelay)
+            guard !Task.isCancelled else { return }
+            await self?.flushLiveBufferOnTimer()
+        }
+    }
+
+    /// The timer's flush, on the socket that is live now (a teardown writes
+    /// or drops the buffer and cancels the timer, so a buffer is always the
+    /// live socket's). A failed write closes the socket: the frame loop
+    /// then takes the same reconnect path as a failed single write, and the
+    /// journal replays the frames from the unchanged cursor.
+    private func flushLiveBufferOnTimer() async {
+        liveFlushTask = nil
+        await flushLiveBufferOffLoop()
+    }
+
+    /// Writes the buffer outside the frame loop (the timer, a chat coming
+    /// on screen) on the socket that is live now.
+    private func flushLiveBufferOffLoop() async {
+        guard let connection = liveConnection else { return }
+        do {
+            try await flushLiveBuffer(connection: connection)
+        } catch {
+            // The salvage's ack can outlast the socket: once the next one is
+            // up, its replay starts from the unchanged cursor, and a failure
+            // recorded now would refuse it.
+            guard liveConnection?.id == connection.id else { return }
+            Self.logger.warning("live batch write failed, reconnecting: \(error.localizedDescription, privacy: .public)")
+            writeFailure = error
+            connection.close()
+        }
+    }
+
+    /// Writes the buffered live frames in one transaction, runs their side
+    /// effects, and acks the cursor they reached.
+    private func flushLiveBuffer(connection: JournalConnection) async throws {
+        guard !liveBuffer.isEmpty else { return }
+        let batch = liveBuffer
+        dropLiveBuffer()
+        let applied = try await applyReplayBatch(batch, connection: connection)
+        if applied > 0 {
+            try? await connection.send(.ack(cursor: store.cursor))
+        }
+    }
+
+    private func dropLiveBuffer() {
+        liveBuffer.removeAll()
+        liveFlushTask?.cancel()
+        liveFlushTask = nil
     }
 
     /// Side effects owed to every frame that actually wrote (apply returned
@@ -1761,6 +2592,7 @@ public actor JournalSyncEngine {
     /// whose blobRef collides with the replayed one (bugbot "Media confirm
     /// ignores duplicate guard").
     private func didApply(_ event: JournalEvent) {
+        appliedEventCount += 1
         publishItemMarker(event)
         publishMissionMarker(event)
         publishMemoryMarker(event)
@@ -1776,6 +2608,7 @@ public actor JournalSyncEngine {
     /// batch instead of one of each per frame.
     private func didApplyBatch(_ events: [JournalEvent]) {
         guard !events.isEmpty else { return }
+        appliedEventCount += events.count
         for event in events {
             publishItemMarker(event); publishMissionMarker(event); publishMemoryMarker(event)
             publishRoutineMarker(event); publishCoordinatorEvent(event); confirmMediaSendIfNeeded(event)

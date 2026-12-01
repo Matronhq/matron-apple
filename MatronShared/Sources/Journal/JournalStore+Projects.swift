@@ -1,6 +1,7 @@
 import Foundation
 import GRDB
 import MatronModels
+import os
 
 // Project cache (spec 2026-09-30 §4, §6). Records and queries for the
 // `project` table created by migration v14. Filled from GET /projects and
@@ -11,8 +12,16 @@ private func ms(_ d: Date?) -> Int64? { d.map { Int64($0.timeIntervalSince1970 *
 private func date(_ v: Int64) -> Date { Date(timeIntervalSince1970: Double(v) / 1000) }
 private func date(_ v: Int64?) -> Date? { v.map { Date(timeIntervalSince1970: Double($0) / 1000) } }
 
+/// Sorted keys, so an unchanged value encodes to the same text and an
+/// unchanged row can be recognised and left unwritten.
+private let projectsEncoder: JSONEncoder = {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    return encoder
+}()
+
 private func encodeJSON<T: Encodable>(_ value: T?) -> String? {
-    guard let value, let data = try? JSONEncoder().encode(value) else { return nil }
+    guard let value, let data = try? projectsEncoder.encode(value) else { return nil }
     return String(decoding: data, as: UTF8.self)
 }
 private func decodeJSON<T: Decodable>(_ type: T.Type, _ json: String?) -> T? {
@@ -95,33 +104,51 @@ extension JournalStore {
     /// over. `card_json` belongs to the list: a project without card
     /// fields (the detail, create and merge routes, or an older journal)
     /// keeps the stored one, and one with them replaces it.
+    ///
+    /// A row that comes out identical to the stored one is not written
+    /// (see `saveChanged`).
     private static func save(_ project: Project, _ db: Database) throws {
-        let kept = try Row.fetchOne(db, sql: "SELECT sessions_by_box_json, card_json, feed_json FROM project WHERE id = ?",
-                                    arguments: [project.id])
-        try ProjectRecord(project, sessionsByBoxJson: kept?["sessions_by_box_json"],
-                          cardJson: kept?["card_json"], feedJson: kept?["feed_json"]).save(db)
+        let stored = try ProjectRecord.fetchOne(db, key: project.id)
+        let record = record(project, over: stored)
+        if record != stored { try record.save(db) }
+    }
+
+    private static func record(_ project: Project, over stored: ProjectRecord?) -> ProjectRecord {
+        ProjectRecord(project, sessionsByBoxJson: stored?.sessionsByBoxJson,
+                      cardJson: stored?.cardJson, feedJson: stored?.feedJson)
     }
 
     public func upsertProjects(_ projects: [Project]) throws {
         guard !projects.isEmpty else { return }
-        try db.write { db in for p in projects { try Self.save(p, db) } }
+        try metrics.measureWrite("upsertProjects", on: db) { db in for p in projects { try Self.save(p, db) } }
     }
 
     /// `GET /projects` returns the complete set, so this write is
     /// authoritative (same reasoning as `replaceMissions`). `protectedIDs`:
     /// ids a detail fetch or a create wrote since the list GET started —
     /// kept, and not overwritten by the (older) list row.
+    ///
+    /// Which rows changed is worked out on a reader first, as in
+    /// `replaceMissions` (see `changedKeys`): reading every stored project
+    /// on a cold page cache once held the writer for about 20 s. The write
+    /// re-reads only the changed ones.
     public func replaceProjects(_ projects: [Project], keeping protectedIDs: Set<String> = []) throws {
-        try db.write { db in
-            for p in projects where !protectedIDs.contains(p.id) { try Self.save(p, db) }
+        let listed = projects.filter { !protectedIDs.contains($0.id) }
+        let changed: Set<String> = try db.read { db in
+            let stored = try ProjectRecord.fetchAll(db, keys: listed.map(\.id))
+            let byID = Dictionary(stored.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            return Set(listed.filter { Self.record($0, over: byID[$0.id]) != byID[$0.id] }.map(\.id))
+        }
+        try metrics.measureWrite("replaceProjects", on: db) { db in
+            for p in listed where changed.contains(p.id) { try Self.save(p, db) }
             let ids = Array(Set(projects.map(\.id)).union(protectedIDs))
             try ProjectRecord.filter(!ids.contains(Column("id"))).deleteAll(db)
         }
     }
 
     public func setProjectSessionsByBox(id: String, _ map: [String: Int]) throws {
-        let data = try JSONEncoder().encode(map)
-        try db.write { db in
+        let data = try projectsEncoder.encode(map)
+        try metrics.measureWrite("setProjectSessionsByBox", on: db) { db in
             try db.execute(sql: "UPDATE project SET sessions_by_box_json = ? WHERE id = ?",
                            arguments: [String(decoding: data, as: UTF8.self), id])
         }
@@ -131,7 +158,7 @@ extension JournalStore {
     /// cached (the detail upserts the project first).
     public func setProjectFeed(id: String, _ feed: ProjectFeed) throws {
         let json = encodeJSON(feed)
-        try db.write { db in
+        try metrics.measureWrite("setProjectFeed", on: db) { db in
             try db.execute(sql: "UPDATE project SET feed_json = ? WHERE id = ?", arguments: [json, id])
         }
     }
@@ -150,18 +177,18 @@ extension JournalStore {
     }
 
     public func projectsStream() -> AsyncStream<[Project]> {
-        Self.stream(ValueObservation.measuredTracking("projectsStream", in: metrics) { db in
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("projectsStream", in: metrics) { db in
             try ProjectRecord.fetchAll(db, sql: "SELECT * FROM project \(Self.projectsOrder)").map(\.project)
         }.removeDuplicates(), in: db)
     }
 
     public func projectStream(id: String) -> AsyncStream<Project?> {
-        Self.stream(ValueObservation.measuredTracking("projectStream", in: metrics) { db in try ProjectRecord.fetchOne(db, key: id)?.project }
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("projectStream", in: metrics) { db in try ProjectRecord.fetchOne(db, key: id)?.project }
             .removeDuplicates(), in: db)
     }
 
     public func projectSessionsByBoxStream(id: String) -> AsyncStream<[String: Int]> {
-        Self.stream(ValueObservation.measuredTracking("projectSessionsByBoxStream", in: metrics) { db -> [String: Int] in
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("projectSessionsByBoxStream", in: metrics) { db -> [String: Int] in
             guard let json = try String.fetchOne(db, sql: "SELECT sessions_by_box_json FROM project WHERE id = ?",
                                                  arguments: [id]) else { return [:] }
             return (try? JSONDecoder().decode([String: Int].self, from: Data(json.utf8))) ?? [:]
@@ -171,14 +198,14 @@ extension JournalStore {
     /// The detail's first feed pages; `nil` until a detail refresh from a
     /// journal with the roll-up has written them.
     public func projectFeedStream(id: String) -> AsyncStream<ProjectFeed?> {
-        Self.stream(ValueObservation.measuredTracking("projectFeedStream", in: metrics) { db -> ProjectFeed? in
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("projectFeedStream", in: metrics) { db -> ProjectFeed? in
             decodeJSON(ProjectFeed.self, try String.fetchOne(db, sql: "SELECT feed_json FROM project WHERE id = ?",
                                                              arguments: [id]))
         }.removeDuplicates(), in: db)
     }
 
     public func missionsStream(projectID: String) -> AsyncStream<[Mission]> {
-        Self.stream(ValueObservation.measuredTracking("missionsStream.project", in: metrics) { db in
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("missionsStream.project", in: metrics) { db in
             try MissionRecord.fetchAll(db, sql: """
                 SELECT * FROM mission WHERE project_id = ?
                 ORDER BY state DESC, last_milestone_at IS NULL, last_milestone_at DESC, created_at DESC
@@ -188,7 +215,7 @@ extension JournalStore {
 
     /// The project page's "Add a mission" choices.
     public func unfiledOpenMissionsStream() -> AsyncStream<[Mission]> {
-        Self.stream(ValueObservation.measuredTracking("unfiledOpenMissionsStream", in: metrics) { db in
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("unfiledOpenMissionsStream", in: metrics) { db in
             try MissionRecord.fetchAll(db, sql: """
                 SELECT * FROM mission WHERE project_id IS NULL AND state = 'open'
                 ORDER BY last_milestone_at IS NULL, last_milestone_at DESC, created_at DESC
@@ -198,30 +225,79 @@ extension JournalStore {
 
     /// Open items awaiting the user across every mission in the project.
     public func needsYouItemsStream(projectID: String) -> AsyncStream<[TrackerItem]> {
-        Self.stream(ValueObservation.measuredTracking("needsYouItemsStream", in: metrics) { db in
-            try ItemRecord.fetchAll(db, sql: """
-                SELECT i.* FROM item i JOIN mission m ON m.id = i.mission_id
-                WHERE m.project_id = ? AND i.state = 'open' AND i.awaiting = 'user'
-                ORDER BY i.updated_at DESC, i.num DESC
-                """, arguments: [projectID]).map(\.item)
-        }.removeDuplicates(), in: db)
+        let index = itemsIndex
+        return projectItemsStream(projectID: projectID) { index.needsYouItemsStream(missionIDs: $0) }
+    }
+
+    static func projectNeedsYouItems(_ db: Database, _ projectID: String) throws -> [TrackerItem] {
+        try ItemRecord.fetchAll(db, sql: """
+            SELECT i.* FROM item i JOIN mission m ON m.id = i.mission_id
+            WHERE m.project_id = ? AND i.state = 'open' AND i.awaiting = 'user'
+            ORDER BY i.updated_at DESC, i.num DESC
+            """, arguments: [projectID]).map(\.item)
     }
 
     /// Every open item across every mission in the project, newest first —
     /// the project page's "Other open items" list (it leaves out the ones
     /// Needs you already shows).
     public func openItemsStream(projectID: String) -> AsyncStream<[TrackerItem]> {
-        Self.stream(ValueObservation.measuredTracking("openItemsStream", in: metrics) { db in
-            try ItemRecord.fetchAll(db, sql: """
-                SELECT i.* FROM item i JOIN mission m ON m.id = i.mission_id
-                WHERE m.project_id = ? AND i.state = 'open'
-                ORDER BY i.updated_at DESC, i.num DESC
-                """, arguments: [projectID]).map(\.item)
+        let index = itemsIndex
+        return projectItemsStream(projectID: projectID) { index.openItemsStream(missionIDs: $0) }
+    }
+
+    static func projectOpenItems(_ db: Database, _ projectID: String) throws -> [TrackerItem] {
+        try ItemRecord.fetchAll(db, sql: """
+            SELECT i.* FROM item i JOIN mission m ON m.id = i.mission_id
+            WHERE m.project_id = ? AND i.state = 'open'
+            ORDER BY i.updated_at DESC, i.num DESC
+            """, arguments: [projectID]).map(\.item)
+    }
+
+    /// The ids of a project's missions, live. Reads the `mission` table
+    /// only, so an item write does not re-run it.
+    func projectMissionIDsStream(projectID: String) -> AsyncStream<Set<String>> {
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("projectMissionIDsStream", in: metrics) { db in
+            Set(try String.fetchAll(db, sql: "SELECT id FROM mission WHERE project_id = ?", arguments: [projectID]))
         }.removeDuplicates(), in: db)
     }
 
+    /// A project item list served by the items index: `list` for the
+    /// project's current missions, followed again whenever its missions
+    /// change. Each value is `list`'s for the latest mission set only (a
+    /// late value from the set before is dropped), and a value equal to
+    /// the one before is not repeated, as the value observation's
+    /// `removeDuplicates` does not.
+    private func projectItemsStream(
+        projectID: String, _ list: @escaping @Sendable (Set<String>) -> AsyncStream<[TrackerItem]>
+    ) -> AsyncStream<[TrackerItem]> {
+        let missionIDs = projectMissionIDsStream(projectID: projectID)
+        return AsyncStream { continuation in
+            let latest = OSAllocatedUnfairLock(initialState: (generation: 0, last: [TrackerItem]?.none))
+            let task = Task {
+                var inner: Task<Void, Never>?
+                for await ids in missionIDs {
+                    inner?.cancel()
+                    let generation = latest.withLock { state -> Int in state.generation += 1; return state.generation }
+                    inner = Task {
+                        for await items in list(ids) {
+                            let fresh = latest.withLock { state -> Bool in
+                                guard state.generation == generation, state.last != items else { return false }
+                                state.last = items
+                                return true
+                            }
+                            if fresh { continuation.yield(items) }
+                        }
+                    }
+                }
+                inner?.cancel()
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
     public func recentMilestonesStream(projectID: String, limit: Int) -> AsyncStream<[Milestone]> {
-        Self.stream(ValueObservation.measuredTracking("recentMilestonesStream", in: metrics) { db in
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("recentMilestonesStream", in: metrics) { db in
             try MilestoneRecord.fetchAll(db, sql: """
                 SELECT ml.* FROM milestone ml JOIN mission m ON m.id = ml.mission_id
                 WHERE m.project_id = ? ORDER BY ml.created_at DESC, ml.num DESC LIMIT ?

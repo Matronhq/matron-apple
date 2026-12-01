@@ -1,4 +1,5 @@
 import Foundation
+import MatronJournal
 import MatronChat
 import MatronModels
 
@@ -76,6 +77,11 @@ public final class ChatListViewModel {
         groups.flatMap(\.summaries) + (hiddenSummary.map { [$0] } ?? [])
             + pinnedSummaries.values.sorted { $0.id < $1.id }
     }
+    /// Every chat's id and title, in snapshot order. For readers that need
+    /// only the titles: it changes far less often than `groups` (which
+    /// moves with every snippet and timestamp), and reading it copies two
+    /// strings a chat rather than every summary.
+    public private(set) var allTitles: [ChatTitle] = []
     /// Sessions that arrived while the app was live without this device
     /// asking for them — an agent, the Coordinator or a routine started
     /// them — and that the user has not opened since. Rows draw a "New"
@@ -96,7 +102,19 @@ public final class ChatListViewModel {
         if newConversationIDs.contains(id) { newConversationIDs.remove(id) }
     }
 
+    /// Conversations opened from outside the list (Archived), by id: their
+    /// summary as it was when opened, for the chat header to draw while the
+    /// conversation is not in the list. A conversation back in the list is
+    /// read from the list instead.
+    public private(set) var openedOutsideList: [String: ChatSummary] = [:]
+
+    /// The user opened `summary` from somewhere other than the list.
+    public func keepSummary(_ summary: ChatSummary) {
+        if openedOutsideList[summary.id] != summary { openedOutsideList[summary.id] = summary }
+    }
+
     /// The newest raw snapshot, kept so `hiddenConversationID` can re-partition.
+
     private var lastSnapshot: [ChatSummary]?
 
     private let chat: ChatService
@@ -105,7 +123,9 @@ public final class ChatListViewModel {
     /// Snapshots are applied at most once per interval; see `schedule`.
     private let coalesceInterval: Duration
     private var lastApplied: ContinuousClock.Instant?
-    private var pending: Partition?
+    /// Replaced through `OffMainRelease`: a dropped partition holds every
+    /// chat's summary, and freeing them showed up on main in busy samples.
+    @ObservationIgnored private var pending: Partition?
     private var flushTask: Task<Void, Never>?
     /// Where snapshots publish through, if anywhere (the Mac window passes
     /// the shared gate). `nil` publishes as soon as a snapshot is applied.
@@ -129,14 +149,11 @@ public final class ChatListViewModel {
         self.gate = gate
     }
 
-    /// Subscribes to the long-lived `ChatService.chatSummaries()` stream
-    /// (Phase 2.5). The stream yields the broadcaster's latest snapshot
-    /// immediately on register, then a fresh snapshot for every diff the
-    /// `RoomListSubscription` reports — so an empty first yield (sliding
-    /// sync still warming up) just means the next yield will arrive when
-    /// rooms land. The pre-Phase-2.5 30×1s retry loop existed only to
-    /// mask that one-shot empty-first-snapshot race; with the long-lived
-    /// stream it's pure dead code.
+    /// Subscribes to the long-lived `ChatService.chatSummaries()` stream.
+    /// The stream yields the current list immediately, then a fresh
+    /// snapshot whenever the mirror's conversations change — so an empty
+    /// first yield (first sync still running) just means the next yield
+    /// will arrive when conversations land.
     public func start() {
         observationTask?.cancel()
         observationTask = Task { [weak self] in
@@ -179,6 +196,17 @@ public final class ChatListViewModel {
         public var totalUnread: Int
         public var hidden: ChatSummary?
         public var pinned: [String: ChatSummary]
+        /// Every chat's id and title, hidden and pinned ones too.
+        public var titles: [ChatTitle] = []
+    }
+
+    public struct ChatTitle: Equatable, Sendable {
+        public let id: String
+        public let title: String
+        public init(id: String, title: String) {
+            self.id = id
+            self.title = title
+        }
     }
 
     /// Splits the hidden chat and the pinned ones out of a snapshot. Unread
@@ -199,7 +227,8 @@ public final class ChatListViewModel {
             visible.append(summary)
         }
         return Partition(groups: group(summaries: visible), totalUnread: snapshot.reduce(0) { $0 + $1.unreadCount },
-                         hidden: hidden, pinned: pinned)
+                         hidden: hidden, pinned: pinned,
+                         titles: snapshot.map { ChatTitle(id: $0.id, title: $0.title) })
     }
 
     /// Re-applies the latest snapshot under the current hidden and pinned ids.
@@ -208,7 +237,7 @@ public final class ChatListViewModel {
         // Supersedes any parked snapshot: `lastSnapshot` is the newest.
         flushTask?.cancel()
         flushTask = nil
-        pending = nil
+        OffMainRelease.replace(&pending, with: nil)
         apply(Self.partition(lastSnapshot, hiding: hiddenConversationID, pinned: pinnedConversationIDs), now: true)
     }
 
@@ -224,7 +253,7 @@ public final class ChatListViewModel {
     private func schedule(_ partition: Partition) {
         let now = ContinuousClock.now
         if let lastApplied, now - lastApplied < coalesceInterval {
-            pending = partition
+            OffMainRelease.replace(&pending, with: partition)
             if flushTask == nil {
                 let delay = coalesceInterval - (now - lastApplied)
                 flushTask = Task { [weak self] in
@@ -244,7 +273,7 @@ public final class ChatListViewModel {
         // its (older) snapshot, or it would apply on top of this newer one.
         flushTask?.cancel()
         flushTask = nil
-        pending = nil
+        OffMainRelease.replace(&pending, with: nil)
         apply(partition)
     }
 
@@ -264,7 +293,10 @@ public final class ChatListViewModel {
 
     private func publish(_ partition: Partition) {
         let causes = StallCauseRecorder.shared
-        if groups != partition.groups { groups = partition.groups; causes.note("ChatList.groups") }
+        if groups != partition.groups {
+            OffMainRelease.replace(&groups, with: partition.groups)
+            causes.note("ChatList.groups")
+        }
         if hiddenSummary != partition.hidden { hiddenSummary = partition.hidden; causes.note("ChatList.hiddenSummary") }
         if pinnedSummaries != partition.pinned { pinnedSummaries = partition.pinned; causes.note("ChatList.pinnedSummaries") }
         let hidden = partition.hidden.map(ChatCounts.init) ?? ChatCounts(unread: 0, needsYou: 0)
@@ -273,17 +305,25 @@ public final class ChatListViewModel {
         if pinnedCounts != pinned { pinnedCounts = pinned; causes.note("ChatList.pinnedCounts") }
         let anyChat = !partition.groups.isEmpty || partition.hidden != nil || !partition.pinned.isEmpty
         if hasChats != anyChat { hasChats = anyChat }
+        if allTitles != partition.titles {
+            OffMainRelease.replace(&allTitles, with: partition.titles)
+            causes.note("ChatList.allTitles")
+        }
         if totalUnread != partition.totalUnread { totalUnread = partition.totalUnread; causes.note("ChatList.totalUnread") }
         if isLoading { isLoading = false }
         if error != nil { error = nil }
     }
 
-    /// iOS pull-to-refresh / Mac `⌘R` entry point. Drives a one-shot
-    /// `client.rooms()` snapshot through the live broadcaster pipe via
-    /// `ChatService.forceSnapshot()` — the active `start()` stream
-    /// receives the extra yield. The live `RoomListSubscription` and its
-    /// per-room handles stay alive; refresh adds a snapshot, never tears
-    /// the listener down.
+    /// Reports the list on screen for as long as the calling task runs:
+    /// call it from the list's `.task`, which SwiftUI cancels when the list
+    /// leaves the screen. See `ChatService.listDidAppear(_:)`.
+    public func listOnScreen() async {
+        await ChatListPresence.hold(chat)
+    }
+
+    /// iOS pull-to-refresh / Mac `⌘R` entry point: re-fetches the summaries
+    /// via `ChatService.forceSnapshot()`; the active `start()` stream sees
+    /// the result. Never tears the stream down.
     public func refresh() async {
         do {
             try await chat.forceSnapshot()
@@ -297,51 +337,16 @@ public final class ChatListViewModel {
 
     /// Cancels the in-flight observation task. Call from `View.onDisappear`,
     /// or when the session changes / user signs out, so the underlying
-    /// AsyncStream's continuation is released. Phase 2.5 flipped
-    /// `chatSummaries()` to a long-lived broadcaster stream; cancelling
-    /// here unregisters this consumer's continuation without disturbing
-    /// the upstream `RoomListSubscription`, so re-`start()` after a
-    /// session swap reuses the warm listener.
+    /// AsyncStream's continuation is released. Cancelling here ends only
+    /// this consumer's subscription; other consumers are undisturbed.
     public func cancel() {
         observationTask?.cancel()
         observationTask = nil
         flushTask?.cancel()
         flushTask = nil
-        pending = nil
+        OffMainRelease.replace(&pending, with: nil)
         // Drops a publish still waiting in the gate.
         applyGeneration += 1
-    }
-
-    /// The rows a sidebar draws: the newest `limit` chats, still in their
-    /// groups, plus how many are left out. The sidebar `List` diffs every
-    /// row it holds on each applied snapshot, about once a second while
-    /// agents are live; at 1,909 rows that diff alone outlasted the second
-    /// on a developer Mac and kept the main thread busy (live sample,
-    /// 2026-10-08). The selected chat is always kept, so one opened from
-    /// search, a link or a notification still shows as selected: past the
-    /// window it is added on its own at the end of its group, rather than
-    /// widening the window to reach it.
-    public struct SidebarWindow: Equatable, Sendable {
-        public var groups: [GroupedSummaries]
-        public var hiddenCount: Int
-    }
-
-    public nonisolated static func sidebarWindow(_ groups: [GroupedSummaries], limit: Int,
-                                                 keeping selectedID: String? = nil) -> SidebarWindow {
-        var shown: [GroupedSummaries] = []
-        var remaining = max(0, limit)
-        var hidden = 0
-        for group in groups {
-            var rows = Array(group.summaries.prefix(remaining))
-            remaining -= rows.count
-            if let selectedID, rows.count < group.summaries.count,
-               let selected = group.summaries[rows.count...].first(where: { $0.id == selectedID }) {
-                rows.append(selected)
-            }
-            hidden += group.summaries.count - rows.count
-            if !rows.isEmpty { shown.append(GroupedSummaries(group: group.group, summaries: rows)) }
-        }
-        return SidebarWindow(groups: shown, hiddenCount: hidden)
     }
 
     public nonisolated static func group(summaries: [ChatSummary], now: Date = Date(), calendar: Calendar = .current) -> [GroupedSummaries] {
@@ -361,5 +366,24 @@ public final class ChatListViewModel {
         case (_?, nil): return true
         case (nil, nil): return a.title < b.title
         }
+    }
+}
+
+/// Reports a chat list on screen to its `ChatService` for as long as the
+/// calling task runs (a view's `.task`, which SwiftUI cancels when the list
+/// leaves the screen), and again each time the app comes back to the front,
+/// so a list that stayed on screen through the background refreshes then.
+public enum ChatListPresence {
+    public static func hold(_ chat: ChatService, activity: AppActivity = .shared) async {
+        let token = UUID()
+        // Subscribed before the first report, which waits for a fetch: a
+        // return to the front during that wait is kept and reported after.
+        let returns = activity.becameActive()
+        await chat.listDidAppear(token)
+        // Ends when the task is cancelled.
+        for await _ in returns {
+            await chat.listDidAppear(token)
+        }
+        await chat.listDidDisappear(token)
     }
 }

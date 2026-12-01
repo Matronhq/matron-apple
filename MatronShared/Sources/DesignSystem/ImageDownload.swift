@@ -31,6 +31,16 @@ public struct ImageDownload: Identifiable {
         return UTType(identifier)
     }
 
+    /// The image type the file's own name gives — enough to open a Save
+    /// panel before the bytes arrive, and the name the user will see
+    /// anyway. `nil` when only the bytes can tell: chat images carry no
+    /// name, and a URL's suffix is not trusted to match its bytes.
+    static func knownType(name: String?) -> UTType? {
+        guard let ext = name.map({ ($0 as NSString).pathExtension }), !ext.isEmpty,
+              let type = UTType(filenameExtension: ext), type.conforms(to: .image) else { return nil }
+        return type
+    }
+
     /// `name` when it has an extension; otherwise `name` (or "Image") with
     /// the sniffed type's preferred extension added. Path separators are
     /// dropped so a hostile name can't point the save anywhere else.
@@ -54,32 +64,6 @@ public struct ImageDownload: Identifiable {
         let url = directory.appendingPathComponent(filename)
         try data.write(to: url, options: .atomic)
         return url
-    }
-}
-
-/// `fileExporter` payload for a downloaded image: the original bytes,
-/// written as they are.
-struct ImageFileDocument: FileDocument {
-    static var readableContentTypes: [UTType] { [.image] }
-    /// The concrete types `ImageDownload` sniffs, so the Save panel keeps
-    /// the file's real type and extension instead of falling back to the
-    /// abstract `.image`.
-    static var writableContentTypes: [UTType] {
-        [.png, .jpeg, .heic, .heif, .gif, .tiff, .bmp, .webP, .image]
-    }
-
-    let data: Data
-
-    init(data: Data) {
-        self.data = data
-    }
-
-    init(configuration: ReadConfiguration) throws {
-        data = configuration.file.regularFileContents ?? Data()
-    }
-
-    func fileWrapper(configuration: WriteConfiguration) throws -> FileWrapper {
-        FileWrapper(regularFileWithContents: data)
     }
 }
 

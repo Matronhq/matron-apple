@@ -32,6 +32,28 @@ final class ItemThreadRowTests: XCTestCase {
         XCTAssertEqual(rows, [.header, .meta, .body, .actions, .divider, .comment("a"), .comment("b"), .pending("p")])
     }
 
+    /// A secret request gets its Enter secret card above the body, only
+    /// while it is open and only when the host can open the sheet.
+    func test_aSecretRequest_getsItsCardUnderTheBody() {
+        let secret = TrackerItem(id: "it_1", num: 1, kind: .question, title: "Secret needed: Deploy key",
+                                 body: "An agent needs Deploy key.", labels: ["secret"],
+                                 links: [TrackerLink(url: "https://viewer.example.com/l/AbCdEfGh1234", title: "Enter secret")],
+                                 originConvoID: "c1")
+        #if os(macOS)
+        let meta: [ItemThreadRow] = [.meta]
+        #else
+        let meta: [ItemThreadRow] = []
+        #endif
+        XCTAssertEqual(ItemDetailView.rows(for: model(item: secret), offersActions: true, offersSecret: true),
+                       [.header] + meta + [.secret, .body, .divider])
+        XCTAssertFalse(ItemDetailView.rows(for: model(item: secret), offersActions: true).contains(.secret),
+                       "no sheet to open: the link still opens the browser form")
+        let answered = TrackerItem(id: "it_1", num: 1, kind: .question, state: .closed, title: "Secret needed: Deploy key",
+                                   labels: ["secret"], links: secret.links, originConvoID: "c1")
+        XCTAssertFalse(ItemDetailView.rows(for: model(item: answered), offersActions: true, offersSecret: true).contains(.secret))
+        XCTAssertFalse(ItemDetailView.rows(for: model(item: item(body: "Body")), offersActions: true, offersSecret: true).contains(.secret))
+    }
+
     /// The working indicator is the last row, under replies still sending.
     func test_theWorkingRow_closesTheThread_whileTheAgentIsBusy() {
         let pending = [ItemDetailView.PendingComment(id: "p", body: "Three", attachmentCount: 0, attempts: 0, lastError: nil)]

@@ -206,6 +206,8 @@ final class MacItemDetailSlot {
     let itemID: String
     var viewModel: ItemDetailViewModel?
     var images: [String: Image] = [:]
+    /// The frames of the thread images whose files are animated.
+    var animations: [String: AnimatedImageSource] = [:]
     var galleryPreview: MacItemDetailHost.GalleryPreview?
     /// The in-app audio/video player for a tapped attachment.
     var mediaPreview: MediaPlayerPreview?
@@ -213,6 +215,9 @@ final class MacItemDetailSlot {
     /// attachment while its first fetch is still in flight is ignored
     /// rather than starting a duplicate download.
     var fetchingBlobRefs: Set<String> = []
+    /// The fetch in flight for each of those, so a Download or a drag
+    /// started meanwhile waits for it rather than being dropped.
+    @ObservationIgnored var fetches: [String: Task<URL?, Never>] = [:]
     /// `ItemReadMemory.wasAtBottom(itemID:)`, read once when the slot is
     /// created and handed to `ItemDetailView` as `startsAtBottom`.
     var startsAtBottom = false
@@ -243,6 +248,20 @@ struct MacItemsPane: View {
         if state.back() == .closePane { onClose() }
     }
 
+    /// The pane's list: the AppKit items list.
+    private var list: some View {
+        let state = state
+        return MacItemsAppKitList(
+            viewModel: viewModel,
+            originTitles: { state.originTitles },
+            // A double-click's second click lands on the list again
+            // while the item is being pushed: open it once.
+            onSelect: { if state.path.last != $0.id { state.path.append($0.id) } },
+            onMove: { id, index in Task { await viewModel.move(itemID: id, toIndex: index) } },
+            onCreate: { state.showCreate = true },
+            onOpenConversation: handleOpenConversation)
+    }
+
     var body: some View {
         let _ = StallCauseRecorder.shared.note("ItemsPane.body")
         MacItemsPaneChrome(title: "Tasks & decisions", showsBackChevron: showsBackChevron,
@@ -258,23 +277,7 @@ struct MacItemsPane: View {
             // `MacItemsPaneStackTests`). The list stays mounted underneath so
             // its scroll position survives a push and pop.
             ZStack {
-                ItemsListView(
-                    model: .init(
-                        needsYou: viewModel.sections.needsYou, tasks: viewModel.sections.tasks,
-                        decisions: viewModel.sections.decisions, done: viewModel.sections.done,
-                        originTitles: state.originTitles, isSupported: viewModel.isSupported, isRefreshing: viewModel.isRefreshing,
-                        // Fix wave part 2, item C: outbox "create" rows not
-                        // yet confirmed by the server.
-                        pending: viewModel.pendingCreates.map {
-                            ItemsListView.PendingRow(id: $0.id, kind: $0.kind, title: $0.title, isFailed: $0.lastError != nil, error: $0.lastError)
-                        }),
-                    scope: Binding(get: { viewModel.scope }, set: { viewModel.scope = $0 }),
-                    convoID: viewModel.convoID,
-                    thumbnail: { _ in nil },
-                    onSelect: { state.path.append($0.id) },
-                    onMove: { id, index in Task { await viewModel.move(itemID: id, toIndex: index) } },
-                    onCreate: { state.showCreate = true },
-                    onOpenConversation: handleOpenConversation)
+                list
                 .opacity(state.path.isEmpty ? 1 : 0)
                 .allowsHitTesting(state.path.isEmpty)
                 .accessibilityHidden(!state.path.isEmpty)
@@ -441,15 +444,8 @@ struct MacItemDetailHost: View {
     /// drag session to lose `dropExited` — only its static loader,
     /// `ComposerDropDelegate.attach`, is).
     @State private var isDropTargeted = false
-    /// Whether this host draws the thread natively
-    /// (`MacItemNativeThread`) or with the SwiftUI stack: read once, so
-    /// flipping the setting changes the next item opened, never this one.
-    @State private var usesNativeThread = MacItemThreadFlag.isOn()
-
-    @ViewBuilder
-    private func threadView(_ detail: ItemDetailView) -> some View {
-        if usesNativeThread { MacItemNativeThread(detail: detail) } else { detail }
-    }
+    /// The native secret entry sheet, while one is open.
+    @State private var secretEntry: SecretEntryModel?
 
     /// Identifiable wrapper so `.sheet(item:)` has something to key on —
     /// `ImageGallery` itself isn't `Identifiable` (same pattern as
@@ -470,35 +466,26 @@ struct MacItemDetailHost: View {
     /// message bodies so an item link works here too — and so no `matron://`
     /// URL reaches `NSWorkspace`, which has no handler for the scheme.
     private func openLink(_ url: URL) {
-        switch MatronItemLink.action(for: url, numbers: trackerNumberLinks?.origin) {
-        // Through the relay, not straight to `openTrackerItem`: a chip tap
-        // is a tap like any other and must share the body's staleness gate.
-        case .openTrackerItem(let number): itemLinkRelay.action(number)
-        case .openConsent(let consent): openConsent(consent)
-        // Through the window/shell's conversation-link host, like a body
-        // link: it checks the conversation is known before navigating.
-        case .openConversation(let convoID): openConversationLink?(convoID)
-        case .openPage(let link): openPageLink?(link)
-        case .openTrackerNumber(let number):
-            trackerNumberLinks?.open(number, url: url, openItem: itemLinkRelay.action, openPage: openPageLink,
-                                     openWeb: TrackerNumberLinks.openInBrowser)
-        case .swallow: break
-        case .system(let url): NSWorkspace.shared.open(url)
-        }
+        // Item links go through the relay, not straight to `openTrackerItem`:
+        // a chip tap is a tap like any other and must share the body's
+        // staleness gate. Conversation links go through the window/shell's
+        // conversation-link host, like a body link: it checks the
+        // conversation is known before navigating.
+        LinkTapRouter(openTrackerItem: itemLinkRelay.action, openConversation: openConversationLink,
+                      openPageLink: openPageLink, openConsent: openConsent,
+                      trackerNumberLinks: trackerNumberLinks,
+                      openExternally: { NSWorkspace.shared.open($0) })
+            .route(url)
     }
 
     /// A consent chip: a spawn ask's card lives in this item's
     /// origin conversation (the card itself is already drawn inline above
     /// the body — the chip is the way to the timeline around it); a chat
-    /// ask's card lives in the room it is about.
+    /// ask's card lives in the room it is about. A person-to-person ask's
+    /// card sits beside its mirror, in the item's origin conversation.
     private func openConsent(_ consent: ConsentLink) {
-        switch consent {
-        case .spawn:
-            guard let convoID = item?.originConvoID else { return }
-            onOpenConversation(convoID)
-        case .chat(let roomID, _):
-            onOpenConversation(roomID)
-        }
+        ItemDetailHostHelpers.openConsent(consent, originConvoID: item?.originConvoID,
+                                          openConversation: onOpenConversation)
     }
 
     /// A tapped `matron://item/<n>` link in this item's body, a comment or a
@@ -507,12 +494,7 @@ struct MacItemDetailHost: View {
     /// have leaves this item exactly where it is and says so in the tracker
     /// alert.
     @MainActor private func openTrackerItem(num: Int) async -> TrackerItemLinkOutcome {
-        guard let deps else { return .ignore }
-        let outcome = await deps.trackerItemLinkOutcome(num: num, session: session)
-        // A link to the item already on screen is a no-op, not a second
-        // identical push.
-        if case .open(let id) = outcome, id == itemID { return .ignore }
-        return outcome
+        await ItemDetailHostHelpers.trackerItemLinkOutcome(num: num, shownItemID: itemID, deps: deps, session: session)
     }
 
     /// This host's own slot — `nil` until its `.task` creates it. A
@@ -525,7 +507,7 @@ struct MacItemDetailHost: View {
     /// own body's attachments, so it is always one of these.
     private var imageAttachments: [TrackerAttachment] {
         guard let item else { return [] }
-        return (item.attachments + (viewModel?.comments.flatMap(\.attachments) ?? [])).filter(\.isImage)
+        return (item.attachments + (viewModel?.threadComments.flatMap(\.attachments) ?? [])).filter(\.isImage)
     }
     /// The title-bar strip's item header, on the Decisions page only — see
     /// `MacItemHeaderProps`. `nil` until the item has loaded.
@@ -550,13 +532,13 @@ struct MacItemDetailHost: View {
         VStack(spacing: 0) {
             Group {
                 if let slot, let viewModel = slot.viewModel, let item = viewModel.item {
-                    threadView(ItemDetailView(
+                    MacItemNativeThread(detail: ItemDetailView(
                         model: .init(
-                            item: item, comments: viewModel.comments,
+                            item: item, comments: viewModel.threadComments,
                             pending: viewModel.pendingComments.map {
                                 .init(id: $0.localID, body: pendingBody($0), attachmentCount: pendingAttachments($0),
                                       attempts: $0.attempts, lastError: $0.lastError, attachmentNames: $0.commentAttachmentNames)
-                            } + Self.sending(viewModel),
+                            } + ItemDetailHostHelpers.sending(viewModel),
                             // The mission and owner conversation.
                             // `currentConvoID` drops a row that would just
                             // point back at the chat underneath the pane —
@@ -565,22 +547,28 @@ struct MacItemDetailHost: View {
                             // honest UI (Bugbot).
                             context: viewModel.context(currentConvoID: currentConvoID),
                             availableResolutions: viewModel.availableResolutions, isBusy: viewModel.isBusy,
-                            loadedCommentCount: viewModel.loadedCommentCount,
+                            loadedCommentCount: viewModel.threadLoadedCommentCount,
                             spawnConsent: viewModel.spawnConsent,
                             actions: viewModel.offeredActions, selectedAction: viewModel.selectedAction,
                             stagedAttachments: viewModel.stagedAttachments,
                             queuedReplies: viewModel.queuedReplies,
                             selectedCommentActions: viewModel.selectedCommentActions,
                             openableConvoIDs: viewModel.openableCommentConvoIDs,
-                            working: viewModel.workingIndicator),
+                            working: viewModel.workingIndicator,
+                            editableQueuedReplies: viewModel.editableQueuedReplies,
+                            editingQueuedReplyID: viewModel.editingQueuedReplyID,
+                            multiSelect: viewModel.itemMultiSelect,
+                            commentMultiSelects: viewModel.commentMultiSelects),
                         draft: ItemReplyDraft(get: { viewModel.draft }, set: { viewModel.draft = $0 }),
                         image: { slot.images[$0.blobRef] },
+                        animation: { slot.animations[$0.blobRef] },
                         onOpenAttachment: { openAttachment($0, in: item) },
                         onOpenLink: { openLink($0) },
                         onOpenConversation: onOpenConversation,
                         // Send: the typed text plus everything in the tray,
-                        // as ONE comment.
-                        onSubmit: { Task { await viewModel.submitComment() } },
+                        // as ONE comment — and the voice note too, while one
+                        // records for this item.
+                        onSubmit: { sendReply(viewModel) },
                         // Picked files join the tray, as in chat; nothing
                         // leaves until Send.
                         onAttach: { pickFiles { urls in Task { await viewModel.attachFiles(urls) } } },
@@ -607,16 +595,25 @@ struct MacItemDetailHost: View {
                         },
                         onAction: { label in Task { await viewModel.chooseAction(label) } },
                         onRemoveAttachment: { viewModel.removeAttachment(id: $0) },
-                        replyDelivery: Self.replyDelivery(viewModel),
+                        replyDelivery: ItemDetailHostHelpers.replyDelivery(viewModel),
                         onCommentAction: { commentID, label in Task { await viewModel.chooseCommentAction(commentID: commentID, label: label) } },
                         // The window's mission opener, as a
                         // `matron://mission/N` link in the body would use.
-                        onOpenMission: openPageLink.map { open in { open(.mission($0)) } }))
+                        onOpenMission: openPageLink.map { open in { open(.mission($0)) } },
+                        // A file chip's Download (button and context menu)
+                        // and drag-out to Finder: opening hands the file to
+                        // another app, which is no way to keep it.
+                        attachmentActions: .init(download: { saveAttachment($0) },
+                                                 drag: { dragProvider(for: $0) },
+                                                 poster: { poster(for: $0) }),
+                        multiSelectActions: ItemDetailHostHelpers.multiSelectActions(viewModel),
+                        onEnterSecret: { secretEntry = .started(for: $0) }))
                     .environment(\.itemCommentField, Self.replyField(stagingInto: viewModel))
                     // Decisions has no header over the thread: it runs up
                     // under a clear title bar, which carries the ⋯ menu
                     // (`headerProps`). The Tasks pane's strip is the chat's.
                     .environment(\.itemDetailFillsTitleBar, surface == .stackless)
+                    .environment(\.itemCommentVoiceNote, replyVoiceNote)
                 } else {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
@@ -626,6 +623,9 @@ struct MacItemDetailHost: View {
             // app-wide pill instead.
             if voiceNotes.isRecording(for: .item(itemID)), let start = voiceNotes.recordingStart {
                 voiceRecordingBar(start: start)
+            } else if voiceNotes.isStarting(for: .item(itemID)) {
+                // Send waits meanwhile, so Cancel must be reachable.
+                voiceRecordingBar(start: nil)
             }
             // C2/I9: coarse "something is downloading" affordance — not
             // per-row, since `AttachmentFile`'s row (in `ItemDetailView`,
@@ -705,9 +705,16 @@ struct MacItemDetailHost: View {
         .task(id: imageAttachments.map(\.blobRef)) {
             guard let deps else { return }
             let media = deps.mediaService(for: session)
-            for attachment in imageAttachments where slot?.images[attachment.blobRef] == nil {
-                guard let image = await media.swiftUIImage(for: mediaURL(attachment)) else { continue }
-                slot?.images[attachment.blobRef] = image
+            var seen: Set<String> = []
+            let wanted = imageAttachments.filter { slot?.images[$0.blobRef] == nil && seen.insert($0.blobRef).inserted }
+            let urls = Dictionary(uniqueKeysWithValues: wanted.map { ($0.blobRef, mediaURL($0)) })
+            let target = slot
+            await MissionsDashboardViewModel.forEach(wanted.map(\.blobRef), maxConcurrent: 4) { blobRef in
+                guard let url = urls[blobRef], let sized = await media.sizedImage(for: url) else { return }
+                await MainActor.run {
+                    target?.animations[blobRef] = sized.animation
+                    target?.images[blobRef] = sized.image
+                }
             }
         }
         // I7: the detail VM's own errors (a failed close/reopen/comment)
@@ -736,6 +743,7 @@ struct MacItemDetailHost: View {
             AttachmentFullscreenViewer(gallery: preview.gallery, onDismiss: { slot?.galleryPreview = nil })
         }
         .mediaPlayerSheet(item: mediaPreviewBinding)
+        .secretEntrySheet($secretEntry, openLink: { NSWorkspace.shared.open($0) })
         // Drag-and-drop attachments over the whole detail pane, mirroring
         // `MacChatView`'s chat-column drop zone: the drop lands in the
         // reply's tray through the chat column's own loader
@@ -778,27 +786,6 @@ struct MacItemDetailHost: View {
         }
     }
 
-    /// The thread's buttons for replies the agent hasn't got yet — Send
-    /// now, Cancel, and Edit and resend — wired to `vm`.
-    /// Mirrors `ItemDetailHost.replyDelivery` (iOS).
-    static func replyDelivery(_ vm: ItemDetailViewModel) -> ItemDetailView.ReplyDeliveryActions {
-        .init(sendQueuedNow: { id in Task { await vm.sendQueuedReplyNow(commentID: id) } },
-              cancelQueued: { id in Task { await vm.cancelQueuedReply(commentID: id) } },
-              editAndResend: { vm.editAndResend(commentID: $0) },
-              sendPendingNow: { Task { await vm.sendPendingNow() } },
-              cancelPending: { id in Task { await vm.cancelPendingReply(localID: id) } })
-    }
-
-    /// Replies still settling (`sendingReplies`) as "Sending…" rows —
-    /// attempts 0, no error — skipping any whose outbox row already shows.
-    /// Mirrors `ItemDetailHost.sending` (iOS).
-    static func sending(_ vm: ItemDetailViewModel) -> [ItemDetailView.PendingComment] {
-        let shown = Set(vm.pendingComments.map(\.localID))
-        return vm.sendingReplies.filter { !shown.contains($0.localID) }.map {
-            .init(id: $0.localID, body: $0.body, attachmentCount: $0.attachmentCount, attempts: 0, lastError: nil)
-        }
-    }
-
     private func mediaURL(_ a: TrackerAttachment) -> URL {
         session.homeserverURL.appendingPathComponent("media").appendingPathComponent(a.blobRef)
     }
@@ -833,7 +820,7 @@ struct MacItemDetailHost: View {
     private func openAttachment(_ a: TrackerAttachment, in item: TrackerItem) {
         guard let deps else { return }
         if a.isImage {
-            let all = (item.attachments + (viewModel?.comments.flatMap(\.attachments) ?? [])).filter(\.isImage)
+            let all = item.threadImageAttachments(comments: viewModel?.threadComments ?? [])
             let urls = all.map(mediaURL)
             slot?.galleryPreview = GalleryPreview(gallery: ImageGalleries.urls(
                 urls, names: all.map(\.name), tapped: mediaURL(a), deps: deps, session: session))
@@ -853,38 +840,90 @@ struct MacItemDetailHost: View {
         downloadAttachment(a)
     }
 
-    /// Downloads a non-image attachment to a temp file and opens it (see
-    /// `openAttachment`).
+    /// Opens a non-image attachment (see `openAttachment`): audio and video
+    /// in the player at once, which fetches it; anything else once it is
+    /// in a temp file.
     private func downloadAttachment(_ a: TrackerAttachment) {
-        guard let deps else { return }
-        // An attachment may arrive without a name; the temp file still
-        // needs the extension its MIME type implies, or it can be neither
-        // recognised as playable nor opened by the right app.
-        let name = a.name.isEmpty ? MacAttachmentOpener.fallbackFilename(mime: a.mime) : a.name
-        let present: (URL) -> Void = { url in
-            MacAttachmentOpener.open(url, filename: name, preview: { slot?.mediaPreview = $0 })
-        }
-        if let existing = AttachmentTempFiles.existingFile(name: name, blobRef: a.blobRef) {
-            present(existing)
-            return
-        }
-        guard let slot, !slot.fetchingBlobRefs.contains(a.blobRef) else { return }
-        slot.fetchingBlobRefs.insert(a.blobRef)
+        let name = Self.filename(of: a)
+        // A second click while the first fetch runs opens nothing more.
+        guard !(slot?.fetchingBlobRefs.contains(a.blobRef) ?? false) else { return }
+        MacAttachmentOpener.open(filename: name, mime: a.mime, load: { await localFile(a) },
+                                 preview: { slot?.mediaPreview = $0 })
+    }
+
+    /// Download on a file chip: the standard Save panel, suggesting the
+    /// attachment's own name.
+    private func saveAttachment(_ a: TrackerAttachment) {
+        let name = Self.filename(of: a)
         Task {
-            defer { slot.fetchingBlobRefs.remove(a.blobRef) }
-            guard let data = await deps.mediaService(for: session).fetchBytes(mxcURL: mediaURL(a)) else {
+            guard let url = await localFile(a) else { return }
+            if let failure = await MacAttachmentSaver.save(
+                url, filename: name, contentType: MacAttachmentSaver.contentType(mime: a.mime, filename: name)) {
+                slot?.viewModel?.error = failure
+            }
+        }
+    }
+
+    /// A video chip's poster frame (see `MacVideoThumbnails`).
+    private func poster(for a: TrackerAttachment) -> Image? {
+        guard let deps else { return nil }
+        let media = deps.mediaService(for: session)
+        let url = mediaURL(a)
+        return MacVideoThumbnails.shared.poster(
+            name: Self.filename(of: a), blobRef: a.blobRef, mime: a.mime, size: a.size > 0 ? a.size : nil,
+            fetch: { await media.fetchBytes(mxcURL: url) })
+    }
+
+    /// A file chip's drag, out to Finder.
+    private func dragProvider(for a: TrackerAttachment) -> NSItemProvider {
+        let name = Self.filename(of: a)
+        return MacAttachmentSaver.dragProvider(
+            filename: name, contentType: MacAttachmentSaver.contentType(mime: a.mime, filename: name),
+            load: { await localFile(a) })
+    }
+
+    /// An attachment may arrive without a name; the file still needs the
+    /// extension its MIME type implies, or it can be neither recognised as
+    /// playable nor opened by the right app.
+    private static func filename(of a: TrackerAttachment) -> String {
+        a.name.isEmpty ? MacAttachmentOpener.fallbackFilename(mime: a.mime) : a.name
+    }
+
+    /// The attachment as a local temp file: the one already on disk for
+    /// this blob, or fetched and written now. A call made while the same
+    /// blob is already being fetched waits for that fetch. `nil` (with the
+    /// error shown) when it can't be had.
+    private func localFile(_ a: TrackerAttachment) async -> URL? {
+        let name = Self.filename(of: a)
+        if let existing = AttachmentTempFiles.existingFile(name: name, blobRef: a.blobRef) { return existing }
+        // A video's poster fetch already pulling it down: wait for that one.
+        if let posterFetch = await MacVideoThumbnails.shared.inFlightFile(name: name, blobRef: a.blobRef) {
+            return posterFetch
+        }
+        guard let deps, let slot else { return nil }
+        if let inFlight = slot.fetches[a.blobRef] { return await inFlight.value }
+        let media = deps.mediaService(for: session)
+        let url = mediaURL(a)
+        let fetch = Task { @MainActor () -> URL? in
+            guard let data = await media.fetchBytes(mxcURL: url) else {
                 slot.viewModel?.error = "Couldn't download \(a.name.isEmpty ? "that attachment" : a.name)."
-                return
+                return nil
             }
             do {
-                let url = try AttachmentTempFiles.write(data, name: name, blobRef: a.blobRef)
-                present(url)
+                return try AttachmentTempFiles.write(data, name: name, blobRef: a.blobRef)
             } catch {
-                // Do NOT open on a write failure — there's nothing valid
-                // to hand `NSWorkspace`.
+                // Never hand on a file that wasn't written.
                 slot.viewModel?.error = error.localizedDescription
+                return nil
             }
         }
+        slot.fetches[a.blobRef] = fetch
+        slot.fetchingBlobRefs.insert(a.blobRef)
+        defer {
+            slot.fetches[a.blobRef] = nil
+            slot.fetchingBlobRefs.remove(a.blobRef)
+        }
+        return await fetch.value
     }
 
     /// Hands back the picked URLs only — staging them (an off-main copy
@@ -923,23 +962,35 @@ struct MacItemDetailHost: View {
         }
     }
 
-    private func voiceRecordingBar(start: Date) -> some View {
-        HStack(spacing: 12) {
-            Circle().fill(Color.red).frame(width: 10, height: 10)
-            Text(start, style: .timer).monospacedDigit()
-            Spacer()
-            Button("Cancel") { voiceNotes.cancel() }
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-            Button {
-                voiceNotes.stopAndSend()
-            } label: {
-                Image(systemName: "arrow.up.circle.fill").font(.title2)
-            }
-            .buttonStyle(.plain)
+    /// The composer's send: while this item's note records, it finishes
+    /// the note, which goes out with the typed text and the tray as one
+    /// comment (`sendVoiceNote`); it never sends the text alone and leaves
+    /// the note running.
+    private func sendReply(_ viewModel: ItemDetailViewModel) {
+        switch voiceNotes.composerSend(for: .item(itemID)) {
+        case .note: voiceNotes.stopAndSend()
+        case .wait: break
+        case .draft: Task { await viewModel.submitComment() }
         }
-        .padding(10)
-        .background(.bar)
+    }
+
+    /// The note recording for this item, as the reply composer shows it.
+    private var replyVoiceNote: ItemCommentVoiceNoteState {
+        switch voiceNotes.composerSend(for: .item(itemID)) {
+        case .note: .recording
+        case .wait: .starting
+        case .draft: .none
+        }
+    }
+
+    private func voiceRecordingBar(start: Date?) -> some View {
+        MacItemVoiceNoteBar(start: start, onCancel: { voiceNotes.cancel() }) {
+            MicrophoneMenu(current: voiceNotes.recorder.microphone,
+                           available: voiceNotes.recorder.availableMicrophones(),
+                           preferredID: voiceNotes.recorder.preferredMicrophoneID,
+                           defaultTitle: "System default",
+                           onSelect: { voiceNotes.recorder.selectMicrophone($0) })
+        }
     }
 
     /// C2/I9: coarse download-in-progress affordance — see the doc comment
@@ -951,6 +1002,35 @@ struct MacItemDetailHost: View {
             Spacer()
         }
         .padding(8)
+        .background(.bar)
+    }
+}
+
+/// The bar under an item while its voice note records: the elapsed time and
+/// Cancel. With no `start` the microphone is still coming up. No send of its
+/// own: the composer's send sends the note with the text, so there is one
+/// send rather than two that did different things.
+struct MacItemVoiceNoteBar<MicrophonePicker: View>: View {
+    let start: Date?
+    let onCancel: () -> Void
+    /// Names the input the note records from, and lets the user pick another.
+    @ViewBuilder let microphone: () -> MicrophonePicker
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Circle().fill(start == nil ? Color.secondary : Color.red).frame(width: 10, height: 10)
+            if let start {
+                Text(start, style: .timer).monospacedDigit()
+            } else {
+                Text("Starting microphone…").foregroundStyle(.secondary)
+            }
+            microphone()
+            Spacer()
+            Button("Cancel", action: onCancel)
+                .buttonStyle(.plain)
+                .foregroundStyle(.secondary)
+        }
+        .padding(10)
         .background(.bar)
     }
 }

@@ -3,16 +3,27 @@ import Observation
 import MatronModels
 import MatronViewModels
 
-/// The bottom tabs (app shell, spec §3), left to right in the bar — and
-/// `allCases` order is the swipe order too. The Coordinator is the first
-/// tab (a swipe or two away, never a sheet over the top).
-/// The app opens on Conversations.
+/// The bottom tabs (app shell, spec §3) and the pages under More. The bar
+/// reads Coordinator, For you, Conversations, More, then Search as the
+/// system's round button beside it: iOS draws that button only beside at
+/// most four other tabs. More is our own tab, listing Projects and
+/// Settings; either one, when selected, is drawn in More's place
+/// (`barTab`), with its own stack as before. The Coordinator is the first
+/// tab (a swipe or two away, never a sheet over the top). The app opens on
+/// Conversations.
 enum AppTab: Hashable, CaseIterable {
     case coordinator
-    case missions
     case decisions
     case conversations
+    /// The More list itself: no stack of its own.
+    case more
+    case search
+    /// Projects, under More.
+    case missions
+    /// Settings, under More.
     case settings
+    /// Boxes, under More.
+    case boxes
 }
 
 /// Navigation state of the signed-in shell: the selected tab and each
@@ -22,29 +33,73 @@ enum AppTab: Hashable, CaseIterable {
 /// tests can inject a pre-set state into `AppShellView`.
 @MainActor @Observable
 final class AppShellNavigation {
-    var tab: AppTab = .conversations
+    /// Leaving the Coordinator tab, by any route, ends its way back
+    /// (`coordinatorReturnTab`).
+    var tab: AppTab = .conversations {
+        didSet {
+            if tab != .coordinator { coordinatorReturnTab = nil }
+            if Self.moreTabs.contains(tab) { morePage = tab }
+        }
+    }
+    /// What the More tab shows: its list, Projects or Settings. Kept while
+    /// another tab is up, so the page (and its stack) stays mounted and
+    /// coming back to More lands on it, as the system's More does. Only
+    /// "More" at a page's root goes back to the list.
+    private(set) var morePage: AppTab = .more
+    private static let moreTabs: Set<AppTab> = [.more, .missions, .settings, .boxes]
+    /// The tab the app was on when it jumped to the Coordinator's
+    /// conversation (a link, a mission or project page, a notification,
+    /// search): the Coordinator's root then shows a Back button, and a
+    /// swipe right goes back, to that tab, whose stack still holds the
+    /// page the jump came from. Every other conversation is pushed where
+    /// it was opened, so Back returns there; the Coordinator's lives on
+    /// its own tab and has no stack beneath it. `nil` when the user
+    /// chose the Coordinator tab themselves: a tab root has nothing to go
+    /// back to, and the tab bar shows.
+    private(set) var coordinatorReturnTab: AppTab?
     /// `false` once `GET /missions` 404s (set by `AppShellView` from
-    /// `MissionsDashboardViewModel.isSupported`) — the Missions tab is then
-    /// absent from the `TabView`, so nothing may select its tag: the root
-    /// swipe consults this (`swipeRoot` walks `Self.tabs(missionsSupported:)`,
-    /// not the unconditional `AppTab.allCases`) and `openMission` no-ops.
+    /// `MissionsDashboardViewModel.isSupported`) — Projects is then absent
+    /// from the More list (`moreEntries(missionsSupported:)`), so nothing
+    /// may select it: `openMission` no-ops.
     /// The clamp lives here, in the setter, rather than in a view
     /// `onChange`, so it is testable without one: a swipe that already
     /// landed on `.missions` in the window before a 404 answers is walked
     /// back to Conversations the instant the flag flips false.
     var missionsSupported = true {
         didSet {
-            guard missionsSupported != oldValue, !missionsSupported, tab == .missions else { return }
+            guard missionsSupported != oldValue, !missionsSupported else { return }
+            if morePage == .missions { morePage = .more }
+            guard tab == .missions else { return }
             tab = .conversations
         }
     }
 
-    /// The tabs actually in the bar for a given support state — the same
-    /// set `AppShellView`'s `TabView` renders. `swipeRoot` walks this
-    /// instead of the unconditional `AppTab.allCases`, so it can never
-    /// select a tag with no matching tab.
-    static func tabs(missionsSupported: Bool) -> [AppTab] {
-        missionsSupported ? AppTab.allCases : AppTab.allCases.filter { $0 != .missions }
+    /// The tabs in the bar, left to right — the set `AppShellView`'s
+    /// `TabView` renders.
+    static let barTabs: [AppTab] = [.coordinator, .decisions, .conversations, .more, .search]
+
+    /// What the More list offers, top to bottom, for a given support
+    /// state: an old journal with no `/missions` routes has no Projects.
+    static func moreEntries(missionsSupported: Bool) -> [AppTab] {
+        missionsSupported ? [.missions, .boxes, .settings] : [.boxes, .settings]
+    }
+
+    /// The tabs a root swipe walks, in bar order. Not More, whose pages
+    /// are a tap away in its list, and not Search, whose results list has
+    /// no root swipe and so is never swiped onto or off.
+    static let swipeTabs: [AppTab] = [.coordinator, .decisions, .conversations]
+
+    /// The bar's selection: a page under More selects More.
+    var barTab: AppTab {
+        tab == .missions || tab == .settings || tab == .boxes ? .more : tab
+    }
+
+    /// A tap in the bar. Tapping More while one of its pages shows is
+    /// already the selection, so the page stays; coming to More from
+    /// another tab returns to the page it was on.
+    func selectBarTab(_ selected: AppTab) {
+        guard selected != barTab else { return }
+        tab = selected == .more ? morePage : selected
     }
     /// Conversations tab stack. `[String]` because `ChatSummary.ID == String`
     /// and the sub-chat switcher replaces entries in place.
@@ -65,6 +120,17 @@ final class AppShellNavigation {
     /// carry their destination, so this stays empty in practice; it is a
     /// stack like the others so every cross-tab rule treats it the same.
     var settingsPath: [String] = []
+    /// Boxes tab stack: a box's session list.
+    var boxesPath: [String] = []
+    /// Search tab stack: what a result opens (an item, a mission or
+    /// project page, a conversation) is pushed here, so Back returns to the
+    /// results.
+    var searchPath: [String] = []
+    /// Every stack a conversation can be opened on, for the shell's one
+    /// "opened, so no longer New" observer.
+    var conversationStacks: [[String]] {
+        [chatPath, coordinatorPath, missionsPath, decisionsPath, searchPath]
+    }
     /// Voice mode, when it is on: a full-screen cover over the whole shell
     /// (spec 2026-10-03 §6). `nil` when it is off.
     var voiceMode: VoiceModeEntry?
@@ -102,10 +168,11 @@ final class AppShellNavigation {
     }
 
     /// The tab a jump lands on: the one the user is on, so Back returns to
-    /// where they were, except Settings, whose stack carries no chats,
-    /// items or pages; jumps from there land on `fallback`.
+    /// where they were, except Settings and Boxes, whose stacks carry no
+    /// chats, items or pages, and the More list, which has no stack; jumps from
+    /// there land on `fallback`.
     static func jumpTab(from tab: AppTab, fallback: AppTab) -> AppTab {
-        tab == .settings ? fallback : tab
+        tab == .settings || tab == .boxes || tab == .more ? fallback : tab
     }
 
     /// A tapped conversation link or pill in a message:
@@ -160,6 +227,9 @@ final class AppShellNavigation {
         case .decisions: return decisionsPath
         case .missions: return missionsPath
         case .settings: return settingsPath
+        case .boxes: return boxesPath
+        case .search: return searchPath
+        case .more: return []
         }
     }
 
@@ -172,6 +242,9 @@ final class AppShellNavigation {
         case .decisions: decisionsPath = path
         case .missions: missionsPath = path
         case .settings: settingsPath = path
+        case .boxes: boxesPath = path
+        case .search: searchPath = path
+        case .more: break
         }
     }
 
@@ -218,7 +291,7 @@ final class AppShellNavigation {
     }
 
     /// A conversation born while the app is live
-    /// (`SyncService.newConversations()`). One this device asked for opens
+    /// (`JournalSyncEngine.newConversations()`). One this device asked for opens
     /// (`autoOpenChat`). Any other — a session an agent, the Coordinator or
     /// a routine started, or the user started on another device — changes
     /// nothing here: no tab switch, no push. Returns whether the list
@@ -262,20 +335,37 @@ final class AppShellNavigation {
             guard coordinatorConvoID != oldValue else { return }
             coordinatorPath = []
             guard let id = coordinatorConvoID else { return }
+            let from = tab
             let wasOnScreen = tab != .coordinator && path(of: tab).contains(id)
             cutFromPagedStacks(id)
-            if wasOnScreen { tab = .coordinator }
+            if wasOnScreen {
+                tab = .coordinator
+                coordinatorReturnTab = from
+            }
         }
     }
 
     /// Selects the Coordinator tab at its root. The same conversation open
     /// on another stack (written there directly) is cut from it first: two
     /// ChatViews would share one cached ChatViewModel, and the first to
-    /// leave stops the other's stream (Bugbot, PR #197).
+    /// leave stops the other's stream (Bugbot, PR #197). Called from
+    /// another tab, that tab becomes the way back
+    /// (`coordinatorReturnTab`); called on the Coordinator tab, the way
+    /// back it already had stays.
     func selectCoordinator() {
+        let from = tab
         if let coordinator = coordinatorConvoID { cutFromPagedStacks(coordinator) }
         coordinatorPath = []
         tab = .coordinator
+        if from != .coordinator { coordinatorReturnTab = from }
+    }
+
+    /// Back from the Coordinator's root: the tab the jump came from, at
+    /// the page it was showing. Projects falls back to Conversations once
+    /// the journal turns out to have no Missions tab.
+    func returnFromCoordinator() {
+        guard tab == .coordinator, let back = coordinatorReturnTab else { return }
+        tab = back == .missions && !missionsSupported ? .conversations : back
     }
 
     /// Cuts `convoID`, with everything above it, from every stack but the
@@ -340,28 +430,15 @@ final class AppShellNavigation {
     /// stack — the top entry (a double tap) or below it (a mission page's
     /// project chip, the breadcrumb back up to the project it was opened
     /// from) — pop back to the existing page instead of stacking a second
-    /// copy.
+    /// copy. Either route is the project's page (`ProjectRoute` is the
+    /// one a link names).
     func pushProject(_ projectID: String, on target: AppTab = .missions) {
-        let route = ProjectRoute(id: projectID).pathValue
+        let pages = [ProjectStoryRoute(id: projectID).pathValue, ProjectRoute(id: projectID).pathValue]
         let stack = path(of: target)
-        if let index = stack.lastIndex(of: route) {
+        if let index = stack.lastIndex(where: pages.contains) {
             setPath(Array(stack[...index]), on: target)
         } else {
-            setPath(stack + [route], on: target)
-        }
-    }
-
-    /// Every navigation tap on the Projects home. `.newProject` and
-    /// `.moveMission` are the tab root's own (a sheet, a write).
-    func handleProjectsHome(_ action: ProjectsHomeAction) {
-        switch action {
-        case .openProject(let id): pushProject(id)
-        case .openMission(let id): pushMission(id)
-        case .openItem(let id): pushMissionItem(id)
-        // The shell parks the jump to `seq` itself (`openMilestone`); this
-        // is the plain open for any other caller.
-        case .openConversation(let convoID, _): openConversation(fromMissions: convoID)
-        case .newProject, .moveMission: break
+            setPath(stack + [ProjectStoryRoute(id: projectID).pathValue], on: target)
         }
     }
 
@@ -369,6 +446,15 @@ final class AppShellNavigation {
     //
     // The Memories list rides the Missions tab's stack: its entry is a
     // toolbar button on the Missions root, and the editor pushes on top.
+
+    /// Whether the Projects page shows: its tab, without Memories, which
+    /// rides its stack. A visit reads the timeline; the iPad lists its
+    /// weeks beside it.
+    nonisolated static func isProjectsPage(tab: AppTab, missionsPath: [String]) -> Bool {
+        tab == .missions && missionsPath.first != MemoriesRoute.list
+    }
+
+    var projectsPageShown: Bool { Self.isProjectsPage(tab: tab, missionsPath: missionsPath) }
 
     /// Whether the Memories screen is on the Missions stack — the shell
     /// stops the screen's live refetch once it is not.
@@ -491,6 +577,9 @@ final class AppShellNavigation {
         case .decisions: return decisionsPath.isEmpty
         case .missions: return missionsPath.isEmpty
         case .settings: return settingsPath.isEmpty
+        case .boxes: return boxesPath.isEmpty
+        case .search: return searchPath.isEmpty
+        case .more: return true
         }
     }
 
@@ -500,10 +589,15 @@ final class AppShellNavigation {
     /// in a stack the chat's own pager and swipe-back own horizontal
     /// drags, so a non-empty path ignores it. Returns whether the tab
     /// changed, so the caller can animate only real switches.
+    ///
+    /// `startedOnTrailingRowSwipe`: the drag began on a list row whose
+    /// trailing swipe action (swipe left to archive) owns a leftward drag.
+    /// That drag moves only the row; a rightward one still switches tabs.
     @discardableResult
-    func swipeRoot(translation: CGSize) -> Bool {
-        let tabs = Self.tabs(missionsSupported: missionsSupported)
+    func swipeRoot(translation: CGSize, startedOnTrailingRowSwipe: Bool = false) -> Bool {
+        let tabs = Self.swipeTabs
         guard isAtRoot, abs(translation.width) > 80,
+              !(startedOnTrailingRowSwipe && translation.width < 0),
               abs(translation.width) > abs(translation.height),
               let index = tabs.firstIndex(of: tab) else { return false }
         let next = translation.width < 0 ? index + 1 : index - 1

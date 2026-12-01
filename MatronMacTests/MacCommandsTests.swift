@@ -26,7 +26,7 @@ final class MacCommandsTests: XCTestCase {
     func test_allCases_includes_phase2_set() {
         let triggers: [MatronCommand] = [
             .newChat, .signOut, .slashCommand,
-            .toggleSidebar, .increaseFontSize, .decreaseFontSize, .resetFontSize,
+            .toggleSidebar,
             .refresh, .showCoordinator, .showMissions, .showConversations, .showDecisions,
         ]
         for trigger in triggers {
@@ -73,8 +73,8 @@ final class MacCommandsTests: XCTestCase {
         XCTAssertFalse(MatronCommand.allCases.map(\.rawValue).contains { $0 == "goBack" || $0 == "goForward" })
     }
 
-    /// Go ▸ Go to Number… is per window too: the field belongs to the key
-    /// window, so it rides `MacNavigationActions`, and a window with no
+    /// Go ▸ Go to Number… is per window too: the Search page it opens
+    /// belongs to the key window, so it rides `MacNavigationActions`, and a window with no
     /// session publishes none (the item greys out).
     func test_goToNumber_isPerWindow_notABusCommand() {
         XCTAssertFalse(MatronCommand.allCases.map(\.rawValue).contains { $0.lowercased().contains("number") })
@@ -86,6 +86,20 @@ final class MacCommandsTests: XCTestCase {
         XCTAssertEqual(opened, 1)
     }
 
+    /// View ▸ Refresh is per window: only the key window's page re-reads,
+    /// and a window with nothing to refresh publishes none (greyed out).
+    func test_refresh_isPerWindow_onCommandR() {
+        var actions = MacNavigationActions(canGoBack: false, canGoForward: false, goBack: {}, goForward: {})
+        XCTAssertNil(actions.refresh)
+        var refreshed = 0
+        actions.refresh = { refreshed += 1 }
+        actions.refresh?()
+        XCTAssertEqual(refreshed, 1)
+        XCTAssertEqual(ChatCommands.refreshShortcut.key, "r")
+        XCTAssertEqual(ChatCommands.refreshShortcut.modifiers, .command)
+        XCTAssertFalse(ChatCommands.navShortcuts.map(\.key).contains("r"))
+    }
+
     /// ⌘J, clear of the other menu shortcuts.
     func test_goToNumberShortcut_isCommandJ() {
         XCTAssertEqual(ChatCommands.goToNumberShortcut.key, "j")
@@ -93,8 +107,7 @@ final class MacCommandsTests: XCTestCase {
         XCTAssertFalse(ChatCommands.navShortcuts.map(\.key).contains("j"))
     }
 
-    /// ⌘K is the search palette; the slash-command list it used to open
-    /// moves to ⇧⌘K.
+    /// ⌘K opens the Search page; the slash-command list stays on ⇧⌘K.
     func test_searchEverythingShortcut_isCommandK_andSlashCommandMovesToShift() {
         XCTAssertEqual(ChatCommands.searchEverythingShortcut.key, "k")
         XCTAssertEqual(ChatCommands.searchEverythingShortcut.modifiers, .command)

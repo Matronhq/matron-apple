@@ -144,6 +144,11 @@ final class FakeTimelineService: TimelineService, @unchecked Sendable {
         if let err = nextSendError { nextSendError = nil; throw err }
         sentButtonResponses.append((selectedValues, promptEventID))
     }
+    var sentQueuedEdits: [(choice: String, text: String?, inReplyTo: String)] = []
+    func sendQueuedEdit(choice: String, text: String?, inReplyTo promptEventID: String) async throws {
+        if let err = nextSendError { nextSendError = nil; throw err }
+        sentQueuedEdits.append((choice, text, promptEventID))
+    }
     /// Throws once `failSendsAfter` media sends have already succeeded.
     private func failIfPastMediaLimit() throws {
         guard let limit = failSendsAfter, sentImages.count + sentFiles.count >= limit else { return }
@@ -666,7 +671,7 @@ final class ComposerViewModelTests: XCTestCase {
         let session = VoiceNoteSession(recorder: VoiceRecorder(
             requestPermission: { true },
             makeRecorder: { _ in Silent() },
-            observeInterruptions: { _ in {} }))
+            observeInterruptions: { _ in {} }), measureAudio: { _ in 5 })
         let fake = FakeTimelineService()
         fake.nextSendError = NSError(domain: "test", code: 1)
         let vm = ComposerViewModel(roomID: "!test:s", timeline: fake, commands: [])
@@ -699,7 +704,7 @@ final class ComposerViewModelTests: XCTestCase {
         let session = VoiceNoteSession(recorder: VoiceRecorder(
             requestPermission: { true },
             makeRecorder: { _ in Silent() },
-            observeInterruptions: { _ in {} }))
+            observeInterruptions: { _ in {} }), measureAudio: { _ in 5 })
         let fake = FakeTimelineService()
         let vm = ComposerViewModel(roomID: "!test:s", timeline: fake, commands: [])
         vm.input = "typed"
@@ -1187,13 +1192,13 @@ final class ComposerViewModelTests: XCTestCase {
         let vm = ComposerViewModel(roomID: "!r", timeline: FakeTimelineService(),
                                    commands: BotCommandCatalog.claudeBridge,
                                    recentFolders: emptyRecentFolders())
-        vm.input = "/start ~/yearly-app"
+        vm.input = "/start ~/acme-app"
         await vm.send()
 
         // Typing the command + a matching partial surfaces the recorded folder.
-        vm.input = "/start ~/y"
+        vm.input = "/start ~/a"
         XCTAssertTrue(vm.showPalette)
-        XCTAssertEqual(vm.folderSuggestions, ["~/yearly-app"])
+        XCTAssertEqual(vm.folderSuggestions, ["~/acme-app"])
     }
 
     @MainActor
@@ -1342,9 +1347,9 @@ final class ComposerViewModelTests: XCTestCase {
         let vm = ComposerViewModel(roomID: "!r", timeline: FakeTimelineService(),
                                    commands: BotCommandCatalog.claudeBridge,
                                    recentFolders: emptyRecentFolders())
-        vm.input = "/start ~/y"
-        vm.selectSuggestion(.folder("~/yearly-app"))
-        XCTAssertEqual(vm.input, "/start ~/yearly-app",
+        vm.input = "/start ~/a"
+        vm.selectSuggestion(.folder("~/acme-app"))
+        XCTAssertEqual(vm.input, "/start ~/acme-app",
                        "folder picks keep the no-trailing-space caret behaviour")
     }
 
@@ -1487,9 +1492,9 @@ final class ComposerViewModelTests: XCTestCase {
         let vm = ComposerViewModel(roomID: "!r", timeline: FakeTimelineService(),
                                    commands: BotCommandCatalog.claudeBridge,
                                    recentFolders: emptyRecentFolders())
-        vm.input = "/start ~/y"
-        vm.selectFolder("~/yearly-app")
-        XCTAssertEqual(vm.input, "/start ~/yearly-app")
+        vm.input = "/start ~/a"
+        vm.selectFolder("~/acme-app")
+        XCTAssertEqual(vm.input, "/start ~/acme-app")
     }
 
     @MainActor
@@ -1505,48 +1510,48 @@ final class ComposerViewModelTests: XCTestCase {
     @MainActor
     func test_selectFolder_dismissesPalette() {
         let store = emptyRecentFolders()
-        store.record("~/yearly-app")
-        store.record("~/yearly-api")
+        store.record("~/acme-app")
+        store.record("~/acme-api")
         let vm = ComposerViewModel(roomID: "!r", timeline: FakeTimelineService(),
                                    commands: BotCommandCatalog.claudeBridge,
                                    recentFolders: store)
-        vm.input = "/start ~/y"
+        vm.input = "/start ~/a"
         XCTAssertFalse(vm.folderSuggestions.isEmpty)
 
         // Picking a folder must close the palette even though the completed
-        // path still prefix-matches sibling recents (~/yearly-api).
-        vm.selectFolder("~/yearly-app")
+        // path still prefix-matches sibling recents (~/acme-api).
+        vm.selectFolder("~/acme-app")
         XCTAssertTrue(vm.folderSuggestions.isEmpty)
         XCTAssertFalse(vm.showPalette)
 
         // ...and editing again re-enables suggestions.
-        vm.input = "/start ~/year"
+        vm.input = "/start ~/acme"
         XCTAssertFalse(vm.folderSuggestions.isEmpty)
     }
 
     @MainActor
     func test_folderSuppression_clearsOnSendAndOnEdit() async {
         let store = emptyRecentFolders()
-        store.record("~/yearly-app")
-        store.record("~/yearly-app-v2")
+        store.record("~/acme-app")
+        store.record("~/acme-app-v2")
         let vm = ComposerViewModel(roomID: "!r", timeline: FakeTimelineService(),
                                    commands: BotCommandCatalog.claudeBridge,
                                    recentFolders: store)
-        vm.input = "/start ~/year"
-        vm.selectFolder("~/yearly-app")
+        vm.input = "/start ~/acme"
+        vm.selectFolder("~/acme-app")
         XCTAssertTrue(vm.folderSuggestions.isEmpty, "post-pick suppression hides the longer sibling")
         await vm.send()
 
         // Re-typing the identical line after a send must complete again —
         // the suppression must not outlive the send.
-        vm.input = "/start ~/yearly-app"
+        vm.input = "/start ~/acme-app"
         vm.handleInputChange()
-        XCTAssertEqual(vm.folderSuggestions, ["~/yearly-app-v2"])
+        XCTAssertEqual(vm.folderSuggestions, ["~/acme-app-v2"])
 
         // And a differing edit lifts suppression too.
-        vm.selectFolder("~/yearly-app-v2")
+        vm.selectFolder("~/acme-app-v2")
         XCTAssertTrue(vm.folderSuggestions.isEmpty)
-        vm.input = "/start ~/yearly-app"
+        vm.input = "/start ~/acme-app"
         vm.handleInputChange()
         XCTAssertFalse(vm.folderSuggestions.isEmpty)
     }
@@ -1554,13 +1559,13 @@ final class ComposerViewModelTests: XCTestCase {
     @MainActor
     func test_folderSuggestions_omitFullyTypedPath() {
         let store = emptyRecentFolders()
-        store.record("~/yearly-app")
+        store.record("~/acme-app")
         let vm = ComposerViewModel(roomID: "!r", timeline: FakeTimelineService(),
                                    commands: BotCommandCatalog.claudeBridge,
                                    recentFolders: store)
         // A hand-typed complete path offers nothing to complete — the
         // palette must not linger over the composer.
-        vm.input = "/start ~/YEARLY-APP"
+        vm.input = "/start ~/ACME-APP"
         XCTAssertTrue(vm.folderSuggestions.isEmpty)
         XCTAssertFalse(vm.showPalette)
     }
@@ -1687,5 +1692,153 @@ final class ComposerViewModelTests: XCTestCase {
         vm.paletteMoveDown()
         XCTAssertNil(vm.paletteSelection)
         XCTAssertFalse(vm.confirmPaletteSelection())
+    }
+
+    // MARK: Unsent message kept on disk
+
+    /// The chat composer's half of the fix: a voice note whose send failed
+    /// is back in the tray, and the tray and text survive the composer
+    /// going away (evicted from the chat cache) and the app restarting.
+    @MainActor
+    func test_unsentMessage_survivesARestart_withTheNoteStillLeadingItsBatch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("unsent-\(UUID())")
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let fake = FakeTimelineService()
+        struct Boom: Error, LocalizedError { var errorDescription: String? { "boom" } }
+        fake.nextSendError = Boom()
+        var vm: ComposerViewModel? = ComposerViewModel(roomID: "!room:s", timeline: fake, commands: [],
+                                                       unsentReplies: UnsentReplyStore(directory: directory))
+        vm?.input = "typed"
+        await vm?.attachFiles([try makeTempFile(named: "pic.png")])
+        _ = await vm?.sendVoiceNote(url: try makeRecording(), duration: 1)
+        XCTAssertEqual(vm?.stagedAttachments.map(\.filename), ["voice-note.m4a", "pic.png"])
+        let tag = try XCTUnwrap(vm?.stagedAttachments.first?.batchTag)
+        vm = nil
+
+        let relaunched = ComposerViewModel(roomID: "!room:s", timeline: fake, commands: [],
+                                           unsentReplies: UnsentReplyStore(directory: directory))
+        XCTAssertEqual(relaunched.input, "typed")
+        XCTAssertEqual(relaunched.stagedAttachments.map(\.filename), ["voice-note.m4a", "pic.png"])
+        XCTAssertEqual(relaunched.stagedAttachments.first?.batchTag, tag, "a retry re-forms the same message")
+        XCTAssertEqual(try relaunched.stagedAttachments.first.map { try Data(contentsOf: $0.url) }, Data("AUDIO".utf8))
+        let other = ComposerViewModel(roomID: "!other:s", timeline: fake, commands: [],
+                                      unsentReplies: UnsentReplyStore(directory: directory))
+        XCTAssertEqual(other.input, "")
+
+        await relaunched.send()
+        XCTAssertEqual(fake.sentFiles.last?.filename, "voice-note.m4a")
+        let after = ComposerViewModel(roomID: "!room:s", timeline: fake, commands: [],
+                                      unsentReplies: UnsentReplyStore(directory: directory))
+        XCTAssertEqual(after.input, "", "Send clears the saved message")
+        XCTAssertTrue(after.stagedAttachments.isEmpty)
+    }
+
+    /// After a restart, Retry sends a note through a composer made for it.
+    /// If the chat opens while that send is in flight, the failed message
+    /// goes to the composer on screen, and the stand-in never saves over it.
+    @MainActor
+    func test_unsentMessage_aRetryComposerHandsAFailureToTheOneOnScreen() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("unsent-\(UUID())")
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let store = UnsentReplyStore(directory: directory)
+        let fake = FakeTimelineService()
+        let gate = SendGate()
+        fake.sendGate = gate
+        struct Boom: Error, LocalizedError { var errorDescription: String? { "boom" } }
+        fake.nextSendError = Boom()
+        let retry = ComposerViewModel(roomID: "!r", timeline: fake, commands: [], unsentReplies: store,
+                                      isStandIn: true)
+        retry.input = "said with the note"
+        let recording = try makeRecording()
+        let send = Task { await retry.sendVoiceNote(url: recording, duration: 1) }
+        while await !gate.isStarted() { await Task.yield() }
+
+        let onScreen = ComposerViewModel(roomID: "!r", timeline: fake, commands: [], unsentReplies: store)
+        XCTAssertEqual(onScreen.input, "", "the message is on its way")
+        onScreen.input = "typed meanwhile"
+        await gate.open()
+        _ = await send.value
+
+        XCTAssertEqual(onScreen.input, "typed meanwhile\n\nsaid with the note")
+        XCTAssertEqual(onScreen.stagedAttachments.map(\.filename), ["voice-note.m4a"])
+        XCTAssertTrue(retry.stagedAttachments.isEmpty)
+        let reread = UnsentReplyStore(directory: directory).reply(for: .conversation("!r"))
+        XCTAssertEqual(reread.text, "typed meanwhile\n\nsaid with the note")
+        XCTAssertEqual(reread.attachments.map(\.filename), ["voice-note.m4a"])
+    }
+
+    /// A stand-in made to retry a note starts empty: the note goes alone,
+    /// and the message waiting in the chat stays there, once.
+    @MainActor
+    func test_unsentMessage_aRetryStandInLeavesTheSavedMessageAlone() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("unsent-\(UUID())")
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let store = UnsentReplyStore(directory: directory)
+        store.save(UnsentReply(text: "waiting in the chat"), for: .conversation("!r"), epoch: store.epoch)
+        let fake = FakeTimelineService()
+        let retry = ComposerViewModel(roomID: "!r", timeline: fake, commands: [], unsentReplies: store, isStandIn: true)
+        XCTAssertEqual(retry.input, "")
+        let message = await retry.sendVoiceNote(url: try makeRecording(), duration: 1)
+        XCTAssertNil(message)
+        XCTAssertEqual(fake.sentFiles.first?.caption, nil)
+        XCTAssertEqual(UnsentReplyStore(directory: directory).reply(for: .conversation("!r")).text, "waiting in the chat")
+    }
+
+    /// During Up/Down, a picture attached is saved with the draft the walk
+    /// began from, and a message coming back joins that draft.
+    @MainActor
+    func test_unsentMessage_duringARecall_savesTheTrayAndTakesBackIntoTheDraft() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("unsent-\(UUID())")
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let store = UnsentReplyStore(directory: directory)
+        let vm = ComposerViewModel(roomID: "!r", timeline: FakeTimelineService(), commands: [],
+                                   recentFolders: emptyRecentFolders(), unsentReplies: store)
+        vm.input = "sent earlier"
+        await vm.send()
+        vm.input = "my draft"
+        vm.recallOlder()
+        await vm.attachFiles([try makeTempFile(named: "pic.png")])
+        var saved = UnsentReplyStore(directory: directory).reply(for: .conversation("!r"))
+        XCTAssertEqual(saved.text, "my draft")
+        XCTAssertEqual(saved.attachments.map(\.filename), ["pic.png"])
+
+        vm.takeBack(UnsentReply(text: "came back"))
+        XCTAssertFalse(vm.isNavigatingHistory)
+        XCTAssertEqual(vm.input, "my draft\n\ncame back")
+        saved = UnsentReplyStore(directory: directory).reply(for: .conversation("!r"))
+        XCTAssertEqual(saved.text, "my draft\n\ncame back")
+    }
+
+    /// Sending a recalled line saves the cleared composer, not the draft
+    /// the walk began from.
+    @MainActor
+    func test_unsentMessage_sendingARecalledLineClearsTheSavedMessage() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("unsent-\(UUID())")
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let vm = ComposerViewModel(roomID: "!r", timeline: FakeTimelineService(), commands: [],
+                                   recentFolders: emptyRecentFolders(),
+                                   unsentReplies: UnsentReplyStore(directory: directory))
+        vm.input = "sent earlier"
+        await vm.send()
+        vm.recallOlder()
+        await vm.send()
+        XCTAssertEqual(UnsentReplyStore(directory: directory).reply(for: .conversation("!r")).text, "")
+    }
+
+    /// Up/Down shows a sent line in the field; what is saved stays the
+    /// draft it was walking away from.
+    @MainActor
+    func test_unsentMessage_isNotOverwrittenByARecalledLine() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("unsent-\(UUID())")
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let vm = ComposerViewModel(roomID: "!r", timeline: FakeTimelineService(), commands: [],
+                                   recentFolders: emptyRecentFolders(),
+                                   unsentReplies: UnsentReplyStore(directory: directory))
+        vm.input = "sent earlier"
+        await vm.send()
+        vm.input = "my draft"
+        vm.recallOlder()
+        XCTAssertEqual(vm.input, "sent earlier")
+        XCTAssertEqual(UnsentReplyStore(directory: directory).reply(for: .conversation("!r")).text, "my draft")
     }
 }

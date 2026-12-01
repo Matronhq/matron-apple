@@ -18,19 +18,15 @@ private actor FakeSearchService: SearchService {
     func remove(eventID: String) async throws {}
     func query(_ text: String, limit: Int) async throws -> [SearchHit] { hits }
     func wipe() async throws {}
-    func recordBackfillProgress(roomID: String, indexedCount: Int, oldestEventID: String?, complete: Bool) async throws {}
-    func backfillComplete(roomID: String) async throws -> Bool { true }
-    func backfillOldestEventID(roomID: String) async throws -> String? { nil }
     func resetBackfill() async throws {}
-    func eventCount(roomID: String) async throws -> Int { 0 }
-    func contains(eventID: String) async throws -> Bool { false }
 }
 
 final class MacSearchViewSnapshotTests: XCTestCase {
     @MainActor
     func test_macSearchResultsView_populated() async {
         let claude = BotIdentity(matrixID: "@claude:s", displayName: "Claude", avatarURL: nil)
-        let chats = [ChatSummary(id: "!1:s", title: "Auth bug", bot: claude, lastActivity: nil, unreadCount: 0)]
+        let chats = [ChatSummary(id: "!1:s", title: "Auth bug", bot: claude, lastActivity: nil, unreadCount: 0,
+                                 snippet: "Pushed the fix for the token refresh")]
         let hit = SearchHit(
             id: "$1", roomID: "!1:s", sender: "@claude:s",
             timestamp: Date(timeIntervalSince1970: 1_745_000_000),

@@ -17,7 +17,7 @@ final class ItemDetailViewModelTests: XCTestCase {
         var storedOutbox: [ItemOutboxRecord] = []
         func item(id: String) throws -> TrackerItem? { storedItem }
         func itemOutboxRows(itemID: String) throws -> [ItemOutboxRecord] { storedOutbox }
-        func itemsStream(scope: ItemsScope) -> AsyncStream<[TrackerItem]> { AsyncStream { _ in } }
+        func itemSectionsStream(scope: ItemsScope) -> AsyncStream<ItemsIndexSections> { AsyncStream { _ in } }
         func itemStream(id: String) -> AsyncStream<TrackerItem?> { AsyncStream { self.itemCont = $0 } }
         func commentsStream(itemID: String) -> AsyncStream<[TrackerComment]> { AsyncStream { self.commentsCont = $0 } }
         func itemOutboxStream(itemID: String) -> AsyncStream<[ItemOutboxRecord]> { AsyncStream { self.outboxCont = $0; $0.yield([]) } }
@@ -89,13 +89,20 @@ final class ItemDetailViewModelTests: XCTestCase {
             if failUpload { throw JournalAPIError.transport("upload failed") }
             uploads.append(contentType); return "blob-\(uploads.count)"
         }
+        /// Staged files: (name, size on disk) as streamed from the tray's copy.
+        var fileUploads: [(String, Int)] = []
+        func uploadMedia(fileAt url: URL, contentType: String) async throws -> String {
+            let size = (try? FileManager.default.attributesOfItem(atPath: url.path)[.size] as? Int) ?? -1
+            fileUploads.append((url.lastPathComponent, size))
+            return try await uploadMedia(Data(), contentType: contentType)
+        }
         func closeItem(id: String, resolution: ItemResolution, comment: String?) async throws -> TrackerItem { closes.append((resolution, comment)); return TrackerItem(id: id, num: 1, kind: .task, state: .closed, title: "", originConvoID: "c1") }
         func reopenItem(id: String, comment: String?) async throws -> TrackerItem { reopens += 1; return TrackerItem(id: id, num: 1, kind: .task, title: "", originConvoID: "c1") }
         func listItems(_ query: ItemsListQuery) async throws -> ItemsPage { fatalError() }
         func item(id: String) async throws -> (item: TrackerItem, comments: [TrackerComment]) { fatalError() }
         func createItem(_ new: NewItem, idempotencyKey: String?) async throws -> TrackerItem { fatalError() }
         func updateItem(id: String, _ patch: ItemPatch) async throws -> TrackerItem { fatalError() }
-        func commentItem(id: String, body: String, attachments: [TrackerAttachment], action: String?, replyTo: String?, idempotencyKey: String?) async throws -> (item: TrackerItem, comment: TrackerComment) { fatalError() }
+        func commentItem(id: String, body: String, attachments: [TrackerAttachment], action: String?, replyTo: String?, idempotencyKey: String?) async throws -> (item: TrackerItem, comment: TrackerComment?) { fatalError() }
         func rankItem(id: String, _ change: ItemRankChange) async throws -> TrackerItem { fatalError() }
     }
 
@@ -221,6 +228,8 @@ final class ItemDetailViewModelTests: XCTestCase {
         await vm.attachFiles([try makeFile("s.png")])
         await vm.submitComment()
         XCTAssertEqual(api.uploads, ["image/png"])
+        XCTAssertEqual(api.fileUploads.map(\.0), ["s.png"], "Uploaded from the staged file, not read into memory")
+        XCTAssertEqual(sync.comments.first?.2.first?.size, 1)
         XCTAssertEqual(sync.comments.first?.1, "use A")
         XCTAssertEqual(sync.comments.first?.2.first?.blobRef, "blob-1")
         XCTAssertEqual(vm.draft, "")
@@ -615,7 +624,29 @@ final class ItemDetailViewModelTests: XCTestCase {
         try handle.close()
         await vm.attachFiles([big, try makeFile("ok.png")])
         XCTAssertEqual(vm.stagedAttachments.map(\.filename), ["ok.png"])
-        XCTAssertEqual(vm.error, "huge.mov is larger than 25 MB and wasn't attached.")
+        XCTAssertEqual(vm.error, "huge.mov is larger than 100 MB and wasn't attached.")
+    }
+
+    func testHundredMegabyteFileStagesButOneByteMoreIsRefused() async throws {
+        let api = API(); let sync = Sync()
+        let vm = ItemDetailViewModel(itemID: "it_1", store: Store(), api: api, sync: sync)
+        defer { vm.discardAttachments() }
+        let accepted = try makeFile("video.mov")
+        let refused = try makeFile("too-big.mov")
+        for (url, size) in [(accepted, 100_000_000), (refused, 100_000_001)] {
+            let handle = try FileHandle(forWritingTo: url)
+            try handle.truncate(atOffset: UInt64(size))
+            try handle.close()
+        }
+        await vm.attachTemporaryFiles([accepted, refused])
+        XCTAssertEqual(vm.stagedAttachments.map(\.filename), ["video.mov"])
+        XCTAssertEqual(vm.stagedAttachments.first?.sizeBytes, 100_000_000)
+        XCTAssertEqual(vm.error, "too-big.mov is larger than 100 MB and wasn't attached.")
+        XCTAssertFalse(FileManager.default.fileExists(atPath: refused.path))
+        await vm.submitComment()
+        XCTAssertEqual(api.fileUploads.map(\.0), ["video.mov"])
+        XCTAssertEqual(api.fileUploads.map(\.1), [100_000_000])
+        XCTAssertEqual(sync.comments.first?.2.first?.size, 100_000_000)
     }
 
     func testUnreadableFileReportsAndStagesNothing() async throws {
@@ -1024,7 +1055,7 @@ final class ItemDetailViewModelTests: XCTestCase {
         let session = VoiceNoteSession(recorder: VoiceRecorder(
             requestPermission: { true },
             makeRecorder: { _ in Silent() },
-            observeInterruptions: { _ in {} }))
+            observeInterruptions: { _ in {} }), measureAudio: { _ in 5 })
         let api = API()
         api.failUpload = true
         let vm = ItemDetailViewModel(itemID: "it_1", store: Store(), api: api, sync: Sync())
@@ -1261,6 +1292,37 @@ final class ItemDetailViewModelTests: XCTestCase {
         XCTAssertEqual(sync.actions, ["Go", "Go"], "the label can be tapped again")
     }
 
+    /// On a pool the outbox stream coalesces commits: the enqueue and the
+    /// drop can reach it as one snapshot, so it never shows the row. The
+    /// enqueue's own read saw it queued; a later snapshot without it, with
+    /// the store agreeing, means it left.
+    func testADroppedTapTheStreamNeverShowedIsNoLongerSelected() async throws {
+        let sync = Sync(); let store = Store()
+        let vm = try await startedWithItem(question(), sync: sync, store: store)
+        sync.onEnqueue = { store.storedOutbox = [self.tapRow($0, "Go")] }   // offline: queued
+        await vm.chooseAction("Go")
+        store.storedOutbox = []
+        store.outboxCont?.yield([])                                      // queued and dropped, one snapshot
+        try await waitUntil { vm.pendingComments.isEmpty }
+        XCTAssertNil(vm.selectedAction, "a dropped tap is not shown as chosen")
+        await vm.chooseAction("Go")
+        XCTAssertEqual(sync.actions, ["Go", "Go"], "the label can be tapped again")
+    }
+
+    /// The other side of that rule: a snapshot from before the enqueue,
+    /// landing after it, lacks the row too, but the store still holds it.
+    func testAStaleSnapshotWhileTheTapIsQueuedKeepsItSelected() async throws {
+        let sync = Sync(); let store = Store()
+        let vm = try await startedWithItem(question(), sync: sync, store: store)
+        sync.onEnqueue = { store.storedOutbox = [self.tapRow($0, "Go")] }   // offline: queued
+        await vm.chooseAction("Go")
+        store.outboxCont?.yield([])                                      // stale: before the row
+        try await waitUntil { vm.pendingComments.isEmpty }
+        XCTAssertEqual(vm.selectedAction, "Go")
+        await vm.chooseAction("Go")
+        XCTAssertEqual(sync.actions, ["Go"], "no duplicate tap")
+    }
+
     // MARK: Comment action buttons (contract 2026-10-04)
 
     private func asking(_ id: String = "ic_ask", actions: [String] = ["Go", "Wait"], chosen: String? = nil) -> TrackerComment {
@@ -1426,6 +1488,33 @@ final class ItemDetailViewModelTests: XCTestCase {
         XCTAssertEqual(sync.actions, ["Go", "Go"], "the label can be tapped again")
     }
 
+    /// `testADroppedTapTheStreamNeverShowedIsNoLongerSelected`, for a
+    /// comment's buttons.
+    func testADroppedCommentTapTheStreamNeverShowedIsNoLongerSelected() async throws {
+        let sync = Sync(); let store = Store()
+        let vm = try await startedWithThread([asking()], sync: sync, store: store)
+        sync.onEnqueue = { store.storedOutbox = [self.commentTapRow($0, "Go", replyTo: "ic_ask")] }
+        await vm.chooseCommentAction(commentID: "ic_ask", label: "Go")
+        store.storedOutbox = []
+        store.outboxCont?.yield([])                                      // queued and dropped, one snapshot
+        try await waitUntil { vm.pendingComments.isEmpty }
+        XCTAssertEqual(vm.selectedCommentActions, [:])
+        await vm.chooseCommentAction(commentID: "ic_ask", label: "Go")
+        XCTAssertEqual(sync.actions, ["Go", "Go"], "the label can be tapped again")
+    }
+
+    func testAStaleSnapshotWhileACommentTapIsQueuedKeepsItSelected() async throws {
+        let sync = Sync(); let store = Store()
+        let vm = try await startedWithThread([asking()], sync: sync, store: store)
+        sync.onEnqueue = { store.storedOutbox = [self.commentTapRow($0, "Go", replyTo: "ic_ask")] }
+        await vm.chooseCommentAction(commentID: "ic_ask", label: "Go")
+        store.outboxCont?.yield([])                                      // stale: before the row
+        try await waitUntil { vm.pendingComments.isEmpty }
+        XCTAssertEqual(vm.selectedCommentActions, ["ic_ask": "Go"])
+        await vm.chooseCommentAction(commentID: "ic_ask", label: "Go")
+        XCTAssertEqual(sync.actions, ["Go"], "no duplicate tap")
+    }
+
     /// The agent replaced the comment's buttons while the tap was on its
     /// way: the in-flight marker yields to the thread.
     func testAnInFlightCommentTapYieldsWhenItsLabelIsWithdrawn() async throws {
@@ -1439,6 +1528,208 @@ final class ItemDetailViewModelTests: XCTestCase {
         store.commentsCont?.yield([asking()])
         try await waitUntil { vm.comments.first?.actions == ["Go", "Wait"] }
         XCTAssertEqual(vm.selectedCommentActions, [:], "the marker did not outlive the withdrawal")
+    }
+
+    // MARK: Unsent reply kept on disk
+
+    /// A fresh store over `directory`: the same folder read by a new
+    /// process, as after the app restarts.
+    private func unsentStore(_ directory: URL) -> UnsentReplyStore {
+        UnsentReplyStore(directory: directory)
+    }
+
+    private func unsentDirectory() -> URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("unsent-\(UUID())", isDirectory: true)
+    }
+
+    /// Leaving the item keeps the reply: the text and the staged file are
+    /// there when the item opens again, and the file is still on disk.
+    func testLeavingTheItemKeepsTheReplyForTheNextVisit() async throws {
+        let replies = unsentStore(unsentDirectory())
+        let vm = ItemDetailViewModel(itemID: "it_1", store: Store(), api: API(), sync: Sync(), unsentReplies: replies)
+        vm.start()
+        vm.draft = "half a thought"
+        await vm.attachFiles([try makeFile("a.png")])
+        let copy = try XCTUnwrap(vm.stagedAttachments.first?.url)
+        vm.stop()
+        XCTAssertTrue(FileManager.default.fileExists(atPath: copy.path), "leaving the item doesn't delete the file")
+
+        let again = ItemDetailViewModel(itemID: "it_1", store: Store(), api: API(), sync: Sync(), unsentReplies: replies)
+        again.start()
+        XCTAssertEqual(again.draft, "half a thought")
+        XCTAssertEqual(again.stagedAttachments.map(\.filename), ["a.png"])
+        let other = ItemDetailViewModel(itemID: "it_2", store: Store(), api: API(), sync: Sync(), unsentReplies: replies)
+        XCTAssertEqual(other.draft, "", "each item has its own box")
+        XCTAssertTrue(other.stagedAttachments.isEmpty)
+        again.discardAttachments()
+    }
+
+    /// The reported bug: a voice note that fails to upload goes back in the
+    /// reply. Leaving the item and restarting the app keeps it there, and
+    /// Send then sends it with the typed text.
+    func testAFailedVoiceNoteSurvivesLeavingTheItemAndARestart() async throws {
+        let directory = unsentDirectory()
+        let api = API(); api.failUpload = true
+        let vm = ItemDetailViewModel(itemID: "it_1", store: Store(), api: api, sync: Sync(), unsentReplies: unsentStore(directory))
+        vm.start()
+        vm.draft = "listen to this"
+        let message = await vm.sendVoiceNote(url: try makeRecording())
+        XCTAssertEqual(message?.hasSuffix("it's back in the reply."), true, message ?? "nil")
+        vm.stop()
+
+        let sync = Sync(); let working = API()
+        let relaunched = ItemDetailViewModel(itemID: "it_1", store: Store(), api: working, sync: sync,
+                                             unsentReplies: unsentStore(directory))
+        relaunched.start()
+        XCTAssertEqual(relaunched.draft, "listen to this")
+        XCTAssertEqual(relaunched.stagedAttachments.map(\.filename), ["voice-note.m4a"])
+        let note = try XCTUnwrap(relaunched.stagedAttachments.first)
+        XCTAssertEqual(try Data(contentsOf: note.url), Data("AUDIO".utf8))
+
+        await relaunched.submitComment()
+        XCTAssertEqual(sync.comments.first?.1, "listen to this")
+        XCTAssertEqual(sync.comments.first?.2.map(\.name), ["voice-note.m4a"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: note.url.path))
+        let after = ItemDetailViewModel(itemID: "it_1", store: Store(), api: API(), sync: Sync(), unsentReplies: unsentStore(directory))
+        XCTAssertEqual(after.draft, "", "Send clears the saved box")
+        XCTAssertTrue(after.stagedAttachments.isEmpty)
+    }
+
+    /// A send that fails after the item closed goes to the item's saved
+    /// box, not the bin.
+    func testASendFailingAfterTheItemClosedIsKeptForTheNextVisit() async throws {
+        let replies = unsentStore(unsentDirectory())
+        let api = API(); api.failUpload = true
+        let vm = ItemDetailViewModel(itemID: "it_1", store: Store(), api: api, sync: Sync(), unsentReplies: replies)
+        vm.start()
+        vm.draft = "typed"
+        await vm.attachFiles([try makeFile("a.png")])
+        api.holdUpload = true
+        let send = Task { await vm.submitComment() }
+        try await waitUntil { api.isUploadHeld }
+        vm.stop()
+        api.releaseUpload()
+        await send.value
+
+        let again = ItemDetailViewModel(itemID: "it_1", store: Store(), api: API(), sync: Sync(), unsentReplies: replies)
+        again.start()
+        XCTAssertEqual(again.draft, "typed")
+        XCTAssertEqual(again.stagedAttachments.map(\.filename), ["a.png"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: try XCTUnwrap(again.stagedAttachments.first).url.path))
+        again.discardAttachments()
+    }
+
+    /// The item was opened again while the old page's send was still
+    /// uploading: the failed reply lands in the page on screen, after what
+    /// has been typed there.
+    func testASendFailingAfterTheItemClosedLandsInThePageShowingItNow() async throws {
+        let replies = unsentStore(unsentDirectory())
+        let api = API(); api.failUpload = true
+        let vm = ItemDetailViewModel(itemID: "it_1", store: Store(), api: api, sync: Sync(), unsentReplies: replies)
+        vm.start()
+        vm.draft = "first"
+        await vm.attachFiles([try makeFile("a.png")])
+        api.holdUpload = true
+        let send = Task { await vm.submitComment() }
+        try await waitUntil { api.isUploadHeld }
+        vm.stop()
+
+        let again = ItemDetailViewModel(itemID: "it_1", store: Store(), api: API(), sync: Sync(), unsentReplies: replies)
+        again.start()
+        XCTAssertEqual(again.draft, "", "the reply is still sending")
+        again.draft = "second"
+        api.releaseUpload()
+        await send.value
+
+        XCTAssertEqual(again.draft, "second\n\nfirst")
+        XCTAssertEqual(again.stagedAttachments.map(\.filename), ["a.png"])
+        again.discardAttachments()
+    }
+
+    /// The app stops while a reply uploads: the next launch puts it back in
+    /// the box rather than losing it.
+    func testAReplyStillUploadingWhenTheAppStopsComesBackAtTheNextLaunch() async throws {
+        let directory = unsentDirectory()
+        let api = API(); api.holdUpload = true
+        let vm = ItemDetailViewModel(itemID: "it_1", store: Store(), api: api, sync: Sync(), unsentReplies: unsentStore(directory))
+        vm.start()
+        vm.draft = "in flight"
+        await vm.attachFiles([try makeFile("a.png")])
+        let send = Task { await vm.submitComment() }
+        try await waitUntil { api.isUploadHeld }
+
+        let relaunched = ItemDetailViewModel(itemID: "it_1", store: Store(), api: API(), sync: Sync(),
+                                             unsentReplies: unsentStore(directory))
+        XCTAssertEqual(relaunched.draft, "in flight")
+        XCTAssertEqual(relaunched.stagedAttachments.map(\.filename), ["a.png"])
+
+        api.failUpload = true
+        api.releaseUpload()
+        await send.value
+    }
+
+    /// A note stopped after its item's page closed goes alone: what waits
+    /// in the box isn't sent with it, and stays there, once.
+    func testANoteFromAClosedPageLeavesTheSavedBoxAlone() async throws {
+        let replies = unsentStore(unsentDirectory())
+        let sync = Sync()
+        let vm = ItemDetailViewModel(itemID: "it_1", store: Store(), api: API(), sync: sync, unsentReplies: replies)
+        vm.start()
+        vm.draft = "typed"
+        vm.stop()
+        let message = await vm.sendVoiceNote(url: try makeRecording())
+        XCTAssertNil(message)
+        XCTAssertEqual(sync.comments.first?.1, "")
+        XCTAssertEqual(sync.comments.first?.2.map(\.name), ["voice-note.m4a"])
+        let again = ItemDetailViewModel(itemID: "it_1", store: Store(), api: API(), sync: Sync(), unsentReplies: replies)
+        XCTAssertEqual(again.draft, "typed")
+    }
+
+    /// A page started again after stopping reads the box again, including
+    /// a reply that came back to it meanwhile.
+    func testStartingAgainReadsTheSavedBox() async throws {
+        let replies = unsentStore(unsentDirectory())
+        let vm = ItemDetailViewModel(itemID: "it_1", store: Store(), api: API(), sync: Sync(), unsentReplies: replies)
+        vm.start()
+        vm.draft = "mine"
+        vm.stop()
+        replies.giveBack(UnsentReply(text: "came back"), to: .item("it_1"), epoch: replies.epoch)
+        vm.start()
+        XCTAssertEqual(vm.draft, "mine\n\ncame back")
+        vm.draft += "!"
+        XCTAssertEqual(replies.reply(for: .item("it_1")).text, "mine\n\ncame back!")
+        vm.stop()
+    }
+
+    /// ✕ removes a file from the saved box too.
+    func testRemovingAnAttachmentRemovesItFromTheSavedBox() async throws {
+        let replies = unsentStore(unsentDirectory())
+        let vm = ItemDetailViewModel(itemID: "it_1", store: Store(), api: API(), sync: Sync(), unsentReplies: replies)
+        vm.start()
+        await vm.attachFiles([try makeFile("a.png"), try makeFile("b.png")])
+        vm.removeAttachment(id: try XCTUnwrap(vm.stagedAttachments.first).id)
+        vm.stop()
+        let again = ItemDetailViewModel(itemID: "it_1", store: Store(), api: API(), sync: Sync(), unsentReplies: replies)
+        XCTAssertEqual(again.stagedAttachments.map(\.filename), ["b.png"])
+        again.discardAttachments()
+    }
+
+    /// Sign-out deletes every saved box and staged file, and a page of the
+    /// old account that is still open can't save into the next one.
+    func testSignOutWipesTheSavedBoxAndIgnoresLateWrites() async throws {
+        let directory = unsentDirectory()
+        let replies = unsentStore(directory)
+        let vm = ItemDetailViewModel(itemID: "it_1", store: Store(), api: API(), sync: Sync(), unsentReplies: replies)
+        vm.start()
+        vm.draft = "old account"
+        await vm.attachFiles([try makeFile("a.png")])
+        let copy = try XCTUnwrap(vm.stagedAttachments.first?.url)
+        replies.wipeAll()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: copy.path))
+        vm.draft = "typed after sign-out"
+        let next = ItemDetailViewModel(itemID: "it_1", store: Store(), api: API(), sync: Sync(), unsentReplies: unsentStore(directory))
+        XCTAssertEqual(next.draft, "")
+        XCTAssertTrue(next.stagedAttachments.isEmpty)
     }
 
     func testCloseWithCommentPassesCommentThrough() async {

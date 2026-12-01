@@ -187,6 +187,31 @@ class JournalStoreTests: XCTestCase {
         XCTAssertEqual(convo.unreadCount, 1)
     }
 
+    func testASilentEventIsStoredButNeverCountsAsUnread() throws {
+        let store = try makeStore()
+        let card: [String: Any] = ["question": "Reminder set", "options": ["Send now", "Cancel"],
+                                   "blocking": false, "silent": true]
+        try store.applyJournal(event(1))
+        try store.applyJournal(event(2, type: "prompt", payload: card))
+        try store.applyJournal(event(3, payload: ["body": "done", "silent": true]))
+        // Only a JSON true is silent, and a body that merely mentions the
+        // word is an ordinary message.
+        try store.applyJournal(event(4, payload: ["body": "x", "silent": 1]))
+        try store.applyJournal(event(5, payload: ["body": "the \"silent\" flag"]))
+        var convo = try XCTUnwrap(try store.conversations().first)
+        XCTAssertEqual(convo.unreadCount, 3)
+        // Still content: it is the row's latest line.
+        try store.applyJournal(event(6, type: "prompt", payload: card))
+        convo = try XCTUnwrap(try store.conversations().first)
+        XCTAssertEqual(convo.unreadCount, 3)
+        XCTAssertEqual(convo.snippet, "? Reminder set")
+        // A read marker recounts without them as well.
+        try store.applyJournal(event(7, sender: "user:alice", type: "read_marker",
+                                     payload: ["convo_id": "c1", "up_to_seq": 1]))
+        convo = try XCTUnwrap(try store.conversations().first)
+        XCTAssertEqual(convo.unreadCount, 2)
+    }
+
     func testSessionStatusUpdatesStateWithoutUnread() throws {
         let store = try makeStore()
         try store.applyJournal(event(1, type: "session_status", payload: ["state": "waiting"]))
@@ -300,32 +325,6 @@ class JournalStoreTests: XCTestCase {
                        "null last_activity_ts sorts last, tiebroken by last_seq desc")
     }
 
-    func testAllConversationIDsIncludesHiddenOrderedByActivity_asyncRead() async throws {
-        // Backs the search-history backfill sweep: every conversation,
-        // hidden ones included (they still hold searchable messages),
-        // most-recently-active first with null-activity rows last. Pinned
-        // on the async form because the only caller runs on the main
-        // actor — a synchronous full-table read there showed up inside
-        // main-thread hangs on a 7k-row store.
-        let store = try makeStore()
-        try store.applyColdSnapshot([
-            ConvoSummaryDTO(id: "c-old", title: "Old", sessionState: "running",
-                            lastSeq: 100, snippet: "s", createdAt: 0, lastTS: 1_000),
-            ConvoSummaryDTO(id: "c-hidden", title: "Hidden", sessionState: "running",
-                            lastSeq: 7, snippet: "s", createdAt: 0, lastTS: 3_000),
-            ConvoSummaryDTO(id: "c-new", title: "New", sessionState: "running",
-                            lastSeq: 5, snippet: "s", createdAt: 0, lastTS: 2_000),
-            ConvoSummaryDTO(id: "c-null", title: "Never", sessionState: "running",
-                            lastSeq: 50, snippet: "s", createdAt: 0),
-        ], headSeq: 100)
-        try store.setHidden(true, convoID: "c-hidden")
-        XCTAssertFalse(try store.conversations().map(\.id).contains("c-hidden"),
-                       "precondition: the list view filters hidden rows")
-        let ids = try await store.allConversationIDs()
-        XCTAssertEqual(ids, ["c-hidden", "c-new", "c-old", "c-null"],
-                       "hidden rows included; activity desc, null activity last")
-    }
-
     func testConversationsStreamYieldsOnChange() async throws {
         let store = try makeStore()
         var iterator = store.conversationsStream().makeAsyncIterator()
@@ -365,7 +364,7 @@ class JournalStoreTests: XCTestCase {
         let store = try makeStore()
         try store.applyJournal(event(1, convo: "c-visible"))
         try store.applyJournal(event(2, convo: "c-hidden"))
-        try store.setHidden(true, convoID: "c-hidden")
+        try store.setArchived(["c-hidden"], archived: true)
 
         var iterator = store.conversationsStream().makeAsyncIterator()
         let initial = await iterator.next()
@@ -512,41 +511,6 @@ class JournalStoreTests: XCTestCase {
                                          payload: ["body": "📌 #\(seq)", "fallback_for": "item"]))
         }
         XCTAssertEqual(try store.ownMessages(convoID: "c1", limit: 5).map(\.seq), [1])
-    }
-
-    func testEventsStreamAnchoredAtSinceSeq() async throws {
-        let store = try makeStore()
-        for seq in 1...4 { try store.applyJournal(event(Int64(seq))) }
-
-        var iterator = store.eventsStream(convoID: "c1", sinceSeq: 3).makeAsyncIterator()
-        let initial = await iterator.next()
-        XCTAssertEqual(initial?.map(\.seq), [3, 4],
-                       "rows below the anchor never ride the observation")
-
-        try store.applyJournal(event(5))
-        let updated = await iterator.next()
-        XCTAssertEqual(updated?.map(\.seq), [3, 4, 5])
-    }
-
-    func testEventsStreamSuppressesOtherConversationCommits() async throws {
-        let store = try makeStore()
-        try store.applyJournal(event(1))
-
-        var iterator = store.eventsStream(convoID: "c1", sinceSeq: 0).makeAsyncIterator()
-        let initial = await iterator.next()
-        XCTAssertEqual(initial?.map(\.seq), [1])
-
-        // A frame landing in another conversation re-runs the fetch (the
-        // convo_id filter observes the whole table) but must not deliver a
-        // duplicate — the next delivered value has to be the c1 change.
-        // Sleep so the two commits can't coalesce into one notification
-        // (which would mask a dedup regression).
-        try store.applyJournal(event(2, convo: "c2"))
-        try await Task.sleep(for: .milliseconds(150))
-        try store.applyJournal(event(3))
-        let updated = await iterator.next()
-        XCTAssertEqual(updated?.map(\.seq), [1, 3],
-                       "other-convo commit delivered a duplicate snapshot")
     }
 
     func testWipe() throws {
@@ -948,6 +912,21 @@ class JournalStoreTests: XCTestCase {
                 "from_name": "box-2",
             ]),
             "🤝 Agent chat request")
+    }
+
+    /// The person-to-person cards carry no `description` either; the server
+    /// gives each its own line, and so must the chat list.
+    func testPeopleCardSnippetsMatchTheServer() {
+        let expected = [
+            "contact_request": "🤝 Contact request",
+            "mission_share": "🤝 Mission share request",
+            "person_room": "🤝 Room with another person",
+            "session_share": "🤝 Session share request",
+        ]
+        for (kind, line) in expected {
+            XCTAssertEqual(JournalStore.snippet(type: "permission_request", payload: ["kind": kind, "direction": "in"]),
+                           line, kind)
+        }
     }
 
     /// Same disagreement, same fix, for the spawn card — its payload carries
@@ -1444,12 +1423,13 @@ class JournalStoreTests: XCTestCase {
             ConvoSummaryDTO(id: "hidden", title: "↔️ hidden", sessionState: "waiting", lastSeq: 1, snippet: "",
                             createdAt: 1_000, participantConvos: ["c-a"]),
         ], headSeq: 1)
-        try await store.db.write { db in try db.execute(sql: "UPDATE conversation SET hidden = 1 WHERE id = 'hidden'") }
+        try store.setArchived(["hidden"], archived: true)
         var iterator = store.missionRoomsStream().makeAsyncIterator()
         let rooms = await iterator.next()
         XCTAssertEqual(rooms, [JournalStore.RoomRow(id: "room", title: "↔️ [ab] review", sessionState: "waiting",
                                                     lastActivityMS: 5_000, participantConvos: #"["c-a","c-b"]"#)],
-                       "hidden, child, unknown and dissolved ([]) rooms are not candidates")
+                       "archived, child, unknown and dissolved ([]) rooms are not candidates")
+
     }
 }
 

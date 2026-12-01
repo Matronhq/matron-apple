@@ -52,14 +52,14 @@ final class ProjectsAPITests: XCTestCase {
             "project": ProjectModelTests.projectJSON,
             "missions": [MissionModelTests.missionJSON],
             "recent_milestones": [MissionModelTests.milestoneJSON],
-            "sessions_by_box": ["slate": 2, "pat": 1],
+            "sessions_by_box": ["slate": 2, "box-a": 1],
         ])
-        let detail = try await api.project(id: "#4000")
+        let detail = try await api.project(id: "#2100")
         XCTAssertEqual(detail.project.id, "pj_1")
         XCTAssertEqual(detail.missions.map(\.id), ["ms_a1"])
         XCTAssertEqual(detail.recentMilestones.map(\.id), ["ml_b2"])
-        XCTAssertEqual(detail.sessionsByBox, ["slate": 2, "pat": 1])
-        XCTAssertTrue(recorder.lastRequest?.url?.absoluteString.hasSuffix("/projects/%234000") == true)
+        XCTAssertEqual(detail.sessionsByBox, ["slate": 2, "box-a": 1])
+        XCTAssertTrue(recorder.lastRequest?.url?.absoluteString.hasSuffix("/projects/%232100") == true)
     }
 
     func testListRowsCarryTheCardFields() async throws {
@@ -105,12 +105,12 @@ final class ProjectsAPITests: XCTestCase {
         let (api, recorder) = makeStubbedAPI(status: 200, body: [
             "kind": "files", "total": 5, "rows": [ProjectModelTests.chatFileJSON], "next_before": "1:e:000000000001",
         ])
-        let slice = try await api.projectFeed(id: "#4000", kind: .files, before: "1700000002500:e:000000004211", limit: 10)
+        let slice = try await api.projectFeed(id: "#2100", kind: .files, before: "1700000002500:e:000000004211", limit: 10)
         guard case .files(let page) = slice else { return XCTFail("got \(slice)") }
         XCTAssertEqual(page.rows.map(\.blobID), ["b_2"]); XCTAssertEqual(page.total, 5)
         XCTAssertEqual(slice.nextBefore, "1:e:000000000001")
         let url = try XCTUnwrap(recorder.lastRequest?.url)
-        XCTAssertTrue(url.absoluteString.contains("/projects/%234000/feed?"))
+        XCTAssertTrue(url.absoluteString.contains("/projects/%232100/feed?"))
         let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems ?? []
         XCTAssertEqual(items.first { $0.name == "kind" }?.value, "files")
         XCTAssertEqual(items.first { $0.name == "before" }?.value, "1700000002500:e:000000004211")
@@ -141,30 +141,51 @@ final class ProjectsAPITests: XCTestCase {
         catch { XCTAssertEqual(error as? JournalAPIError, .notFound) }
     }
 
-    func testCreateProjectPostsTitleBodyAndIdempotencyKey() async throws {
-        let (api, recorder) = makeStubbedAPI(status: 201, body: ["project": ProjectModelTests.projectJSON])
-        let project = try await api.createProject(title: "Promo launch", body: "Site and blog", idempotencyKey: "k-1")
-        XCTAssertEqual(project.id, "pj_1")
-        let req = try XCTUnwrap(recorder.lastRequest)
-        XCTAssertEqual(req.httpMethod, "POST")
-        XCTAssertEqual(req.url?.path, "/projects")
-        XCTAssertEqual(req.value(forHTTPHeaderField: "Idempotency-Key"), "k-1")
-        let sent = try sentBody(recorder)
-        XCTAssertEqual(sent["title"] as? String, "Promo launch")
-        XCTAssertEqual(sent["body"] as? String, "Site and blog")
-    }
-
-    func testCreateProjectOmitsAnEmptyBody() async throws {
-        let (api, recorder) = makeStubbedAPI(status: 201, body: ["project": ProjectModelTests.projectJSON])
-        _ = try await api.createProject(title: "T", body: "  ", idempotencyKey: "k")
-        XCTAssertNil(try sentBody(recorder)["body"])
-    }
-
     func testMergePostsInto() async throws {
         let (api, recorder) = makeStubbedAPI(status: 200, body: ["project": ProjectModelTests.projectJSON])
         try await api.mergeProject(id: "pj_1", into: "pj_2")
         XCTAssertTrue(recorder.lastRequest?.url?.absoluteString.hasSuffix("/projects/pj_1/merge") == true)
         XCTAssertEqual(try sentBody(recorder)["into"] as? String, "pj_2")
+    }
+
+    func testRenamePatchesTheTitle() async throws {
+        let (api, recorder) = makeStubbedAPI(status: 200, body: ["project": ProjectModelTests.projectJSON])
+        try await api.renameProject(id: "pj_1", title: "Docs site launch")
+        let req = try XCTUnwrap(recorder.lastRequest)
+        XCTAssertEqual(req.httpMethod, "PATCH")
+        XCTAssertEqual(req.url?.path, "/projects/pj_1")
+        let sent = try sentBody(recorder)
+        XCTAssertEqual(sent["title"] as? String, "Docs site launch")
+        XCTAssertEqual(sent.count, 1, "the title and nothing else")
+    }
+
+    func testClosePostsTheSummary() async throws {
+        let (api, recorder) = makeStubbedAPI(status: 200, body: ["project": ProjectModelTests.projectJSON])
+        try await api.closeProject(id: "pj_1", summary: "Closed from the app.")
+        let req = try XCTUnwrap(recorder.lastRequest)
+        XCTAssertEqual(req.httpMethod, "POST")
+        XCTAssertEqual(req.url?.path, "/projects/pj_1/close")
+        let sent = try sentBody(recorder)
+        XCTAssertEqual(sent["summary"] as? String, "Closed from the app.")
+        XCTAssertEqual(sent.count, 1)
+    }
+
+    /// The journal refuses a close with its reason in `blocked_by`.
+    func testCloseRefusals() async throws {
+        func refusal(_ body: [String: Any]) async -> Error? {
+            let (api, _) = makeStubbedAPI(status: 409, body: body)
+            do { try await api.closeProject(id: "pj_1", summary: "Closed from the app."); return nil } catch { return error }
+        }
+        let open = await refusal(["error": "conflict", "blocked_by": "open_missions", "missions": [["id": "ms_1"]]])
+        XCTAssertEqual(open as? ProjectCloseError, .openMissions)
+        XCTAssertEqual(open?.localizedDescription, "This project still has open missions. Close or move them first.")
+        let closed = await refusal(["error": "conflict", "blocked_by": "closed"])
+        XCTAssertEqual(closed as? ProjectCloseError, .alreadyClosed)
+        let other = await refusal(["error": "conflict"])
+        XCTAssertEqual(other as? JournalAPIError, .conflict())
+        let (api, _) = makeStubbedAPI(status: 404, body: ["error": "not_found"])
+        do { try await api.closeProject(id: "pj_1", summary: "s"); XCTFail("expected a throw") }
+        catch { XCTAssertEqual(error as? JournalAPIError, .notFound) }
     }
 
     func testSetMissionProjectPatchesAnIdOrNull() async throws {

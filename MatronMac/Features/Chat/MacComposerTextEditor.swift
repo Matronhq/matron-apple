@@ -46,6 +46,9 @@ struct MacComposerTextEditor: NSViewRepresentable {
     /// Only `MacComposerView` sets it; a tracker reply field built from the
     /// same editor leaves it `false`.
     var isChatComposer = false
+    /// The tallest the caller lets the editor grow before it scrolls. The
+    /// vertical scroll bar shows only past it (see `Coordinator.reportHeight`).
+    var maxVisibleHeight: CGFloat = .greatestFiniteMagnitude
 
     /// Matches the `.padding(8)` the SwiftUI field carried, so the swap
     /// doesn't move the text. `MacComposerField.singleLineHeight`
@@ -91,7 +94,8 @@ struct MacComposerTextEditor: NSViewRepresentable {
 
         let scrollView = NSScrollView()
         scrollView.documentView = textView
-        scrollView.hasVerticalScroller = true
+        // Off until the text passes `maxVisibleHeight`: see `reportHeight`.
+        scrollView.hasVerticalScroller = false
         scrollView.autohidesScrollers = true
         scrollView.hasHorizontalScroller = false
         scrollView.drawsBackground = false
@@ -101,18 +105,26 @@ struct MacComposerTextEditor: NSViewRepresentable {
         // notification is how the new (taller/shorter) laid-out height gets
         // reported back so the composer frame follows.
         textView.postsFrameChangedNotifications = true
+        // Weak: the centre holds this block until the observer is removed,
+        // and the coordinator removes it only as it goes, so a strong
+        // capture kept every composer's coordinator (and through `parent`
+        // its view model) alive for the life of the app.
         context.coordinator.frameObserver = NotificationCenter.default.addObserver(
             forName: NSView.frameDidChangeNotification,
             object: textView,
             queue: .main
-        ) { [weak textView, coordinator = context.coordinator] _ in
+        ) { [weak textView, weak coordinator = context.coordinator] _ in
             guard let textView else { return }
-            MainActor.assumeIsolated { coordinator.reportHeight(of: textView) }
+            MainActor.assumeIsolated { coordinator?.reportHeight(of: textView) }
         }
 
         textView.string = text
         context.coordinator.reportHeight(of: textView)
         return scrollView
+    }
+
+    static func dismantleNSView(_ scrollView: NSScrollView, coordinator: Coordinator) {
+        coordinator.stopObservingFrame()
     }
 
     func updateNSView(_ scrollView: NSScrollView, context: Context) {
@@ -123,6 +135,13 @@ struct MacComposerTextEditor: NSViewRepresentable {
         textView.focusChanged = onFocusChange
         textView.isChatComposer = isChatComposer
         if textView.string != text {
+            // An external write (post-send clear, draft restore, history
+            // recall, palette completion) replaces the text behind the undo
+            // stack's back: its entries hold ranges into the old text, so
+            // ⌘Z would bring back a sent message or splice into the wrong
+            // string. The stack starts again from the new text.
+            textView.breakUndoCoalescing()
+            textView.undoManager?.removeAllActions()
             textView.string = text
             // External writes (history recall, palette completion) replace
             // the whole text — the caret belongs at the end, ready to type.
@@ -145,6 +164,11 @@ struct MacComposerTextEditor: NSViewRepresentable {
             if let frameObserver {
                 NotificationCenter.default.removeObserver(frameObserver)
             }
+        }
+
+        func stopObservingFrame() {
+            if let frameObserver { NotificationCenter.default.removeObserver(frameObserver) }
+            frameObserver = nil
         }
 
         func textDidChange(_ notification: Notification) {
@@ -181,6 +205,20 @@ struct MacComposerTextEditor: NSViewRepresentable {
             layoutManager.ensureLayout(for: container)
             let height = ceil(layoutManager.usedRect(for: container).height)
                 + textView.textContainerInset.height * 2
+            // The scroll bar shows only once the editor scrolls. The text
+            // view grows a line before the frame catches up, and with scroll
+            // bars that take up room ("Always", or a mouse plugged in) an
+            // auto-hiding scroll bar showed for that moment. It made the
+            // text narrower, so it re-wrapped, and close to a wrap point the
+            // height swung back and forth: the composer flickered. Toggling
+            // on the reported height settles: a scroll bar shown past the
+            // cap only makes the text taller, and one hidden under it only
+            // makes the text shorter.
+            let scrolls = height > parent.maxVisibleHeight
+            if let scrollView = textView.enclosingScrollView,
+               scrollView.hasVerticalScroller != scrolls {
+                scrollView.hasVerticalScroller = scrolls
+            }
             guard height != lastReportedHeight else { return }
             lastReportedHeight = height
             let report = parent.onHeightChange
@@ -235,6 +273,51 @@ final class ComposerTextView: MouseTrackingRescueTextView {
 
     deinit {
         composerUndoManager.removeAllActions()
+    }
+
+    /// Edit ▸ Undo / ⌘Z. AppKit sends `undo:` up the responder chain and
+    /// `NSWindow` answers it with the WINDOW's undo manager, not the first
+    /// responder's — so with the composer owning its stack, ⌘Z reached an
+    /// empty stack and did nothing. Handling the actions here, ahead of the
+    /// window, points them at the stack the edits were registered on.
+    @objc func undo(_ sender: Any?) {
+        guard composerUndoManager.canUndo else { return }
+        composerUndoManager.undo()
+    }
+
+    /// Edit ▸ Redo / ⇧⌘Z. See `undo(_:)`.
+    @objc func redo(_ sender: Any?) {
+        guard composerUndoManager.canRedo else { return }
+        composerUndoManager.redo()
+    }
+
+    /// Enables Undo/Redo from the composer's own stack and gives them the
+    /// stock titles ("Undo Typing", "Redo Paste"), which the window would
+    /// otherwise have set from its own empty stack.
+    ///
+    /// Menu items validate through `validateMenuItem(_:)`, which
+    /// `NSTextView` implements itself; toolbar items and the like through
+    /// `validateUserInterfaceItem(_:)`. Both route Undo/Redo here.
+    override func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
+        validateUndoRedo(menuItem) ?? super.validateMenuItem(menuItem)
+    }
+
+    override func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
+        validateUndoRedo(item) ?? super.validateUserInterfaceItem(item)
+    }
+
+    /// `nil` for anything that isn't Undo/Redo.
+    private func validateUndoRedo(_ item: any NSValidatedUserInterfaceItem) -> Bool? {
+        switch item.action {
+        case #selector(undo(_:)):
+            (item as? NSMenuItem)?.title = composerUndoManager.undoMenuItemTitle
+            return composerUndoManager.canUndo
+        case #selector(redo(_:)):
+            (item as? NSMenuItem)?.title = composerUndoManager.redoMenuItemTitle
+            return composerUndoManager.canRedo
+        default:
+            return nil
+        }
     }
 
     /// The extra flavours to advertise as readable, so AppKit *offers* Paste

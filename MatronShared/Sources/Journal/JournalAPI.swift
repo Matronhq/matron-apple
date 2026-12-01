@@ -51,10 +51,35 @@ public enum JournalAPIError: Error, Equatable, Sendable {
     case notFound
     /// 409 — exactly-once semantics: `pair/approve` (already approved),
     /// `link/claim` (code already claimed), `link/approve` (nothing to
-    /// approve yet, or already resolved).
-    case conflict
+    /// approve yet, or already resolved). `message` is the journal's own
+    /// sentence when it sends one (an item action tap on a consent ask that
+    /// was already answered: "Already answered: this request was
+    /// approved."), `nil` otherwise.
+    case conflict(message: String? = nil)
+    /// 403 `approval_required`: the account has an approval key and this
+    /// request needed a signature it did not carry.
+    case approvalRequired
+    /// 400 `approval_invalid`: the journal refused the signed approval.
+    /// `reason` is its own word: `mismatch`, `nonce`, `revoked_key`,
+    /// `wrong_device`, `unknown_key`, `signature`, `bad_statement`.
+    case approvalInvalid(reason: String)
+    /// 423 `account_locked`: the whole account is locked; nothing is
+    /// accepted until it is cleared.
+    case accountLocked
     case http(status: Int, message: String)
     case transport(String)
+}
+
+extension JournalAPIError {
+    /// The detail of the `.transport` a called-off request throws.
+    static let cancelledDetail = "cancelled"
+
+    /// The request was called off (its task cancelled) rather than failed:
+    /// nothing to tell the reader about.
+    public var isCancellation: Bool {
+        if case .transport(let detail) = self { return detail == Self.cancelledDetail }
+        return false
+    }
 }
 
 /// Human-readable descriptions: these errors surface verbatim in UI banners
@@ -76,13 +101,124 @@ extension JournalAPIError: LocalizedError {
             return "The server refused the request."
         case .notFound:
             return "Not found on the server."
-        case .conflict:
-            return "Already handled — possibly on another device."
+        case .conflict(let message):
+            return message.flatMap { $0.isEmpty ? nil : $0 } ?? "Already handled — possibly on another device."
+        case .approvalRequired:
+            return "This needs a signature from an approval key. Approve it on an iPhone or Mac that has one."
+        case .approvalInvalid(let reason):
+            return Self.approvalInvalidText(reason)
+        case .accountLocked:
+            return "This account is locked."
         case .http(let status, let message):
             return message.isEmpty ? "Server error (HTTP \(status))." : message
         case .transport(let detail):
             return detail.isEmpty ? "Couldn't reach the server." : "Couldn't reach the server — \(detail)"
         }
+    }
+}
+
+extension JournalAPIError {
+    /// One sentence for each reason the journal (or a box) gives for
+    /// refusing a signed approval.
+    public static func approvalInvalidText(_ reason: String) -> String {
+        switch reason {
+        case "mismatch":
+            return "The request changed while you were approving it, or this device's clock is wrong. Check it and approve again."
+        case "nonce", "nonce_reused":
+            return "The approval took too long to send. Approve again."
+        case "stale":
+            return "The approval was too old when it arrived. Approve again."
+        case "revoked_key":
+            return "This device's approval key has been removed from the account. Set up a new key in Settings."
+        case "wrong_device":
+            return "This device's approval key is not attached to this sign-in. Re-attach it in Settings, then approve again."
+        case "unknown_key":
+            return "The account does not have this device's approval key. Set up a new key in Settings."
+        case "signature", "bad_statement":
+            return "The approval signature was refused."
+        default:
+            return reason.isEmpty ? "The approval was refused." : "The approval was refused (\(reason))."
+        }
+    }
+}
+
+/// What the journal says when it refuses a request because the whole
+/// account is locked: since when, and whether this device can unlock it
+/// (it holds an approval key old enough, so the journal froze it instead
+/// of signing it out).
+public struct AccountLock: Equatable, Sendable {
+    /// When the lock began, epoch ms; nil when the answer left it out.
+    public let since: Int64?
+    /// This device was frozen, not signed out: it keeps its token and can
+    /// unlock the account with a signed statement.
+    public let canUnlock: Bool
+
+    public init(since: Int64?, canUnlock: Bool) {
+        self.since = since
+        self.canUnlock = canUnlock
+    }
+
+    /// From an object that says `account_locked`: an HTTP answer's body or
+    /// a socket's control error. `since` and `unlock` as the journal sends
+    /// them.
+    public static func decode(_ obj: [String: Any]) -> AccountLock {
+        AccountLock(since: (obj["since"] as? NSNumber)?.int64Value, canUnlock: obj["unlock"] as? Bool ?? false)
+    }
+
+    /// From an HTTP answer: 423 with `account_locked`, or any 423.
+    static func decode(status: Int, data: Data) -> AccountLock? {
+        let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
+        guard status == 423 || obj?["error"] as? String == "account_locked" else { return nil }
+        return decode(obj ?? [:])
+    }
+}
+
+/// What a box that checks approvals reports about its lock, in `GET
+/// /devices` and in live `device_meta` frames: `{on, until,
+/// lockdown_until}`. A box that does not check approvals reports nothing.
+public struct BoxLock: Equatable, Sendable {
+    /// Locked: the box starts a turn from outside only once it is unlocked.
+    public let on: Bool
+    /// When the open unlock window ends; `nil` with no window open.
+    public let until: Date?
+    /// When the box's lockdown ends, after it refused several approvals;
+    /// `nil` when it is not in lockdown, and from a server that does not
+    /// pass the field on.
+    public let lockdownUntil: Date?
+
+    public init(on: Bool = true, until: Date? = nil, lockdownUntil: Date? = nil) {
+        self.on = on
+        self.until = until
+        self.lockdownUntil = lockdownUntil
+    }
+
+    /// Whether an unlock window is open at `now`.
+    public func isUnlocked(at now: Date = Date()) -> Bool {
+        guard let until else { return false }
+        return until > now
+    }
+
+    /// Whether the box is in lockdown at `now`.
+    public func isInLockdown(at now: Date = Date()) -> Bool {
+        guard let lockdownUntil else { return false }
+        return lockdownUntil > now
+    }
+
+    /// Whether there is anything to show: the box is locked, has (or had)
+    /// an unlock window, or is in lockdown. False for a box that checks
+    /// approvals but is in none of those states.
+    public func isShown(at now: Date = Date()) -> Bool {
+        on || until != nil || isInLockdown(at: now)
+    }
+
+    /// `nil` for anything but an object: absent and `null` both mean the
+    /// box reports no lock.
+    public static func decode(_ raw: Any?) -> BoxLock? {
+        guard let obj = raw as? [String: Any] else { return nil }
+        func date(_ key: String) -> Date? {
+            (obj[key] as? NSNumber).map { Date(timeIntervalSince1970: $0.doubleValue / 1000) }
+        }
+        return BoxLock(on: obj["on"] as? Bool ?? false, until: date("until"), lockdownUntil: date("lockdown_until"))
     }
 }
 
@@ -117,11 +253,24 @@ public struct DeviceDTO: Equatable, Sendable, Identifiable {
     /// the Devices screen can show a pick, or a live `box_defaults` frame,
     /// without re-fetching the roster.
     public var defaults: BoxDefaults?
+    /// A protected box: work aimed at it needs the user's own approval,
+    /// signed once the account has an approval key. Always false for a
+    /// client and from a journal predating the flag.
+    public var isProtected: Bool
+    /// The box's locked mode, `nil` when it is not in it.
+    public var locked: BoxLock?
+    /// A client whose token went unused too long and stopped working; the
+    /// row stays until it is removed.
+    public var idleExpired: Bool
 
     public init(id: Int64, kind: String, name: String, createdAt: Int64,
                 cursor: Int64, lag: Int64, lastSeenAt: Int64?, isSelf: Bool,
                 connected: Bool = false, tagChar: String? = nil, status: BoxStatus? = nil,
-                defaults: BoxDefaults? = nil) {
+                defaults: BoxDefaults? = nil, isProtected: Bool = false, locked: BoxLock? = nil,
+                idleExpired: Bool = false) {
+        self.isProtected = isProtected
+        self.locked = locked
+        self.idleExpired = idleExpired
         self.id = id
         self.kind = kind
         self.name = name
@@ -286,11 +435,42 @@ public actor JournalAPI {
     public nonisolated let serverURL: URL
     private let urlSession: URLSession
     private var token: String?
+    /// Told the HTTP status of every answered request that carried a token,
+    /// so the owner can notice the device's credentials being revoked (see
+    /// `CredentialRevocationMonitor`). Unauthenticated requests and
+    /// transport failures are not reported.
+    private let authResponses: (@Sendable (Int) -> Void)?
+    /// Told each time a token-bearing request is refused because the whole
+    /// account is locked (HTTP 423 `account_locked`), with what the answer
+    /// says about it.
+    private let accountLocks: (@Sendable (AccountLock) -> Void)?
 
-    public init(serverURL: URL, urlSession: URLSession = .shared, token: String? = nil) {
+    public init(serverURL: URL, urlSession: URLSession = .shared, token: String? = nil,
+                authResponses: (@Sendable (Int) -> Void)? = nil,
+                accountLocks: (@Sendable (AccountLock) -> Void)? = nil) {
         self.serverURL = serverURL
         self.urlSession = urlSession
         self.token = token
+        self.authResponses = authResponses
+        self.accountLocks = accountLocks
+    }
+
+    /// Replaces this device's token: the journal gave it a new one (an
+    /// unlock of a locked account) and the old one no longer works. A
+    /// request still out with the old token is dropped when it answers,
+    /// and its answer is not reported: a 401 for a token that has been
+    /// replaced says nothing about the new one.
+    public func replaceToken(_ newToken: String) {
+        token = newToken
+    }
+
+    /// What an answer to a request sent with `sentWith` means for the
+    /// owner, reported; throws when the token was replaced meanwhile.
+    private func report(status: Int, data: Data, sentWith: String?) throws {
+        guard let sentWith else { return }
+        guard sentWith == token else { throw JournalAPIError.transport(JournalAPIError.cancelledDetail) }
+        authResponses?(Self.credentialStatus(status, data: data))
+        if let lock = AccountLock.decode(status: status, data: data) { accountLocks?(lock) }
     }
 
     public nonisolated var wsURL: URL {
@@ -315,15 +495,43 @@ public actor JournalAPI {
         self.token = token
     }
 
+    /// Who signs the requests that need an approval key. Set once by the
+    /// app; without one every request goes unsigned, as before.
+    private var approvalSigner: ApprovalSigner?
+
+    public func setApprovalSigner(_ signer: ApprovalSigner?) {
+        approvalSigner = signer
+    }
+
+    /// `body` with `approval` added when the account has an approval key:
+    /// the signer shows the user what is being approved and signs it. It
+    /// returns nil for an account with no key, and the request goes as it
+    /// always did. Throws when the user cancels or this device cannot sign.
+    func approved(_ body: [String: Any], _ request: ApprovalRequest) async throws -> [String: Any] {
+        guard let approvalSigner, let approval = try await approvalSigner(request) else { return body }
+        var signed = body
+        signed["approval"] = approval.json
+        return signed
+    }
+
     public func login(username: String, password: String, deviceName: String) async throws -> LoginResponse {
         let body = ["username": username, "password": password, "device_name": deviceName]
-        let obj = try await request(path: "/login", method: "POST", body: body, authenticated: false)
-        guard let token = obj["token"] as? String,
-              let deviceID = (obj["device_id"] as? NSNumber)?.int64Value,
-              let userID = (obj["user_id"] as? NSNumber)?.int64Value
-        else { throw JournalAPIError.transport("malformed login response") }
-        self.token = token
-        return LoginResponse(token: token, deviceID: deviceID, userID: userID)
+        let (data, response) = try await rawRequest(path: "/login", method: "POST", body: body,
+                                                    authenticated: false)
+        guard response.statusCode == 200 else {
+            // A right password for a user with two-factor answers 401 with
+            // a ticket for the code step (see JournalAPI+TwoFactor.swift).
+            if let challenge = Self.twoFactorChallenge(status: response.statusCode, data: data) {
+                throw challenge
+            }
+            throw Self.error(status: response.statusCode, data: data)
+        }
+        guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+            throw JournalAPIError.transport("non-JSON response for /login")
+        }
+        let login = try Self.loginResponse(from: obj)
+        self.token = login.token
+        return login
     }
 
     public func snapshot() async throws -> SnapshotResponse {
@@ -354,7 +562,11 @@ public actor JournalAPI {
                 // §3). Key presence matters: null clears, absent keeps.
                 missionID: c["mission_id"] as? String,
                 missionIDKnown: c["mission_id"] != nil,
-                missionCount: (c["mission_count"] as? NSNumber)?.intValue
+                missionCount: (c["mission_count"] as? NSNumber)?.intValue,
+                // Only on archived rows, and only from a journal that
+                // syncs the archive.
+                archivedAt: (c["archived_at"] as? NSNumber)?.int64Value,
+                unreadCount: (c["unread_count"] as? NSNumber)?.intValue
             )
         }
         let agents = (obj["agents"] as? [[String: Any]] ?? []).compactMap { a -> AgentDTO? in
@@ -409,6 +621,54 @@ public actor JournalAPI {
         if let convoID { items.append(URLQueryItem(name: "convo_id", value: convoID)) }
         let obj = try await request(path: "/search", query: items)
         return (obj["hits"] as? [[String: Any]] ?? []).compactMap(JournalSearchHit.init(json:))
+    }
+
+    /// `GET /search/all`: the Search page's one query over everything —
+    /// items, missions, projects and memories best match first, and the
+    /// conversations whose messages match.
+    public func searchAll(_ query: String, limit: Int) async throws -> GlobalSearchResults {
+        Self.decodeSearchAll(try await request(path: "/search/all", query: [
+            URLQueryItem(name: "q", value: query),
+            URLQueryItem(name: "limit", value: String(limit)),
+            URLQueryItem(name: "kinds", value: GlobalSearchResult.Kind.allCases.map(\.rawValue).joined(separator: ",")),
+            URLQueryItem(name: "chats", value: "1"),
+        ]))
+    }
+
+    /// Internal so `GlobalSearchAPITests` pins the decoding without an
+    /// HTTP stub per shape. Lenient row by row: a kind this build does not
+    /// know, or a row without an id or title, is dropped; a missing array
+    /// is no rows.
+    static func decodeSearchAll(_ obj: [String: Any]) -> GlobalSearchResults {
+        let results = (obj["results"] as? [Any] ?? []).compactMap { element -> GlobalSearchResult? in
+            guard let row = element as? [String: Any],
+                  let kind = (row["kind"] as? String).flatMap(GlobalSearchResult.Kind.init(rawValue:)),
+                  let id = row["id"] as? String, !id.isEmpty,
+                  let title = row["title"] as? String else { return nil }
+            func text(_ key: String) -> String? {
+                guard let value = row[key] as? String, !value.isEmpty else { return nil }
+                return value
+            }
+            return GlobalSearchResult(kind: kind, id: id, num: (row["num"] as? NSNumber)?.intValue,
+                                      name: text("name"), title: title, state: text("state"),
+                                      missionNum: (row["mission_num"] as? NSNumber)?.intValue,
+                                      why: text("why") ?? "exact", field: text("field"), snippet: text("snippet"))
+        }
+        let chats = (obj["chats"] as? [Any] ?? []).compactMap { element -> GlobalSearchChat? in
+            guard let row = element as? [String: Any],
+                  let convoID = row["convo_id"] as? String, !convoID.isEmpty,
+                  let top = row["top"] as? [String: Any],
+                  let seq = (top["seq"] as? NSNumber)?.int64Value else { return nil }
+            let ts = (top["ts"] as? NSNumber)?.doubleValue ?? 0
+            return GlobalSearchChat(
+                convoID: convoID, title: row["title"] as? String ?? "",
+                count: (row["count"] as? NSNumber)?.intValue ?? 1,
+                isExact: row["exact"] as? Bool ?? false, isLive: row["live"] as? Bool ?? false,
+                top: GlobalSearchChat.Top(seq: seq, ts: Date(timeIntervalSince1970: ts / 1000),
+                                          sender: top["sender"] as? String ?? "",
+                                          excerpt: top["excerpt"] as? String ?? ""))
+        }
+        return GlobalSearchResults(results: results, chats: chats)
     }
 
     /// Dormant until the server lands `GET /media/:id` (v1-completion).
@@ -468,6 +728,7 @@ public actor JournalAPI {
         var request = URLRequest(url: components.url!)
         request.httpMethod = "POST"
         request.timeoutInterval = 300
+        let sentToken = token
         if let token {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
@@ -497,6 +758,7 @@ public actor JournalAPI {
             }
             task.resume()
         }
+        try report(status: response.statusCode, data: respData, sentWith: sentToken)
         guard response.statusCode == 200 else { throw Self.error(status: response.statusCode, data: respData) }
         guard let obj = (try? JSONSerialization.jsonObject(with: respData)) as? [String: Any],
               let mediaID = obj["media_id"] as? String
@@ -536,7 +798,10 @@ public actor JournalAPI {
                 connected: d["connected"] as? Bool ?? false,
                 tagChar: d["tag_char"] as? String,
                 status: (d["status"] as? [String: Any]).flatMap(BoxStatus.parse),
-                defaults: (d["defaults"] as? [String: Any]).flatMap(BoxDefaults.decodeRoster)
+                defaults: (d["defaults"] as? [String: Any]).flatMap(BoxDefaults.decodeRoster),
+                isProtected: d["protected"] as? Bool ?? false,
+                locked: BoxLock.decode(d["locked"]),
+                idleExpired: d["idle_expired"] as? Bool ?? false
             )
         }
     }
@@ -547,6 +812,36 @@ public actor JournalAPI {
     /// treat it as success.
     public func revokeDevice(id: Int64) async throws {
         _ = try await request(path: "/devices/\(id)/revoke", method: "POST", body: [:])
+    }
+
+    /// Revokes ANOTHER of the user's devices: an account action, signed
+    /// once the account has an approval key. Revoking a device revokes the
+    /// approval key attached to it.
+    public func revokeOtherDevice(id: Int64, name: String) async throws {
+        let body = try await approved([:], ApprovalRequest(
+            kind: .account, subject: ApprovalSubjects.revokeDevice(id: id),
+            headline: "Sign out \(name)"))
+        _ = try await request(path: "/devices/\(id)/revoke", method: "POST", body: body)
+    }
+
+    /// Marks or unmarks one of the user's agent boxes as protected
+    /// (`POST /devices/:id/protected`): an account action.
+    public func setDeviceProtected(id: Int64, name: String, on: Bool) async throws {
+        let body = try await approved(["on": on], ApprovalRequest(
+            kind: .account, subject: ApprovalSubjects.protectDevice(id: id, on: on),
+            headline: on ? "Protect \(name)" : "Stop protecting \(name)"))
+        _ = try await request(path: "/devices/\(id)/protected", method: "POST", body: body)
+    }
+
+    /// The server side of signing this device out, best effort: revoke its
+    /// own token (`deviceID`, when known), which removes the device and its
+    /// push registration together. Only when that is not possible or fails
+    /// is the push registration dropped on its own. Revoking goes first so
+    /// a slow first call under a caller's time limit can't keep the token
+    /// alive. Errors are swallowed: the local sign-out goes ahead regardless.
+    public func signOutThisDevice(deviceID: Int64?) async {
+        if let deviceID, (try? await revokeDevice(id: deviceID)) != nil { return }
+        try? await unregisterPush()
     }
 
     /// Renames a device. Client tokens only (the server 403s an agent), and
@@ -611,6 +906,9 @@ public actor JournalAPI {
     public func pairApprove(code: String, agentName: String, tagChar: String? = nil) async throws {
         var body: [String: Any] = ["pair_code": code, "agent_name": agentName]
         if let tagChar { body["tag_char"] = tagChar }
+        body = try await approved(body, ApprovalRequest(
+            kind: .account, subject: ApprovalSubjects.pairBridge(code: code, name: agentName),
+            headline: "Add the agent box \(agentName)"))
         _ = try await request(path: "/pair/approve", method: "POST", body: body)
     }
 
@@ -655,12 +953,21 @@ public actor JournalAPI {
     public func answerAgentChat(
         roomID: String, targetDeviceID: Int64, decision: AgentChatDecision
     ) async throws -> Bool {
-        let obj = try await request(
-            path: "/agent-chat/answer", method: "POST",
-            body: [
-                "room_id": roomID, "target_device_id": targetDeviceID,
-                "decision": decision.rawValue,
-            ])
+        try await answerAgentChat(roomID: roomID, targetDeviceID: targetDeviceID, decision: decision, approval: nil)
+    }
+
+    /// `answerAgentChat` with the user's signed approval, for an invite
+    /// aimed at a protected box. A decline never carries one.
+    @discardableResult
+    public func answerAgentChat(
+        roomID: String, targetDeviceID: Int64, decision: AgentChatDecision, approval: SignedApproval?
+    ) async throws -> Bool {
+        var body: [String: Any] = [
+            "room_id": roomID, "target_device_id": targetDeviceID,
+            "decision": decision.rawValue,
+        ]
+        if decision == .approve, let approval { body["approval"] = approval.json }
+        let obj = try await request(path: "/agent-chat/answer", method: "POST", body: body)
         return obj["delivered"] as? Bool ?? false
     }
 
@@ -678,9 +985,46 @@ public actor JournalAPI {
     /// (404) if the request isn't this user's. The resolution itself arrives
     /// separately, as a `spawn_outcome` event in the journal.
     public func answerAgentSpawn(requestID: String, decision: AgentSpawnDecision) async throws {
+        try await answerAgentSpawn(requestID: requestID, decision: decision, approval: nil)
+    }
+
+    /// `answerAgentSpawn` with the user's signed approval, for a spawn
+    /// onto a protected box. A decline never carries one.
+    public func answerAgentSpawn(requestID: String, decision: AgentSpawnDecision,
+                                 approval: SignedApproval?) async throws {
+        var body: [String: Any] = ["request_id": requestID, "decision": decision.rawValue]
+        if decision == .approve, let approval { body["approval"] = approval.json }
+        _ = try await request(path: "/agent-spawn/answer", method: "POST", body: body)
+    }
+
+    /// Answers a person-to-person grant from this client device — the
+    /// hand-over cards: the owner approving (optionally leaving files
+    /// behind) or declining, the recipient accepting (`approve`) or
+    /// declining. Agents are refused (403); only a client answers.
+    ///
+    /// The body is `{decision}`, plus `exclude_media` only when there is
+    /// something to leave behind: the journal accepts it from the owner
+    /// alone, so the recipient's answer never carries the key. The owner's
+    /// approve also says what they keep on the copy (`keep_level`, `read`
+    /// or `contribute`); `nil` leaves the key out, keeping the ask's.
+    ///
+    /// Throws `.conflict` (409) when the grant stopped waiting for this
+    /// answer, or the subject can no longer be handed over, and
+    /// `.notFound` (404) when it is not this user's to answer.
+    public func answerGrant(grantID: String, approve: Bool, excludeMedia: [String] = [],
+                            keepLevel: String? = nil) async throws {
         _ = try await request(
-            path: "/agent-spawn/answer", method: "POST",
-            body: ["request_id": requestID, "decision": decision.rawValue])
+            path: "/grants/\(Self.pathSegment(grantID))/answer", method: "POST",
+            body: Self.grantAnswerBody(approve: approve, excludeMedia: excludeMedia, keepLevel: keepLevel))
+    }
+
+    /// The exact `POST /grants/:id/answer` body (tested on its own).
+    public static func grantAnswerBody(approve: Bool, excludeMedia: [String],
+                                       keepLevel: String? = nil) -> [String: Any] {
+        var body: [String: Any] = ["decision": approve ? "approve" : "decline"]
+        if approve, !excludeMedia.isEmpty { body["exclude_media"] = excludeMedia }
+        if approve, let keepLevel { body["keep_level"] = keepLevel }
+        return body
     }
 
     /// The journal defaults an absent topic/justification to `""` rather than
@@ -725,7 +1069,10 @@ public actor JournalAPI {
     /// Approves this device's claimed session. `.conflict` = nothing
     /// claimed yet or already resolved; `.notFound` = expired/gone.
     public func linkApprove(code: String) async throws {
-        _ = try await request(path: "/link/approve", method: "POST", body: ["link_code": code])
+        let body = try await approved(["link_code": code], ApprovalRequest(
+            kind: .account, subject: ApprovalSubjects.linkDevice(code: code),
+            headline: "Sign in a new device"))
+        _ = try await request(path: "/link/approve", method: "POST", body: body)
     }
 
     public func linkDeny(code: String) async throws {
@@ -773,9 +1120,16 @@ public actor JournalAPI {
     /// Registers this device for APNs pushes. Server: POST /push/register
     /// (client devices only). Xcode debug builds register sandbox tokens;
     /// TestFlight/App Store builds are prod.
-    public func registerPush(tokenHex: String, environment: PushEnvironment) async throws {
-        _ = try await request(path: "/push/register", method: "POST",
-                              body: ["apns_token": tokenHex, "environment": environment.rawValue])
+    ///
+    /// `pushKey` is this device's public key for sealed notification
+    /// content (unpadded base64url of 32 raw X25519 bytes). With one, the
+    /// journal seals what each notification says to it; without, pushes
+    /// carry no content the device can open. A journal that predates the
+    /// field ignores it.
+    public func registerPush(tokenHex: String, environment: PushEnvironment, pushKey: String? = nil) async throws {
+        var body: [String: Any] = ["apns_token": tokenHex, "environment": environment.rawValue]
+        if let pushKey { body["push_key"] = pushKey }
+        _ = try await request(path: "/push/register", method: "POST", body: body)
     }
 
     /// Clears this device's push registration (apns_token: null per protocol).
@@ -840,6 +1194,7 @@ public actor JournalAPI {
         if !query.isEmpty { components.queryItems = query }
         var request = URLRequest(url: components.url!)
         request.httpMethod = method
+        let sentToken = authenticated ? token : nil
         if authenticated, let token {
             request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
         }
@@ -862,20 +1217,40 @@ public actor JournalAPI {
             guard let http = response as? HTTPURLResponse else {
                 throw JournalAPIError.transport("non-HTTP response")
             }
+            try report(status: http.statusCode, data: data, sentWith: sentToken)
             return (data, http)
         } catch let error as JournalAPIError {
             throw error
+        } catch let error as URLError where error.code == .cancelled {
+            // Said the same in every language, so callers can tell it apart.
+            throw JournalAPIError.transport(JournalAPIError.cancelledDetail)
         } catch {
             throw JournalAPIError.transport(error.localizedDescription)
         }
     }
 
-    /// Not `private`: `JournalAPI+Briefings.swift` maps the statuses it does
-    /// not read itself through this.
+    /// The status `authResponses` hears for an answered token-bearing
+    /// request. A 401 `bad_password` is the journal refusing a password the
+    /// user typed (changing their password) after it accepted the token, so
+    /// it is reported as the 403 it means for the credentials: a valid
+    /// device refused, never a step towards signing this device out.
+    static func credentialStatus(_ status: Int, data: Data) -> Int {
+        guard status == 401,
+              let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              obj["error"] as? String == "bad_password"
+        else { return status }
+        return 403
+    }
+
+    /// Not `private`: the extensions that read some statuses themselves
+    /// (projects, passwords, account unlock) map the rest through this.
     static func error(status: Int, data: Data) -> JournalAPIError {
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         let code = obj?["error"] as? String
         switch (status, code) {
+        case (423, _), (_, "account_locked"): return .accountLocked
+        case (403, "approval_required"): return .approvalRequired
+        case (400, "approval_invalid"): return .approvalInvalid(reason: obj?["reason"] as? String ?? "")
         case (403, "bad_credentials"): return .badCredentials
         case (429, "locked_out"):
             return .lockedOut(retryAfterSeconds: (obj?["retry_after"] as? NSNumber)?.intValue ?? 60)
@@ -883,7 +1258,7 @@ public actor JournalAPI {
         case (401, _): return .unauthenticated
         case (403, _): return .forbidden
         case (404, _): return .notFound
-        case (409, _): return .conflict
+        case (409, _): return .conflict(message: obj?["message"] as? String)
         default: return .http(status: status, message: obj?["message"] as? String ?? code ?? "")
         }
     }

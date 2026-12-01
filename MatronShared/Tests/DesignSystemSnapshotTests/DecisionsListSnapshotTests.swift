@@ -27,9 +27,9 @@ final class DecisionsListSnapshotTests: XCTestCase {
                     closedAt: Self.now.addingTimeInterval(-closedHoursAgo * 3600))
     }
 
-    private func view(_ model: DecisionsListView.Model) -> some View {
+    private func view(_ model: DecisionsListView.Model, height: CGFloat = 400) -> some View {
         DecisionsListView(model: model, onSelect: { _ in }, onOpenConversation: { _ in }, onRefresh: {}, now: Self.now)
-            .frame(width: 360, height: 400)
+            .frame(width: 360, height: height)
     }
 
     func testPopulated() {
@@ -48,6 +48,64 @@ final class DecisionsListSnapshotTests: XCTestCase {
 
     func testUnsupported() {
         assertVariants(of: view(.init(rows: [], isSupported: false, isRefreshing: false)), named: "DecisionsList_unsupported")
+    }
+
+    /// The For you search field's filter: every word, anywhere in the
+    /// number, title, text or origin conversation.
+    func testSearchMatchesEveryWordAcrossNumberTitleTextAndOrigin() {
+        let item = TrackerItem(id: "q1", num: 1755, kind: .question, awaiting: .user, rank: 1, title: "Design audit done",
+                               body: "The side-by-side audit", originConvoID: "c1",
+                               createdAt: .init(timeIntervalSince1970: 1_770_000_000),
+                               updatedAt: .init(timeIntervalSince1970: 1_770_000_000))
+        XCTAssertTrue(DecisionsListView.matches(item, origin: "matron-web deploy", query: ""))
+        XCTAssertTrue(DecisionsListView.matches(item, origin: "matron-web deploy", query: "design"))
+        XCTAssertTrue(DecisionsListView.matches(item, origin: "matron-web deploy", query: "AUDIT side"))
+        XCTAssertTrue(DecisionsListView.matches(item, origin: "matron-web deploy", query: "audit deploy"))
+        XCTAssertTrue(DecisionsListView.matches(item, origin: nil, query: "#1755"))
+        XCTAssertTrue(DecisionsListView.matches(item, origin: nil, query: "another chat"))
+        XCTAssertFalse(DecisionsListView.matches(item, origin: "matron-web deploy", query: "design nginx"))
+    }
+
+    /// The search text is built once per item, so an edit to the item must
+    /// still be found, and an accent matches however it was typed.
+    func testSearchFollowsEditsAndAccents() {
+        func item(_ title: String) -> TrackerItem {
+            TrackerItem(id: "q2", num: 1756, kind: .question, awaiting: .user, rank: 1, title: title,
+                        originConvoID: "c1", createdAt: .init(timeIntervalSince1970: 1_770_000_000),
+                        updatedAt: .init(timeIntervalSince1970: 1_770_000_000))
+        }
+        XCTAssertTrue(DecisionsListView.matches(item("Old title"), origin: nil, query: "old"))
+        XCTAssertFalse(DecisionsListView.matches(item("New title"), origin: nil, query: "old"))
+        XCTAssertTrue(DecisionsListView.matches(item("New title"), origin: nil, query: "new"))
+        // "Café" with a composed é, searched with a decomposed one, and back.
+        XCTAssertTrue(DecisionsListView.matches(item("Caf\u{E9} order"), origin: nil, query: "cafe\u{301}"))
+        XCTAssertTrue(DecisionsListView.matches(item("Cafe\u{301} order"), origin: nil, query: "CAF\u{C9}"))
+    }
+
+    /// While searching, the Done tab filters everything it knows, not
+    /// just the visible window, and "Show more" goes away.
+    func testForYouModelFiltersBothTabs() {
+        let open = [t("q1", num: 1, kind: .question, title: "Pick the nginx timeout", origin: "c1"),
+                    t("q2", num: 2, kind: .question, title: "Approve the design tokens", origin: "c1")]
+        let done = (10..<20).map { decided("d\($0)", num: $0, kind: .question, title: $0 == 19 ? "Old nginx call" : "Other",
+                                         origin: "c1", resolution: .answered, closedHoursAgo: Double($0)) }
+        let openModel = DecisionsListView.Model.forYou(
+            awaiting: open, decided: done, decidedVisibleCount: 5, hasMoreDecided: true, tab: .open,
+            isSupported: true, isRefreshing: false, query: "nginx", origin: { _ in nil })
+        XCTAssertEqual(openModel.rows.map(\.id), ["q1"])
+        XCTAssertTrue(openModel.isSearching)
+        let doneModel = DecisionsListView.Model.forYou(
+            awaiting: open, decided: done, decidedVisibleCount: 5, hasMoreDecided: true, tab: .closed,
+            isSupported: true, isRefreshing: false, query: "nginx", origin: { _ in nil })
+        XCTAssertEqual(doneModel.closed.map(\.id), ["d19"])
+        XCTAssertEqual(doneModel.closedTotalCount, 1)
+        XCTAssertFalse(doneModel.hasMoreClosed)
+        let unfiltered = DecisionsListView.Model.forYou(
+            awaiting: open, decided: done, decidedVisibleCount: 5, hasMoreDecided: true, tab: .closed,
+            isSupported: true, isRefreshing: false, query: " ", origin: { _ in nil })
+        XCTAssertEqual(unfiltered.closed.count, 5)
+        XCTAssertEqual(unfiltered.closedTotalCount, 10)
+        XCTAssertTrue(unfiltered.hasMoreClosed)
     }
 
     func testRowsAreIdentifiedByItemID() {
@@ -165,7 +223,8 @@ final class DecisionsListSnapshotTests: XCTestCase {
     }
 
     func testTabLabels() {
-        XCTAssertEqual(ForYouTab.allCases.map(\.title), ["Needs you", "Done"])
+        XCTAssertEqual(ForYouTab.allCases.map(\.title), ["Needs you", "Done", "Spare allowance"])
+        XCTAssertEqual(DecisionsListView.spareEmptyTitle, "The backlog is empty")
         XCTAssertEqual(DecisionsListView.closedEmptyTitle, "Nothing done yet")
     }
 
@@ -232,5 +291,30 @@ final class DecisionsListSnapshotTests: XCTestCase {
                   originTitle: "auth refactor"),
         ], isSupported: true, isRefreshing: false)
         assertVariants(of: view(model), named: "DecisionsList_notice")
+    }
+
+    /// Consent asks with one-tap answers: Approve (or Accept) filled and
+    /// Decline bordered, on a line under the row lined up with its text. A
+    /// hand-over offering "Pick a box" keeps no buttons under its row.
+    func testConsentRows() {
+        func ask(_ id: String, num: Int, title: String, actions: [String], link: String) -> TrackerItem {
+            TrackerItem(id: id, num: num, kind: .question, awaiting: .user, title: title, labels: ["consent"],
+                        links: [TrackerLink(url: link)], originConvoID: "c1", updatedAt: Self.now, actions: actions)
+        }
+        let model = DecisionsListView.Model(rows: [
+            .init(item: ask("it_1", num: 81, title: "box-b asks to chat with box-a — review", actions: ["Approve", "Decline"],
+                            link: "matron://consent/chat/room-1/4"),
+                  originTitle: "box-b · Review"),
+            .init(item: ask("it_2", num: 82, title: "Approve spawn on box-a — Run the suite and fix flaky tests",
+                            actions: ["Approve", "Decline"], link: "matron://consent/spawn/req-1"),
+                  originTitle: "box-b · Test suite"),
+            .init(item: ask("it_3", num: 83, title: "carol shares a mission with you", actions: ["Accept", "Decline"],
+                            link: "matron://consent/share/sh-1"),
+                  originTitle: "Sharing"),
+            .init(item: ask("it_4", num: 84, title: "Take over the release checklist?",
+                            actions: ["Accept", "Pick a box", "Decline"], link: "matron://consent/handover/h-1"),
+                  originTitle: "Release"),
+        ], isSupported: true, isRefreshing: false)
+        assertVariants(of: view(model, height: 520), named: "DecisionsList_consent")
     }
 }

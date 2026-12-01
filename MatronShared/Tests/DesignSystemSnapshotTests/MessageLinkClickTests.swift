@@ -47,10 +47,12 @@ final class MessageLinkClickTests: XCTestCase {
         XCTAssertTrue(externals().isEmpty, "matron:// must never reach NSWorkspace")
     }
 
-    func test_ownShareableLink_opensTheItemInApp_andAnotherUsersStaysAWebLink() async {
+    func test_ownShareableLink_opensTheItemInApp_andAnotherUsersOpensTheSharedViewer() async {
         let (coordinator, externals, items) = makeCoordinator()
         let origin = TrackerLinkOrigin(serverURL: URL(string: "https://example.com")!, user: "alice")!
-        coordinator.trackerNumberLinks = TrackerNumberLinks(origin: origin) { .item($0) }
+        var shown: [TrackerLinkPath] = []
+        coordinator.trackerNumberLinks = TrackerNumberLinks(origin: origin, find: { .item($0) },
+                                                            showOthers: { link, _ in shown.append(link) })
         XCTAssertTrue(click(coordinator, URL(string: "https://example.com/u/alice/42")!))
         for _ in 0..<50 where items().isEmpty { await Task.yield() }
         XCTAssertEqual(items(), [42])
@@ -58,7 +60,8 @@ final class MessageLinkClickTests: XCTestCase {
 
         let other = URL(string: "https://example.com/u/bob/42")!
         XCTAssertTrue(click(coordinator, other))
-        XCTAssertEqual(externals(), [other], "another person's number is an ordinary web link")
+        XCTAssertEqual(shown, [TrackerLinkPath(user: "bob", num: 42)], "another person's number stays in-app")
+        XCTAssertTrue(externals().isEmpty)
         XCTAssertEqual(items(), [42])
     }
 
@@ -156,6 +159,37 @@ final class MessageLinkClickTests: XCTestCase {
             in: appKitLinkMenu(), for: URL(string: "https://matron.chat")!, charIndex: 0, target: nil)
         XCTAssertEqual(menu.items.map(\.title), ["Open Link", "Copy Link"],
                        "AppKit's Open Link is exactly right for http(s)")
+    }
+
+    /// A file, custom-scheme or settings link is never handed to
+    /// `NSWorkspace`; the copy prompt is shown instead.
+    func test_blockedSchemes_showThePromptAndNeverOpenExternally() {
+        let (coordinator, externals, items) = makeCoordinator()
+        var prompted: [String] = []
+        coordinator.presentBlocked = { prompted.append($0.absoluteString) }
+        let links = ["file:///Applications/Example.app", "shortcuts://run-shortcut?name=x",
+                     "x-apple.systempreferences:com.apple.preference.security", "javascript:alert(1)"]
+        for link in links {
+            XCTAssertTrue(click(coordinator, URL(string: link)!), link)
+        }
+        XCTAssertTrue(click(coordinator, "example-app://open"), "a String link is checked too")
+        XCTAssertEqual(prompted, links + ["example-app://open"])
+        XCTAssertTrue(externals().isEmpty)
+        XCTAssertTrue(items().isEmpty)
+    }
+
+    func test_mailtoLink_opensExternally() {
+        let (coordinator, externals, _) = makeCoordinator()
+        coordinator.presentBlocked = { _ in XCTFail("mailto is allowed") }
+        XCTAssertTrue(click(coordinator, URL(string: "mailto:alice@example.com")!))
+        XCTAssertEqual(externals().map(\.absoluteString), ["mailto:alice@example.com"])
+    }
+
+    func test_contextMenu_keepsOnlyCopyLinkForABlockedScheme() {
+        let menu = MessageCopyTextView.rewritingLinkItems(
+            in: appKitLinkMenu(), for: URL(string: "file:///Applications/Example.app")!, charIndex: 0, target: nil)
+        XCTAssertEqual(menu.items.map(\.title), ["Copy Link"],
+                       "AppKit's Open Link would hand the file URL to Launch Services")
     }
 
     func test_matrixLink_isStillSwallowed() {

@@ -16,13 +16,14 @@ private extension Duration {
     }
 }
 
-/// `TimelineService` over the local journal mirror (Phase 7 replacement for
-/// the Matrix-SDK-backed `TimelineServiceLive`). One instance per open room.
+/// `TimelineService` over the local journal mirror. One instance per open
+/// conversation.
 ///
 /// `items()` merges three inputs into a single snapshot stream:
-///  1. `store.eventsStream(convoID:sinceSeq:)` — a tail-anchored window, not
-///     the whole history; see `items()` — mapped through
-///     `JournalTimelineMapper`;
+///  1. `store.eventTailStream(convoID:sinceSeq:)` — a tail-anchored window,
+///     not the whole history; see `items()` — mapped through
+///     `JournalTimelineMapper`. It comes from the change feed, reading only
+///     when this conversation's events change;
 ///  2. streaming "ephemeral" overlay rows (assistant output arriving token
 ///     by token, before the finalize journal row lands);
 ///  3. local-echo rows for in-flight `sendText` calls, so the composer's
@@ -39,11 +40,13 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
     private let api: JournalAPI
     private let ownSender: String
     private let search: (any SearchService)?
+    /// Whether this timeline's sign-in is still the signed-in one. Checked
+    /// right before a history page goes into the shared search index, so a
+    /// page that arrives after sign-out never lands there.
+    private let isSignInCurrent: @Sendable () async -> Bool
     private let overlay: OverlayState
     private let sweepInterval: Duration
-    /// How many tail events the store observation fetches per re-run — see
-    /// `JournalStore.eventsStream(convoID:sinceSeq:)` for why the fetch is
-    /// windowed at all. Sized to comfortably out-cover the view models'
+    /// How many tail events the store's tail stream holds. Sized to comfortably out-cover the view models'
     /// largest render window (`ChatViewModel.maxWindowSize`, 360 rows), so
     /// window growth stays local until the user genuinely reads past it.
     private let fetchWindow: Int
@@ -68,6 +71,7 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
     public init(
         convoID: String, store: JournalStore, engine: JournalSyncEngine,
         api: JournalAPI, session: UserSession, search: (any SearchService)? = nil,
+        isSignInCurrent: @escaping @Sendable () async -> Bool = { true },
         overlayStaleness: Duration = .seconds(30), sweepInterval: Duration = .seconds(10),
         toolStreamStaleness: Duration = .seconds(600), fetchWindow: Int = 500
     ) {
@@ -77,6 +81,7 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         self.api = api
         self.ownSender = "user:\(session.userID)"
         self.search = search
+        self.isSignInCurrent = isSignInCurrent
         self.overlay = OverlayState(staleness: overlayStaleness.timeInterval,
                                     toolStaleness: toolStreamStaleness.timeInterval)
         self.sweepInterval = sweepInterval
@@ -93,6 +98,9 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
     /// events observation and the outbox observation firing: the same
     /// reconcile pass that surfaces the confirming row hides its echo, so
     /// the row and its echo can never render together in one snapshot.
+    /// `heldSends` bridges the other order (on a pool the two observations
+    /// fetch on separate readers): a confirmed row's echo stays until the
+    /// pass that surfaces its row, so the message never renders as neither.
     actor OverlayState {
         private(set) var streaming: [String: (text: String, updated: Date)] = [:]
         /// The merged event list `emit()` renders from: `olderEvents`
@@ -106,13 +114,15 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         /// than `tailEvents.first`. Fed by `paginateBackward` (local mirror
         /// page or network backfill); immutable rows, so fetch-once is safe.
         private var olderEvents: [JournalEvent] = []
-        /// Latest row set from `JournalStore.eventsStream(convoID:sinceSeq:)`.
+        /// Latest row set from `JournalStore.eventTailStream(convoID:sinceSeq:)`.
         private var tailEvents: [JournalEvent] = []
         /// Mapped-item memo keyed by event seq. Journal events are
         /// immutable once written (streaming mutations ride the ephemeral
         /// overlay, never the row), so a mapped `TimelineItem` never goes
         /// stale — re-mapping the whole conversation per emit was pure
-        /// waste that grew with history length.
+        /// waste that grew with history length. The local tombstone
+        /// sweeps do rewrite a row in place; on the change-feed path the
+        /// tail names those seqs and `setTail` drops their entries.
         private var mappedCache: [Int64: TimelineItem] = [:]
         /// Seqs the mapper returned `nil` for — memoized separately so
         /// hidden event types aren't re-parsed on every emit either.
@@ -166,9 +176,18 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
             return events.first?.seq
         }
 
-        func setTail(_ tail: [JournalEvent], epoch: Int) {
+        /// `rewritten`: seqs whose row changed in place since the last
+        /// delivery (`EventTail.rewrittenSeqs`, the change-feed path only),
+        /// whose memoised mapping and payload fields are dropped so the
+        /// next emit maps the new row.
+        func setTail(_ tail: [JournalEvent], epoch: Int, rewritten: Set<Int64> = []) {
             guard epoch == tailEpoch else { return }
             pendingAnchor = nil
+            for seq in rewritten {
+                mappedCache[seq] = nil
+                unmappable.remove(seq)
+                reconcileFields[seq] = nil
+            }
             if tail.isEmpty {
                 // The mirror holds nothing at or above the anchor: either
                 // the conversation is genuinely empty, or a
@@ -184,6 +203,15 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
                 olderEvents = []
             }
             tailEvents = tail
+            remerge()
+        }
+
+        /// Forgets the revealed older rows (`historyResets`): the store
+        /// dropped them, and keeping them would show them right above the
+        /// fresh tail as if nothing came between. Scrolling back fetches
+        /// what is really there.
+        func dropOlder() {
+            olderEvents = []
             remerge()
         }
 
@@ -286,6 +314,16 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         /// lands a beat later; without this the delivered message and its
         /// echo would double-render for a frame).
         private var suppressedSendIDs: Set<String> = []
+        /// Echoes whose outbox row has gone before a reconcile pass saw the
+        /// confirming journal row. The engine deletes the row in the same
+        /// transaction that inserts that journal row, so the row is already
+        /// committed and the events observation is only behind: the echo is
+        /// held until the pass that surfaces it. Only attempted rows, the
+        /// only ones a confirmation deletes (`outboxDeleteFirstMatching`).
+        private var heldSends: [String: (row: OutboxRecord, since: Date)] = [:]
+        /// Rows the user discarded: no journal row is coming for them, so
+        /// their echo leaves with the row instead of being held.
+        private var discardedSendIDs: Set<String> = []
         /// Last-known engine connection state — drives the queued/sending
         /// glyph on pending sends (see `sendState(for:)`).
         private(set) var syncState: SyncConnectionState = .connecting
@@ -458,11 +496,21 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
                     // here while the engine keeps the row would deliver a
                     // message the user watched disappear (bugbot "UI
                     // suppresses without outbox delete").
-                    let candidates = outboxRows.filter {
-                        !suppressedSendIDs.contains($0.localID) && $0.body == body && $0.attempts > 0
-                    }
-                    if let match = candidates.first(where: { $0.state == .queued }) ?? candidates.first {
-                        suppressedSendIDs.insert(match.localID)
+                    // A held echo is the row the engine already deleted for
+                    // a confirmation, so it is this row's first match, picked
+                    // the way the engine picked it: oldest queued copy first,
+                    // else the oldest.
+                    let held = heldSends.values.map(\.row).filter { $0.matches(journalBody: body) }
+                        .sorted { ($0.createdAt, $0.localID) < ($1.createdAt, $1.localID) }
+                    if let match = held.first(where: { $0.state == .queued }) ?? held.first {
+                        heldSends.removeValue(forKey: match.localID)
+                    } else {
+                        let candidates = outboxRows.filter {
+                            !suppressedSendIDs.contains($0.localID) && $0.matches(journalBody: body) && $0.attempts > 0
+                        }
+                        if let match = candidates.first(where: { $0.state == .queued }) ?? candidates.first {
+                            suppressedSendIDs.insert(match.localID)
+                        }
                     }
                 }
                 lastReconciledSeq = max(lastReconciledSeq, event.seq)
@@ -473,7 +521,9 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
             // row is a durable at-least-once send (2026-07-13 phone
             // incident — a send on a dead socket must never evaporate). It
             // leaves the timeline only via delivery confirmation, explicit
-            // discard, or sign-out.
+            // discard, or sign-out. A held echo is no longer one: its row
+            // was confirmed and committed, so the sweep may drop it.
+            heldSends = heldSends.filter { $0.value.since > cutoff }
             if let current = activity, current.updated <= cutoff { activity = nil }
             // Tool streams are exempt from the short text-overlay cutoff —
             // a quiet build step legitimately produces nothing for minutes.
@@ -492,10 +542,26 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
 
         /// Replaces the outbox projection with the observation's latest
         /// rows. Suppression markers for rows the engine has since deleted
-        /// are dropped so the set can't grow unbounded.
+        /// are dropped so the set can't grow unbounded. A row that leaves
+        /// unsuppressed and undiscarded was confirmed ahead of its journal
+        /// row reaching the overlay: its echo is held (`heldSends`).
         func setOutbox(_ rows: [OutboxRecord]) {
+            let remaining = Set(rows.map(\.localID))
+            let now = Date()
+            for row in outboxRows where !remaining.contains(row.localID) && row.attempts > 0
+                && !suppressedSendIDs.contains(row.localID) && !discardedSendIDs.contains(row.localID) {
+                heldSends[row.localID] = (row, now)
+            }
+            for id in remaining { heldSends.removeValue(forKey: id) }
             outboxRows = rows
-            suppressedSendIDs.formIntersection(rows.map(\.localID))
+            suppressedSendIDs.formIntersection(remaining)
+            discardedSendIDs.formIntersection(remaining)
+        }
+
+        /// Marks a send the user is discarding, before its row is deleted.
+        func discard(localID: String) {
+            discardedSendIDs.insert(localID)
+            heldSends.removeValue(forKey: localID)
         }
 
         func setSyncState(_ state: SyncConnectionState) {
@@ -503,9 +569,13 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         }
 
         /// The pending sends `emit()` renders: every outbox row whose
-        /// confirming journal row hasn't been seen yet.
+        /// confirming journal row hasn't been seen yet, and every held echo,
+        /// oldest first.
         var visibleSends: [OutboxRecord] {
-            outboxRows.filter { !suppressedSendIDs.contains($0.localID) }
+            let queued = outboxRows.filter { !suppressedSendIDs.contains($0.localID) }
+            guard !heldSends.isEmpty else { return queued }
+            return (queued + heldSends.values.map(\.row))
+                .sorted { ($0.createdAt, $0.localID) < ($1.createdAt, $1.localID) }
         }
 
         /// Glyph state for one pending send. `.catchingUp` is journal
@@ -609,12 +679,10 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
             }
             let fetchWindow = fetchWindow
             let storeTask = Task {
-                // The observation is anchored: it fetches only the newest
+                // The tail is anchored: it holds only the newest
                 // `fetchWindow` rows (as of subscribe time) plus everything
-                // arriving after, because its non-key filter makes GRDB
-                // re-run the fetch on EVERY commit store-wide — an
-                // unanchored fetch re-decoded the whole history per commit
-                // (the 2026-08-26 lag). Rows below the anchor reach the
+                // arriving after, so a change re-reads a bounded window,
+                // never the whole history. Rows below the anchor reach the
                 // overlay through `paginateBackward`'s local reveal. The
                 // anchor is re-derived per subscription so a cached
                 // service re-opened days later still observes a bounded
@@ -625,8 +693,12 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
                 // can't merge a stale delivery into the fresh state.
                 let anchor = (try? store.tailWindowStart(convoID: convoID, limit: fetchWindow)) ?? 0
                 let epoch = await overlay.rebaseForNewTailSubscription(anchor: anchor)
-                for await tail in store.eventsStream(convoID: convoID, sinceSeq: anchor) {
-                    await overlay.setTail(tail, epoch: epoch)
+                // The tail from the change feed: fetched only when a commit
+                // wrote this conversation's events, so a frame in another
+                // conversation costs this chat nothing, and a row rewritten
+                // in place is mapped again.
+                for await tail in store.eventTailStream(convoID: convoID, sinceSeq: anchor) {
+                    await overlay.setTail(tail.events, epoch: epoch, rewritten: tail.rewrittenSeqs)
                     signal()
                 }
                 // The store stream now self-heals observation errors, so a
@@ -647,6 +719,15 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
             let activityTask = Task {
                 for await update in engine.activities(convoID: convoID) {
                     await overlay.applyActivity(update)
+                    signal()
+                }
+            }
+            // "For you only": opening this chat fetched its newest events
+            // and dropped stored ones behind a gap. Rows revealed earlier
+            // may be among them; the tail observation refetches the rest.
+            let historyResetTask = Task {
+                for await _ in engine.historyResets(convoID: convoID) {
+                    await overlay.dropOlder()
                     signal()
                 }
             }
@@ -701,6 +782,7 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
                 storeTask.cancel()
                 ephemeralTask.cancel()
                 activityTask.cancel()
+                historyResetTask.cancel()
                 toolStreamTask.cancel()
                 outboxTask.cancel()
                 onlineTask.cancel()
@@ -738,7 +820,9 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
     /// discard. No-op for anything that isn't a pending-send echo.
     public func discardSend(itemID: String) async {
         guard itemID.hasPrefix("echo:") else { return }
-        await engine.discardOutboxItem(localID: String(itemID.dropFirst("echo:".count)))
+        let localID = String(itemID.dropFirst("echo:".count))
+        await overlay.discard(localID: localID)
+        await engine.discardOutboxItem(localID: localID)
     }
 
     public func sendButtonResponse(selectedValues: [String], inReplyTo promptEventID: String) async throws {
@@ -752,6 +836,13 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         try await engine.sendOp(.promptReply(convoID: convoID,
                                              targetSeq: targetSeq,
                                              choice: selectedValues.joined(separator: ", "), text: nil))
+    }
+
+    public func sendQueuedEdit(choice: String, text: String?, inReplyTo promptEventID: String) async throws {
+        guard let targetSeq = Int64(promptEventID) else {
+            throw JournalChatError.invalidPromptReference(promptEventID)
+        }
+        try await engine.sendOp(.promptReply(convoID: convoID, targetSeq: targetSeq, choice: choice, text: text))
     }
 
     public func sendImage(_ data: Data, filename: String, mimeType: String, caption: String?) async throws {
@@ -833,7 +924,9 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         // deliver them — feed the overlay directly.
         await overlay.prependOlder(newOnes)
         itemsSignal.withLock { $0 }?.signal()
-        if let search {
+        // Checked here, not when the service was built: a timeline made while
+        // signed in can still be paging when the user signs out.
+        if let search, await isSignInCurrent() {
             let indexedAt = Date()
             let entries = newOnes.compactMap { $0.searchIndexEntry(now: indexedAt) }
             if !entries.isEmpty { try? await search.indexBatch(entries) }

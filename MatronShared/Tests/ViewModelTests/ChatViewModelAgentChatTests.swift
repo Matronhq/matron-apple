@@ -32,7 +32,7 @@ final class ChatViewModelAgentChatTests: XCTestCase {
     private func makeViewModel(
         roomID: String = #function, answerer: RecordingAnswerer? = RecordingAnswerer()
     ) -> (ChatViewModel, RecordingAnswerer?) {
-        UserDefaults.standard.removeObject(forKey: "matron.agentChatAnswers.\(roomID)")
+        MatronDefaults.memory.removeObject(forKey: "matron.agentChatAnswers.\(roomID)")
         let vm = ChatViewModel(roomID: roomID, timeline: FakeTimelineService(),
                                media: FakeMediaService(), agentChat: answerer)
         return (vm, answerer)
@@ -70,7 +70,7 @@ final class ChatViewModelAgentChatTests: XCTestCase {
         let reopened = ChatViewModel(roomID: roomID, timeline: FakeTimelineService(),
                                      media: FakeMediaService(), agentChat: RecordingAnswerer())
         XCTAssertEqual(reopened.agentChatState("13"), .answered(approved: true))
-        UserDefaults.standard.removeObject(forKey: "matron.agentChatAnswers.\(roomID)")
+        MatronDefaults.memory.removeObject(forKey: "matron.agentChatAnswers.\(roomID)")
     }
 
     func test_answeringTwiceIsANoOp() async {
@@ -86,7 +86,7 @@ final class ChatViewModelAgentChatTests: XCTestCase {
     /// as expired instead of offering buttons that will 409 again.
     func test_conflictSettlesTheCardAsExpired() async {
         let (vm, answerer) = makeViewModel()
-        answerer?.error = JournalAPIError.conflict
+        answerer?.error = JournalAPIError.conflict()
 
         await vm.answerAgentChat(eventID: "15", request: request, decision: .approve)
 
@@ -126,7 +126,7 @@ final class ChatViewModelAgentChatTests: XCTestCase {
     private func startedViewModel(
         roomID: String = #function, items: [TimelineItem], answerer: RecordingAnswerer? = RecordingAnswerer()
     ) async -> ChatViewModel {
-        UserDefaults.standard.removeObject(forKey: "matron.agentChatAnswers.\(roomID)")
+        MatronDefaults.memory.removeObject(forKey: "matron.agentChatAnswers.\(roomID)")
         let timeline = FakeTimelineService()
         timeline.snapshotsToEmit = [items]
         let vm = ChatViewModel(roomID: roomID, timeline: timeline,
@@ -149,7 +149,7 @@ final class ChatViewModelAgentChatTests: XCTestCase {
             comment: note.map { .init(id: "c\(seq)", body: $0) }, consent: "chat")))
     }
 
-    /// #9418 end to end through a snapshot: the Coordinator decided, so the
+    /// A Coordinator-decided consent, end to end through a snapshot: the Coordinator decided, so the
     /// card offers no buttons, says who decided, and the item shows once.
     func test_aCardTheCoordinatorDecidedOffersNoButtons_andItsItemShowsOnce() async {
         let vm = await startedViewModel(items: [

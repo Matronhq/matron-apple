@@ -1,6 +1,7 @@
 import Foundation
 import os
 import SwiftUI
+import UserNotifications
 import MatronAuth
 import MatronChat
 import MatronDesignSystem
@@ -9,22 +10,20 @@ import MatronModels
 import MatronPush
 import MatronSearch
 import MatronStorage
-import MatronSync
 import MatronViewModels
 
-/// Task 12 (Phase 7): wires the Mac app onto the matron-journal stack
-/// instead of the Matrix SDK. Same shape as the iOS `AppDependencies`
-/// (Task 11) — one `JournalCore` (API client + local SQLite mirror + sync
-/// engine) per signed-in session; every per-session / per-room service
-/// factory below is a thin wrapper over the same core so the sync engine,
-/// the store, and the API client stay singletons for the session's
-/// lifetime — same motivation as the pre-journal
-/// `syncCache`/`mediaCache`/`chatCache` per-session caches this replaces.
-///
-/// Built entirely on the journal stack; the Matrix SDK is gone from the repo.
+/// Wires the Mac app onto the journal stack. Same shape as the iOS
+/// `AppDependencies` — one `JournalCore` (API client + local SQLite mirror
+/// + sync engine) per signed-in session; every per-session / per-room
+/// service factory below is a thin wrapper over the same core so the sync
+/// engine, the store, and the API client stay singletons for the session's
+/// lifetime.
 @MainActor
 final class AppDependencies {
     let auth: AuthService
+    /// Every reply box's unsent text and files, kept on disk per item and
+    /// conversation until sent or cleared; wiped on sign-out.
+    let unsentReplies: UnsentReplyStore
     /// Phase 6 (Search): the local FTS index. Optional — `nil` only if the
     /// SQLite store can't be opened (rare); the journal services all treat
     /// search as optional, so the app degrades to "search disabled" rather
@@ -42,98 +41,41 @@ final class AppDependencies {
     private let sessionsDirectory: URL
     private let journalDirectory: URL
 
-    /// One journal stack per signed-in session: the API client, the local
-    /// SQLite mirror, and the sync engine that's the sole writer of that
-    /// mirror. Grouping these means `core(for:)` is a single dictionary
-    /// lookup instead of three parallel per-session caches. See iOS
-    /// `AppDependencies.JournalCore` for the full rationale.
-    final class JournalCore {
-        let api: JournalAPI
-        let store: JournalStore
-        let engine: JournalSyncEngine
-        /// Task 9 (items tracker): keeps the local tracker cache fresh for
-        /// this session. Started right after construction in `core(for:)`;
-        /// stopped alongside the rest of the session's teardown on sign-out.
-        let items: ItemsSync
-        /// Handle for the `items.start()` kickoff `Task` fired at
-        /// construction. Awaited (not cancelled — `start()` is a quick,
-        /// one-shot subscription setup, not a long-running loop) before
-        /// `items.stop()` in the sign-out teardown, so a not-yet-run start
-        /// can never install its marker/reconnect subscriptions after the
-        /// store wipe.
-        var itemsStartTask: Task<Void, Never>?
-        /// Keeps the local mission cache fresh for this session (spec
-        /// 2026-09-10). Started right after construction, stopped with the
-        /// rest of the session's teardown on sign-out.
-        let missions: MissionsSync
-        var missionsStartTask: Task<Void, Never>?
-        /// Keeps the project cache and on-screen conversations' mission
-        /// links fresh (spec 2026-09-30 §6). Started with the session,
-        /// stopped with the rest of the teardown on sign-out.
-        let projects: ProjectsSync
-        var projectsStartTask: Task<Void, Never>?
-        /// Keeps the cached Coordinator in step with the journal (Coordinator
-        /// redesign §3a). Started right after construction, stopped on sign-out.
-        let coordinator: CoordinatorSync
-        var coordinatorStartTask: Task<Void, Never>?
-        /// What may push (journal spec 2026-10-01 notification settings):
-        /// the Notifications screen and every conversation's bell-slash read
-        /// it. Started right after construction, stopped on sign-out.
-        let notify: NotifySettingsStore
-        /// The user's default model and effort for new chats (journal
-        /// `/defaults`): Settings → New chats. Started right after
-        /// construction, stopped on sign-out.
-        let defaults: NewChatDefaultsStore
-        /// The user's journal settings (`/settings`): the For you notices
-        /// switch in Settings. Started right after construction, stopped on
-        /// sign-out.
-        let userSettings: UserSettingsStore
-        /// The Coordinator's latest briefing (journal "Coordinator
-        /// briefings"): the card at the top of Projects. Started right after
-        /// construction, stopped on sign-out.
-        let briefing: LatestBriefingStore
-        /// The user's pinned desk chats (journal "Pinned desk chats"): the
-        /// entries under the Coordinator and Settings → Pinned chats.
-        /// Started right after construction, stopped on sign-out.
-        let pins: PinsStore
-        /// Background store housekeeping (TTL + retention sweeps and the
-        /// matching search removal). Replaces the sweep `JournalStore.init`
-        /// used to run on the launch path.
-        let maintenance: JournalMaintenance
-        /// Handle for the `maintenance.start()` kickoff — awaited before
-        /// `stop()` in the sign-out teardown, same rule as `itemsStartTask`.
-        var maintenanceStartTask: Task<Void, Never>?
-        init(api: JournalAPI, store: JournalStore, engine: JournalSyncEngine, items: ItemsSync, missions: MissionsSync,
-             projects: ProjectsSync, coordinator: CoordinatorSync, notify: NotifySettingsStore,
-             defaults: NewChatDefaultsStore, userSettings: UserSettingsStore, briefing: LatestBriefingStore, pins: PinsStore,
-             maintenance: JournalMaintenance) {
-            self.api = api
-            self.store = store
-            self.engine = engine
-            self.items = items
-            self.missions = missions
-            self.projects = projects
-            self.coordinator = coordinator
-            self.notify = notify
-            self.defaults = defaults
-            self.userSettings = userSettings
-            self.briefing = briefing
-            self.pins = pins
-            self.maintenance = maintenance
-        }
-    }
-
+    /// One journal stack per sign-in, keyed by `UserSession.signInKey`
+    /// (user, journal and device id), never by the user id alone: after a
+    /// sign-out and a new sign-in to the same account, a late call for the
+    /// old sign-in must not hand the new one the old token's stack.
     private var cores: [String: JournalCore] = [:]
+
+    /// Sign-ins this object has signed out of. `core(for:)` refuses them:
+    /// a view that still holds the old session after sign-out gets an inert
+    /// stack (see `refusedCore(for:)`) instead of a new live one on the
+    /// revoked token.
+    private var retiredSignIns: Set<String> = []
+
+    /// The inert stacks handed to retired sign-ins, one each, so repeated
+    /// late calls don't build one per call.
+    private var refusedCores: [String: JournalCore] = [:]
+
+    /// Whether `core` is still the signed-in session's: a sign-out removes
+    /// it, and a new sign-in has its own. Never creates one.
+    func isCurrent(_ core: JournalCore, session: UserSession) -> Bool {
+        cores[session.signInKey] === core
+    }
+    /// `isCurrent(_:session:)` for a closure that must not hold the stack.
+    func isCurrent(stack: ObjectIdentifier, session: UserSession) -> Bool {
+        cores[session.signInKey].map { ObjectIdentifier($0) } == stack
+    }
     /// Read-state reporter per session (`SeenTracker`), created on first use
     /// and dropped with the cores on sign-out.
     private var seenTrackers: [String: SeenTracker] = [:]
 
     /// What this session's timelines and item details report as seen.
     func seenTracker(for session: UserSession) -> SeenTracker {
-        if let existing = seenTrackers[session.userID] { return existing }
+        if let existing = seenTrackers[session.signInKey] { return existing }
         let engine = core(for: session).engine
         let tracker = SeenTracker(isActive: NSApp.isActive) { op in try await engine.sendOp(op) }
-        seenTrackers[session.userID] = tracker
+        seenTrackers[session.signInKey] = tracker
         return tracker
     }
     /// Per-session `MediaService` cache. Task 11/12's journal swap dropped
@@ -143,11 +85,15 @@ final class AppDependencies {
     /// on every call. Mirrors `cores`/`timelineCache`: one instance per
     /// signed-in session, cleared on sign-out.
     private var mediaServices: [String: any MediaService] = [:]
+    /// Each account's on-disk media cache, kept so sign-out can close and
+    /// wipe it.
+    private var mediaCaches: [String: MediaDiskCache] = [:]
     /// Per-room `TimelineService` cache, bounded LRU so a long session that
     /// visits many rooms doesn't accumulate one journal timeline handle per
     /// room forever. Mirrors the pre-journal `timelineCache` — see
     /// `timelineCacheLimit`.
-    private var timelineCache = LRUCache<TimelineCacheKey, JournalTimelineService>(limit: AppDependencies.timelineCacheLimit)
+    /// Not `private`: the shared factories (`Shared/App`) fill it.
+    var timelineCache = LRUCache<TimelineCacheKey, JournalTimelineService>(limit: AppDependencies.timelineCacheLimit)
 
     init() {
         // Mac uses Application Support — single-process, no App Group.
@@ -158,16 +104,19 @@ final class AppDependencies {
         // runs.
         let container = StoragePaths.appSupport
         // Split the container into two sibling directories so a fresh-login
-        // wipe of the journal store can never take out the persisted
-        // session JSON.
+        // wipe of the journal store can never take out a persisted session.
         // - `journal-store` : the per-user SQLite mirror. Wiped on sign-out.
-        // - `sessions`       : FileSessionStore lives here. Never wiped.
+        // - `sessions`       : the session's legacy / fallback file. The
+        //                      session itself lives in the Keychain (see
+        //                      `SessionStores.live`); a file here is moved
+        //                      into it on first read. Never wiped.
+        unsentReplies = UnsentStorage.makeStore()
         sessionsDirectory = container.appendingPathComponent("sessions")
         journalDirectory = container.appendingPathComponent("journal-store")
         try? FileManager.default.createDirectory(at: sessionsDirectory, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: journalDirectory, withIntermediateDirectories: true)
 
-        auth = JournalAuthService(sessionStore: FileSessionStore(directory: sessionsDirectory))
+        auth = JournalAuthService(sessionStore: SessionStores.live(directory: sessionsDirectory))
         // Phase 6 (Search): FTS index in Application Support, alongside the
         // journal store. `try?` keeps init non-throwing — a failed open
         // just disables search. `searchDBPath` is a non-optional URL on
@@ -191,40 +140,107 @@ final class AppDependencies {
     /// Builds (or returns the cached) journal stack for `session`. A store
     /// that fails to open is unrecoverable dev-time config; crashing loudly
     /// here is preferable to limping along with a `nil` store that every
-    /// caller would have to null-check.
-    private func core(for session: UserSession) -> JournalCore {
-        if let existing = cores[session.userID] { return existing }
-        let api = JournalAPI(serverURL: session.homeserverURL, token: session.accessToken)
-        let dbURL = journalDirectory.appendingPathComponent("\(session.userID).sqlite")
-        LaunchTimeline.shared.beginStoreOpen()
-        // `store.changeFeed` (off by default; `-store.changeFeed YES` on the
-        // command line for one run) serves the conversation streams from
-        // one change-fed index instead of whole-table re-reads per commit.
+    /// caller would have to null-check. Not `private`: the shared factories
+    /// (`Shared/App`) call it.
+    func core(for session: UserSession) -> JournalCore {
+        let key = session.signInKey
+        if let existing = cores[key] { return existing }
+        // A sign-in this object already signed out of: never a live stack
+        // again. Building one here used to reopen the account's database and
+        // reconnect on the revoked token, and a new sign-in to the same
+        // account then picked that stack up, was refused, and signed out.
+        if retiredSignIns.contains(key) { return refusedCore(for: session) }
+        let core = buildCore(for: session, databaseURL: adoptLegacyStoreFile(for: session), live: true)
+        cores[key] = core
+        return core
+    }
+
+    /// An inert stack for a sign-in that has been signed out: its database
+    /// is in memory, nothing in it is started, and its revocation check is
+    /// off, so it can neither touch the next sign-in's files nor sign it
+    /// out. Views that outlive their session read empty data from it until
+    /// they go away.
+    private func refusedCore(for session: UserSession) -> JournalCore {
+        if let existing = refusedCores[session.signInKey] { return existing }
+        Self.logger.notice("refused a journal stack for a signed-out session")
+        let core = buildCore(for: session, databaseURL: nil, live: false)
+        refusedCores[session.signInKey] = core
+        return core
+    }
+
+    /// This sign-in's local journal mirror, named per sign-in (see
+    /// `UserSession.journalStoreFileName`).
+    func journalStoreURL(for session: UserSession) -> URL {
+        journalDirectory.appendingPathComponent(session.journalStoreFileName)
+    }
+
+    /// Moves the mirror an older build kept as `<user>.sqlite` to this
+    /// sign-in's name, once. Only a restored session can find one: a fresh
+    /// sign-in empties the directory first.
+    /// Returns the file to open: the old one, for now, if the move could
+    /// not finish, or nil (an in-memory database for this launch) if the
+    /// old one could not be made whole (see `LegacyStoreFileMove`).
+    private func adoptLegacyStoreFile(for session: UserSession) -> URL? {
+        LegacyStoreFileMove.adopt(
+            legacy: journalDirectory.appendingPathComponent(session.legacyJournalStoreFileName),
+            target: journalStoreURL(for: session)
+        )
+    }
+
+    /// Builds a journal stack. `live: false` is the refused stack: no
+    /// revocation check, no account-lock reports, no launch timings, and
+    /// nothing started.
+    private func buildCore(for session: UserSession, databaseURL dbURL: URL?, live: Bool) -> JournalCore {
+        // Built first so the API client and the engine report to it from
+        // their very first request — a revoke discovered while a restored
+        // session is still connecting at launch counts too.
+        let revocation = CredentialRevocationMonitor { [weak self] in
+            Task { @MainActor in self?.credentialsRevoked(for: session) }
+        }
+        if !live { revocation.cancel() }
+        let accountLock = self.accountLock
+        let api = JournalAPI(serverURL: session.homeserverURL, token: session.accessToken,
+                             authResponses: { [revocation, accountLock] status in
+                                 revocation.noteResponse(status: status)
+                                 if live { accountLock.note(status: status) }
+                             },
+                             accountLocks: { [accountLock] lock in if live { accountLock.note(lock: lock) } })
+        if live { LaunchTimeline.shared.beginStoreOpen() }
         // `store.pool` (off by default; `-store.pool YES`) opens the mirror
         // as a `DatabasePool`, so reads stop waiting behind sync writes.
         let store = try! JournalStore(
             databaseURL: dbURL, ownSender: "user:\(session.userID)",
-            usesChangeFeed: UserDefaults.standard.bool(forKey: JournalStore.changeFeedFlagKey),
-            usesPool: UserDefaults.standard.bool(forKey: JournalStore.poolFlagKey))
-        LaunchTimeline.shared.endStoreOpen()
-        // Un-gated, like MainThreadStallMonitor: a once-a-minute line per
-        // store observation and hot write (category `store-observation`).
-        StoreMetricsReporter.shared.start()
+            usesPool: JournalStore.usesPool(UserDefaults.standard, default: false))
+        if live {
+            LaunchTimeline.shared.endStoreOpen()
+            // Un-gated, like MainThreadStallMonitor: a once-a-minute line per
+            // store observation and hot write (category `store-observation`).
+            StoreMetricsReporter.shared.start()
+        }
         // Nested inside the store-open interval: present on the one launch
         // that ran v11, absent on every later one. That contrast is the
         // headline result of this whole plan, so it has to be visible.
-        if let migration = store.lastMigrationDuration {
+        if live, let migration = store.lastMigrationDuration {
             LaunchTimeline.shared.recordMigration(migration)
         }
         let engine = JournalSyncEngine(
             api: api, store: store,
             connector: URLSessionWebSocketConnector(),
             token: session.accessToken,
-            ownSender: "user:\(session.userID)", search: search
+            ownSender: "user:\(session.userID)", search: live ? search : nil,
+            credentialSignals: { [revocation, accountLock] signal in
+                revocation.handle(signal)
+                switch signal {
+                case .accountLocked(let lock): if live { accountLock.noteLockedBySocket(lock) }
+                case .accepted: if live { accountLock.noteSocketAccepted() }
+                case .rejected: break
+                }
+            }
         )
         // Task 9 (items tracker): the marker/reconnect streams come straight
         // off the sync engine (`nonisolated`, so safe to close over here).
-        let items = ItemsSync(api: api, store: store, markers: { engine.itemMarkers() }, connectionStates: { engine.stateStream() })
+        let items = ItemsSync(api: api, store: store, markers: { engine.itemMarkers() }, connectionStates: { engine.stateStream() },
+                              sharedMissions: { engine.sharedMissionUpdates() })
         let missions = MissionsSync(api: api, store: store, markers: { engine.missionMarkers() },
                                     connectionStates: { engine.stateStream() })
         let projects = ProjectsSync(api: api, store: store, markers: { engine.missionMarkers() },
@@ -237,16 +253,20 @@ final class AppDependencies {
                                             connectionStates: { engine.stateStream() })
         let userSettings = UserSettingsStore(api: api, updates: { engine.userSettingsUpdates() },
                                              connectionStates: { engine.stateStream() })
-        let briefing = LatestBriefingStore(api: api, updates: { engine.briefingUpdates() },
-                                           connectionStates: { engine.stateStream() })
         let pins = PinsStore(api: api, updates: { engine.pinsUpdates() },
                              connectionStates: { engine.stateStream() },
                              boxNames: { store.agentNamesStream() })
-        let maintenance = JournalMaintenance(store: store, search: search)
+        let maintenance = JournalMaintenance(store: store, search: live ? search : nil,
+                                             openConversations: { await engine.viewedConversationIDs() })
+
         let core = JournalCore(api: api, store: store, engine: engine, items: items, missions: missions,
                                 projects: projects, coordinator: coordinator, notify: notify,
-                                defaults: defaults, userSettings: userSettings, briefing: briefing, pins: pins,
-                                maintenance: maintenance)
+                                defaults: defaults, userSettings: userSettings, pins: pins,
+                                maintenance: maintenance, revocation: revocation)
+        core.deviceID = Int64(session.deviceID)
+        core.userID = session.userID
+        guard live else { return core }
+        installApprovals(on: core, session: session, directory: sessionsDirectory)
         core.itemsStartTask = Task {
             // Spec 2026-09-28 dashboard §3.7: an item change on a mission
             // refetches that mission, so its needs-you count stays current.
@@ -259,7 +279,6 @@ final class AppDependencies {
         notify.start()
         defaults.start()
         userSettings.start()
-        briefing.start()
         pins.start()
         core.maintenanceStartTask = Task {
             await engine.attachMaintenance(maintenance)
@@ -283,17 +302,10 @@ final class AppDependencies {
         // pending (or the journal predates the tag route). A Task keeps
         // itself alive; nil (no legacy overrides) is the steady state.
         _ = BoxLetterMigration.runIfNeeded(api: api, store: store, userID: session.userID)
-        cores[session.userID] = core
         return core
     }
 
-    /// `any SyncService` (not `JournalSyncEngine` directly) so existing
-    /// view code calling `sync.start()` / `.stateStream()` keeps working
-    /// unchanged — `JournalSyncEngine` conforms via the
-    /// `JournalSyncConformance.swift` shim. Callers that need engine-only
-    /// behaviour (e.g. the foreground reconnect nudge) downcast with
-    /// `as? JournalSyncEngine`.
-    func syncService(for session: UserSession) -> any SyncService { core(for: session).engine }
+    func syncEngine(for session: UserSession) -> JournalSyncEngine { core(for: session).engine }
 
     func chatService(for session: UserSession) -> any ChatService {
         let core = core(for: session)
@@ -308,35 +320,19 @@ final class AppDependencies {
         try? core(for: session).store.parentConvoID(of: convoID)
     }
 
-    /// Whether `convoID` is a subagent child (has a parent).
-    func isSubChat(_ convoID: String, for session: UserSession) -> Bool {
-        parentConvoID(of: convoID, for: session) != nil
-    }
-
     func mediaService(for session: UserSession) -> any MediaService {
-        if let existing = mediaServices[session.userID] { return existing }
-        let service = JournalMediaService(api: core(for: session).api)
-        mediaServices[session.userID] = service
+        if let existing = mediaServices[session.signInKey] { return existing }
+        let cache = MediaDiskCache(directory: MediaDiskCache.directory(forAccount: session.userID))
+        let service = JournalMediaService(api: core(for: session).api, cache: cache)
+        mediaServices[session.signInKey] = service
+        mediaCaches[session.signInKey] = cache
         return service
-    }
-
-    /// The session's journal store, for read-only feature queries (media
-    /// browser). Same instance the sync engine writes.
-    func journalStore(for session: UserSession) -> JournalStore {
-        core(for: session).store
     }
 
     /// The session's background sweeper — the app-foreground trigger calls
     /// `runIfDue()` on it.
     func journalMaintenance(for session: UserSession) -> JournalMaintenance {
         core(for: session).maintenance
-    }
-
-    /// Task 9 (items tracker): the session's `ItemsSync` actor — outbox
-    /// drain, marker refetches, reconnect refresh. One per session, same
-    /// instance the view-model factories below hand out.
-    func itemsSync(for session: UserSession) -> ItemsSync {
-        core(for: session).items
     }
 
     /// The session's `MissionsSync` actor — marker refetches and the
@@ -346,121 +342,26 @@ final class AppDependencies {
         core(for: session).missions
     }
 
-    func projectsSync(for session: UserSession) -> ProjectsSync {
-        core(for: session).projects
-    }
-
-    /// The session's `CoordinatorSync` — every Coordinator pick or clear
-    /// goes through it (Coordinator redesign §3a).
-    func coordinatorSync(for session: UserSession) -> CoordinatorSync {
-        core(for: session).coordinator
-    }
-
-    /// The session's notification settings — the Notifications screen, the
-    /// per-conversation menus and the bell-slash on rows and headers.
-    func notifySettings(for session: UserSession) -> NotifySettingsStore {
-        core(for: session).notify
-    }
-
-    /// The session's pinned desk chats — the entries under the Coordinator,
-    /// the pin actions on conversations and Settings → Pinned chats.
-    func pinsStore(for session: UserSession) -> PinsStore {
-        core(for: session).pins
-    }
-
-    /// The user's default model and effort for new chats — Settings → New
-    /// chats.
-    func newChatDefaults(for session: UserSession) -> NewChatDefaultsStore {
-        core(for: session).defaults
-    }
-
-    /// The session's journal settings — the For you notices switch.
-    func userSettings(for session: UserSession) -> UserSettingsStore {
-        core(for: session).userSettings
-    }
-
-    /// The user's own Coordinator pick or clear, from any surface: the
-    /// journal first, the cache follows. `nil` on success, otherwise the
-    /// message to show.
-    @MainActor func setCoordinator(_ convoID: String?, for session: UserSession) async -> String? {
-        do {
-            try await coordinatorSync(for: session).set(convoID)
-            return nil
-        } catch {
-            return error.localizedDescription
-        }
-    }
-
-    /// Resolves a tapped `[#65](matron://item/65)` link to a
-    /// local item id, with one `refresh(scope: .all)` retry on a miss. One
-    /// per call (a value type over the session's store + sync actor) —
-    /// every link-hosting surface asks for its own.
-    func itemLinkResolver(for session: UserSession) -> TrackerItemLinkResolver {
-        let c = core(for: session)
-        return TrackerItemLinkResolver(store: c.store, sync: c.items)
-    }
-
-    /// The same resolution, expressed in the design system's vocabulary so a
-    /// link-hosting view can hand it straight to `trackerItemLinks`. Lives
-    /// here because this is the one layer that sees BOTH
-    /// `TrackerItemLinkResolver` (MatronViewModels) and
-    /// `TrackerItemLinkOutcome` (MatronDesignSystem); doing the mapping in
-    /// each host instead is how the miss path drifted between surfaces
-    /// before fix round 2. `alertMessage` is `nil` only for `.open`, which
-    /// this switch has already taken.
-    func trackerItemLinkOutcome(num: Int, session: UserSession) async -> TrackerItemLinkOutcome {
-        switch await itemLinkResolver(for: session).resolve(num: num) {
-        case .open(let itemID):
-            return .open(itemID: itemID)
-        case let miss:
-            return .explain(miss.alertMessage(num: num) ?? "Item #\(num) couldn't be opened.")
-        }
-    }
-
-    /// A tapped `matron://mission/<n>` / `matron://project/<n>` link,
-    /// resolved to its page through `PageLinkResolver` and expressed in the
-    /// design system's vocabulary for `pageLinks(_:resolve:open:)` — the
-    /// same split as `trackerItemLinkOutcome` above.
-    func pageLinkOutcome(_ link: MatronPageLink, session: UserSession) async -> MatronPageLinkOutcome {
-        let c = core(for: session)
-        let resolver = PageLinkResolver(store: c.store, missions: c.missions, projects: c.projects)
-        switch await resolver.resolve(link) {
-        case .open(let target):
-            return .open(target)
-        case let miss:
-            return .explain(miss.alertMessage(for: link) ?? "\(link.noun.capitalized) #\(link.num) couldn't be opened.")
-        }
-    }
-
-    /// "Go to #N": resolves a typed number to the item, mission, milestone
-    /// or project it names — the local store first, then the journal's
-    /// lookup for this user — through the two link resolvers above, so a
-    /// row this device lacks is synced before it opens.
-    func goToNumberResolver(for session: UserSession) -> GoToNumberResolver {
-        let c = core(for: session)
-        let api = c.api
-        let user = session.userID
-        return GoToNumberResolver(
-            store: c.store,
-            lookup: { try await api.lookup(user: user, num: $0) },
-            items: TrackerItemLinkResolver(store: c.store, sync: c.items),
-            pages: PageLinkResolver(store: c.store, missions: c.missions, projects: c.projects))
-    }
-
-    /// The host for the signed-in user's own shareable links
-    /// (`https://<journal>/u/<user>/<n>`), which open in-app: what the
-    /// number names comes from the go-to-number resolver above. `nil` for
-    /// a session whose server URL is not a web origin.
-    func trackerNumberLinks(for session: UserSession) -> TrackerNumberLinks? {
+    /// The host for shareable links (`https://<journal>/u/<user>/<n>`),
+    /// which open in-app: what one of the user's own numbers names comes
+    /// from the go-to-number resolver above, and another person's link goes
+    /// to `showOthers`. `nil` for a session whose server URL is not a web
+    /// origin.
+    func trackerNumberLinks(for session: UserSession,
+                            showOthers: @escaping @MainActor @Sendable (TrackerLinkPath, URL) -> Void) -> TrackerNumberLinks? {
         guard let origin = TrackerLinkOrigin(serverURL: session.homeserverURL, user: session.userID) else { return nil }
         let resolver = goToNumberResolver(for: session)
-        return TrackerNumberLinks(origin: origin, find: { await resolver.linkTarget(num: $0) })
+        return TrackerNumberLinks(origin: origin, find: { await resolver.linkTarget(num: $0) }, showOthers: showOthers,
+                                  titles: trackerLinkTitles(origin: origin, session: session))
     }
 
-    /// Read surface for tracker create/comment/close flows that don't need
-    /// the full `ItemsPanelViewModel`/`ItemDetailViewModel` (e.g. a
-    /// standalone create sheet). Same session-scoped `JournalAPI`.
-    func itemsProvider(for session: UserSession) -> any ItemsProviding {
+    /// Reads another person's shareable link for the read-only sheet.
+    func sharedTrackerLinkLoader(for session: UserSession) -> SharedTrackerLinkLoader {
+        SharedTrackerLinkLoader(api: core(for: session).api)
+    }
+
+    /// The Search page's query over everything (`GET /search/all`).
+    func globalSearcher(for session: UserSession) -> any GlobalSearching {
         core(for: session).api
     }
 
@@ -468,7 +369,10 @@ final class AppDependencies {
     /// `convoID: nil` is the app-wide instance — see `makeDecisionsViewModel`.
     @MainActor func makeItemsPanelViewModel(for session: UserSession, convoID: String?) -> ItemsPanelViewModel {
         let c = core(for: session)
-        return ItemsPanelViewModel(convoID: convoID, store: c.store, api: c.api, sync: c.items, gate: .shared)
+        let vm = ItemsPanelViewModel(convoID: convoID, store: c.store, api: c.api, sync: c.items, gate: .shared)
+        vm.approvalSigner = approvalSigner(for: session)
+        vm.chatAsks = c.api
+        return vm
     }
 
     /// The rooms one conversation takes part in — its chat header's
@@ -476,14 +380,6 @@ final class AppDependencies {
     @MainActor func makeConversationRoomsViewModel(for session: UserSession, convoID: String) -> ConversationRoomsViewModel {
         let store = core(for: session).store
         return ConversationRoomsViewModel(convoID: convoID, rooms: { store.roomsStream() })
-    }
-
-    /// The one Decisions instance per signed-in session (app shell, spec    /// The one Decisions instance per signed-in session (app shell, spec
-    /// §1): no home conversation, starts in `.all`, feeds the Decisions
-    /// list and the badge. Created and started by the shell, stopped when
-    /// the shell leaves the hierarchy on sign-out.
-    @MainActor func makeDecisionsViewModel(for session: UserSession) -> ItemsPanelViewModel {
-        makeItemsPanelViewModel(for: session, convoID: nil)
     }
 
     /// The Missions dashboard's view model — one per signed-in session,
@@ -512,32 +408,7 @@ final class AppDependencies {
                 // for the actor hop, not for asynchronous work.
                 try await engine.sendMessage(convoID: convoID, body: body, localID: UUID().uuidString)
             },
-            projectsStore: c.store, projects: c.projects, briefing: c.briefing, gate: .shared)
-    }
-
-    /// The Memories screen's "On your boxes" section: each box's own Claude
-    /// Code memories, read over the agent RPC New Chat uses. Asks nothing
-    /// until the screen calls `start()`.
-    @MainActor func makeLocalMemoriesViewModel(for session: UserSession) -> LocalMemoriesViewModel {
-        LocalMemoriesViewModel(api: agentRPCService(for: session))
-    }
-
-    /// The Memories screen's view model (spec 2026-09-27 memories). Loads
-    /// nothing until the screen calls `start()`; follows the engine's
-    /// `memory` markers while started.
-    @MainActor func makeMemoriesViewModel(for session: UserSession) -> MemoriesViewModel {
-        let c = core(for: session)
-        let engine = c.engine
-        return MemoriesViewModel(api: c.api, markers: { engine.memoryMarkers() })
-    }
-
-    /// Settings ▸ Coordinator ▸ Routines. Loads nothing until the screen
-    /// calls `start()`; follows the engine's `routine` markers while
-    /// started.
-    @MainActor func makeRoutinesViewModel(for session: UserSession) -> RoutinesViewModel {
-        let c = core(for: session)
-        let engine = c.engine
-        return RoutinesViewModel(api: c.api, markers: { engine.routineMarkers() })
+            projects: c.projects, gate: .shared)
     }
 
     /// One mission page.
@@ -554,19 +425,14 @@ final class AppDependencies {
                                       projectsStore: c.store, projects: c.projects)
     }
 
-    /// One project page.
-    @MainActor func makeProjectDetailViewModel(for session: UserSession, projectID: String) -> ProjectDetailViewModel {
-        let c = core(for: session)
-        return ProjectDetailViewModel(projectID: projectID, store: c.store, projects: c.projects, missions: c.missions)
-    }
-
     /// Item detail sheet/screen.
-    @MainActor func makeItemDetailViewModel(for session: UserSession, itemID: String) -> ItemDetailViewModel {
+    @MainActor func makeItemDetailViewModel(for session: UserSession, itemID: String,
+                                            isStandIn: Bool = false) -> ItemDetailViewModel {
         let c = core(for: session)
         // `events` + `agentSpawn`: the consent card inside
         // item detail reads the origin conversation's card and outcome from
         // the same store the timeline does, and answers on the same API.
-        return ItemDetailViewModel(itemID: itemID, store: c.store, api: c.api, sync: c.items, events: c.store, agentSpawn: c.api,
+        let vm = ItemDetailViewModel(itemID: itemID, store: c.store, api: c.api, sync: c.items, events: c.store, agentSpawn: agentSpawnService(for: session),
                                    seen: seenTracker(for: session),
                                    // Queued replies: the origin conversation's
                                    // queue cards, answered on the same socket a card tap uses.
@@ -575,10 +441,18 @@ final class AppDependencies {
                                    // a mission this device lacks is fetched once so the row can
                                    // name it.
                                    contextStore: c.store,
-                                   refreshMission: { [missions = c.missions] id in await missions.refreshMission(id: id) })
+                                   refreshMission: { [missions = c.missions] id in await missions.refreshMission(id: id) },
+                                   // Whether the owner's stored session state is
+                                   // live: on "For you only" only the Coordinator's is.
+                                   sessionLiveness: c.engine,
+                                   // The reply box, kept on disk until sent.
+                                   unsentReplies: unsentReplies, isStandIn: isStandIn)
+        vm.approvalSigner = approvalSigner(for: session)
+        vm.chatAsks = c.api
+        return vm
     }
 
-    func pushService(for session: UserSession) -> any PushService {
+    func pushService(for session: UserSession) -> JournalPushService {
         JournalPushService(api: core(for: session).api, environment: pushEnvironment)
     }
 
@@ -589,100 +463,58 @@ final class AppDependencies {
         core(for: session).api
     }
 
-    /// Live `box_defaults` frames for the Devices screen's New sessions
-    /// editor, straight off the session's sync engine (`nonisolated`, so
-    /// safe to close over).
-    func boxDefaultsUpdates(for session: UserSession) -> @Sendable () -> AsyncStream<BoxDefaultsUpdate> {
-        let engine = core(for: session).engine
-        return { engine.boxDefaultsUpdates() }
-    }
-
-    /// Agent-chat consent surface: answering the cards inline in a chat, and
-    /// the Settings screen listing the parked ones.
-    /// Same session-scoped `JournalAPI`; protocol slice for testability.
-    func agentChatService(for session: UserSession) -> any AgentChatProviding {
-        core(for: session).api
-    }
-
-    /// Agent-spawn consent surface: answering the cards inline in a chat.
-    /// No settings-screen twin — a spawn's resolution is journalled, so
-    /// there is no parked-row list to poll.
-    func agentSpawnService(for session: UserSession) -> any AgentSpawnAnswering {
-        core(for: session).api
-    }
-
-    /// The Coordinator's consent-approval switch (Settings → Coordinator).
-    func coordinatorConsentService(for session: UserSession) -> any CoordinatorConsentProviding {
-        core(for: session).api
-    }
-
-    /// Stops a session the Coordinator let start, from its spawn card.
-    func sessionStopper(for session: UserSession) -> any SessionStopping {
-        core(for: session).engine
-    }
-
-    /// Show-QR surface (Settings → Link a Device). Same session-scoped
-    /// `JournalAPI` as the devices surface; protocol slice for testability.
-    func deviceLinkService(for session: UserSession) -> any DeviceLinking {
-        core(for: session).api
-    }
-
-    /// New Chat surface: agent roster + `recent_folders`/`start` RPCs over
-    /// the session's sync engine.
-    func agentRPCService(for session: UserSession) -> any AgentRPCProviding {
-        let core = core(for: session)
-        return JournalAgentRPCService(api: core.api, engine: core.engine)
-    }
-
-    /// New Chat surface: last-known per-box capacity, so a box the host has
-    /// suspended can still show the quota it had. Namespaced by user id like
-    /// the journal store file — agent device ids are only unique within a
-    /// journal, so an app-global cache would show one account another's
-    /// numbers. `signOut()` removes the account's key alongside the wipes.
-    func boxCapacityCache(for session: UserSession) -> any BoxCapacityCaching {
-        UserDefaultsBoxCapacityCache(userID: session.userID)
-    }
-
-    /// Placeholder conversation row so navigating to a just-started
-    /// conversation holds even when the `start` answer beats the convo's
-    /// first journal frame (the real convo_meta overwrites it).
-    func prepareConversation(for session: UserSession, id: String) async {
-        await core(for: session).engine.ensurePlaceholderConversation(id: id, title: "New chat")
-    }
-
-    /// Per-room `TimelineService` factory. Cached by `(userID, roomID)` so
-    /// repeat navigations to the same room re-use the same journal timeline
-    /// handle instead of rebuilding the overlay state from scratch.
-    /// The search the UI uses: the journal server first, the local index
-    /// (`search`) only when the server can't be reached — and the server
-    /// alone when the index could not be opened. See `ServerFirstSearchService`.
-    func searchService(for session: UserSession) -> SearchService {
-        ServerFirstSearchService(remote: core(for: session).api, local: search)
-    }
-
-    func timelineService(for session: UserSession, roomID: String) -> any TimelineService {
-        let key = TimelineCacheKey(userID: session.userID, roomID: roomID)
-        if let cached = timelineCache[key] { return cached }
-        let core = core(for: session)
-        let service = JournalTimelineService(
-            convoID: roomID, store: core.store, engine: core.engine,
-            api: core.api, session: session, search: search
-        )
-        timelineCache[key] = service
-        return service
-    }
-
     /// Test seam: how many distinct rooms the timeline cache holds before
     /// LRU eviction begins. See iOS `AppDependencies.timelineCacheLimit`.
     static let timelineCacheLimit = 16
 
-    /// Test seam: number of entries currently held by the timeline cache.
-    var timelineCacheCount: Int { timelineCache.count }
+    /// Called on the main actor when the server has revoked the signed-in
+    /// device's credentials (signed out from another device). The host runs
+    /// its normal sign-out from here and shows the sign-in screen with a
+    /// reason. The host sets it in `bootstrap()`; a revoke found before that
+    /// (another scene restored the session first) is handled here and handed
+    /// over as soon as it is set — see `credentialsRevoked(for:)`.
+    var onCredentialsRevoked: ((UserSession) -> Void)? {
+        didSet {
+            guard let onCredentialsRevoked, let pending = pendingRevokedSession else { return }
+            pendingRevokedSession = nil
+            onCredentialsRevoked(pending)
+        }
+    }
 
-    /// Test seam: whether the timeline cache currently holds an entry for
-    /// `(userID, roomID)`.
-    func timelineCacheContains(userID: String, roomID: String) -> Bool {
-        timelineCache.contains(TimelineCacheKey(userID: userID, roomID: roomID))
+    /// A revoke this object already signed out for because no host was
+    /// listening yet; delivered to `onCredentialsRevoked` once it is set, so
+    /// the sign-in screen still says why.
+    private var pendingRevokedSession: UserSession?
+
+    /// Forwards a revoke to `onCredentialsRevoked` — only while the session
+    /// it was found for is still live. A late report from a core that has
+    /// already been torn down (the user signed out, or signed in again and
+    /// got a new core) is dropped, so one revoke can sign out at most once.
+    /// With no host listening yet, signs out right here (the wipe must not
+    /// wait for a window that may never open) and keeps the session for the
+    /// host's notice.
+    func credentialsRevoked(for session: UserSession) {
+        // `hasFired` tells this session's current core apart from one a
+        // sign-out already replaced: a fresh core's monitor has not fired.
+        guard let core = cores[session.signInKey], core.revocation.hasFired else { return }
+        if let onCredentialsRevoked {
+            onCredentialsRevoked(session)
+            return
+        }
+        signOut()
+        pendingRevokedSession = session
+    }
+
+    /// Test seam: reports this session's handshake as refused, exactly as
+    /// the sync engine does when the server rejects the device's token.
+    func simulateConnectionAuthRejected(for session: UserSession) {
+        core(for: session).revocation.handle(.rejected)
+    }
+
+    /// Test seam: reports a REST answer for this session, exactly as its
+    /// API client does after a token-bearing request.
+    func simulateRESTResponse(status: Int, for session: UserSession) {
+        core(for: session).revocation.noteResponse(status: status)
     }
 
     /// Sign-out path. Ends every session's sync engine, wipes its local
@@ -700,8 +532,24 @@ final class AppDependencies {
     /// new session). Mirrors iOS `AppDependencies.signOut()`.
     func signOut() {
         let oldCores = Array(cores.values)
-        // Keyed by user id, captured before `cores.removeAll()` below.
-        let oldUserIDs = Array(cores.keys)
+        // Unsent replies go with the account, like its outbox: the next
+        // account must not find them in its reply boxes.
+        unsentReplies.wipeAll()
+        UnsentStorage.removeFailedVoiceNotes()
+        // Disarm first: the teardown below still talks to the server with
+        // the old token (push deregistration), and a revoked token's 401s
+        // must not ask for a second sign-out.
+        for core in oldCores { core.revocation.cancel() }
+        // Captured before `cores.removeAll()` below.
+        let oldUserIDs = Array(Set(cores.values.compactMap(\.userID)))
+        // These sign-ins are over: a late `core(for:)` with one of them gets
+        // an inert stack, never a live one on the old token.
+        retiredSignIns.formUnion(cores.keys)
+        refusedCores.removeAll()
+        // Wiped inside the teardown. `removeAll()` also closes each cache,
+        // so a fetch still in flight can't write the old account's image
+        // back.
+        let oldMediaCaches = Array(mediaCaches.values)
         // Chain onto any previous teardown: `sign out A → re-login →
         // sign out B` overwrote `teardownTask` while A's endSync/wipe on
         // A's cores might still be running, and `awaitPendingTeardown()`
@@ -724,7 +572,9 @@ final class AppDependencies {
                 //    awaits it (see `JournalMaintenance.stop`).
                 await core.maintenanceStartTask?.value
                 await core.maintenance.stop()
-                await Self.withTimeout(seconds: 5) { try? await core.api.unregisterPush() }
+                // Best-effort, bounded: push deregistration, then this
+                // device's own token revoked (see the iOS `signOut`).
+                await Self.withTimeout(seconds: 5) { await core.api.signOutThisDevice(deviceID: core.deviceID) }
                 // Task 9 (items tracker): await the start kickoff BEFORE
                 // stop() — a not-yet-run start could otherwise install its
                 // marker/reconnect subscriptions after `stop()` already
@@ -745,7 +595,6 @@ final class AppDependencies {
                 core.notify.stop()
                 core.defaults.stop()
                 core.userSettings.stop()
-                core.briefing.stop()
                 core.pins.stop()
                 await core.engine.endSync()          // stop the writer first…
                 try? core.store.wipe()               // …then clear the mirror
@@ -764,17 +613,34 @@ final class AppDependencies {
             // Inside the awaited teardown so a new session's indexing can't
             // interleave with the wipe (bugbot "Search wipe races indexing").
             try? await search?.wipe()
+            // Images and files this account viewed, cached on disk by
+            // blob id. Then the whole cache root, for directories an
+            // earlier launch left, and the shared URL cache, which holds
+            // the small responses the API client fetched.
+            for cache in oldMediaCaches { await cache.removeAll() }
+            MediaDiskCache.removeAllOnDisk()
+            URLCache.shared.removeAllCachedResponses()
             // Same data-separation contract: agent device ids repeat across
             // journals, so the next account on this device must not inherit
             // the last one's box capacities (account email included).
             for userID in oldUserIDs {
                 UserDefaultsBoxCapacityCache.removeAll(for: userID)
             }
+            // Again, now the server side is done: a notification can land
+            // between the sign-out tap and the revocation.
+            UNUserNotificationCenter.current().removeAllDeliveredNotifications()
         }
         cores.removeAll()
         seenTrackers.removeAll()
         mediaServices.removeAll()
+        mediaCaches.removeAll()
         timelineCache = LRUCache(limit: AppDependencies.timelineCacheLimit)
+        // The previous account's notifications stay in Notification Center
+        // otherwise, previews and all.
+        UNUserNotificationCenter.current().removeAllDeliveredNotifications()
+        // The timeline's process-wide measurement memo holds rendered copies
+        // of the previous account's messages.
+        MacTimelineMeasureCache.shared.removeAll()
         try? auth.clearSession()
     }
 
@@ -847,11 +713,19 @@ final class AppDependencies {
     /// session — matching the class's existing on-main file work.
     func wipeLocalDataForFreshLogin() async {
         let fm = FileManager.default
+        // Never a file a live stack holds open: deleting it under an open
+        // connection gives "disk I/O error" on its next query.
+        let held = cores.values.compactMap { $0.store.databaseURL?.lastPathComponent }
         if let files = try? fm.contentsOfDirectory(at: journalDirectory, includingPropertiesForKeys: nil) {
-            for file in files {
+            for file in files where !held.contains(where: { file.lastPathComponent.hasPrefix($0) }) {
                 try? fm.removeItem(at: file)
             }
         }
+        // An interrupted sign-out may have left the previous account's
+        // cached media, and a fetch that finished after sign-out's purge
+        // may have put a small response back in the shared URL cache.
+        MediaDiskCache.removeAllOnDisk()
+        URLCache.shared.removeAllCachedResponses()
         try? await search?.wipe()
     }
 

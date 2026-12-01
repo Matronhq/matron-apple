@@ -9,7 +9,7 @@ import XCTest
 /// after the item was opened.
 final class ConsentEventsQueryTests: XCTestCase {
     private func makeStore() throws -> JournalStore {
-        try JournalStore(databaseURL: nil, ownSender: "user:alice")
+        try makeTestStore(.pool)
     }
 
     private func event(_ seq: Int64, convo: String = "c1", sender: String = "agent:box-2",

@@ -138,6 +138,19 @@ public enum MarkdownAttributed {
     /// How many leading lines of a block the button can reach down over.
     static let codeBlockCopyButtonLines = 2
 
+    /// Centre of a code block's copy button (Mac), for a block whose lines
+    /// span `lines` (`Rendered.CodeBlockFrame.rect`) in a body `width` wide.
+    /// Always pinned to the box's trailing edge — the box spans the body's
+    /// full width (`codeBlockBox`), so following the code's last glyph left
+    /// the button floating mid-box after a short line. 12pt in from that
+    /// edge (a 20pt button, 2pt clear of it) and 12pt below the first
+    /// line's top, which is the top-right corner of a taller block and the
+    /// box's vertical middle for a one-line block (the box is padded evenly
+    /// above and below its lines).
+    static func codeBlockCopyButtonCenter(lines: CGRect, width: CGFloat) -> CGPoint {
+        CGPoint(x: width - 12, y: lines.minY + min(12, lines.height / 2))
+    }
+
     /// The background box for one code block whose laid-out lines span
     /// `lines`: the full text width, `codeBlockPadding` above the first
     /// line and below the last (space `build` reserves in the block's
@@ -390,6 +403,25 @@ public enum MarkdownAttributed {
         return built
     }
 
+    /// `rendered(for:style:cache:)` with a chip after each tracker link that
+    /// `trackerLinks` has an answer for (`TrackerLinkTitles`). The chips are
+    /// part of the input, so the result is still a pure function of its
+    /// arguments: a new answer is a new `trackerLinks` and a new memo entry,
+    /// measured afresh. With no answer to draw this is exactly
+    /// `rendered(for:style:cache:)`.
+    public static func rendered(for source: String, style: Style, cache: Bool,
+                                trackerLinks: TrackerLinkLookups?) -> Rendered {
+        let base = rendered(for: source, style: style, cache: cache)
+        guard let trackerLinks, !trackerLinks.isEmpty else { return base }
+        let key = DecoratedKey(source: source, links: trackerLinks)
+        let memo = decoratedCache(for: style)
+        if let cached = memo.object(forKey: key) { return cached }
+        guard let decorated = decorate(base.attributed, trackerLinks: trackerLinks, style: style) else { return base }
+        let built = Rendered(attributed: decorated)
+        if cache { memo.setObject(built, forKey: key) }
+        return built
+    }
+
     #if os(macOS)
     /// Mac entry point (unchanged contract): memoised, chat style by default.
     static func rendered(for source: String, style: Style = .chat) -> Rendered {
@@ -416,6 +448,102 @@ public enum MarkdownAttributed {
         cache.countLimit = 400
         renderedCaches[style] = cache
         return cache
+    }
+
+    /// One memo of chip-decorated renders per style, keyed on the source and
+    /// its answers. Smaller than the plain memo: only bodies with a tracker
+    /// link that has an answer land here.
+    private static func decoratedCache(for style: Style) -> NSCache<DecoratedKey, Rendered> {
+        cachesLock.lock()
+        defer { cachesLock.unlock() }
+        if let cache = decoratedCaches[style] { return cache }
+        let cache = NSCache<DecoratedKey, Rendered>()
+        cache.countLimit = 200
+        decoratedCaches[style] = cache
+        return cache
+    }
+
+    nonisolated(unsafe) private static var decoratedCaches: [Style: NSCache<DecoratedKey, Rendered>] = [:]
+
+    private final class DecoratedKey: NSObject {
+        let source: String
+        let links: TrackerLinkLookups
+        private let cachedHash: Int
+
+        init(source: String, links: TrackerLinkLookups) {
+            self.source = source
+            self.links = links
+            var hasher = Hasher()
+            hasher.combine(source)
+            hasher.combine(links)
+            cachedHash = hasher.finalize()
+        }
+
+        override func isEqual(_ object: Any?) -> Bool {
+            guard let other = object as? DecoratedKey else { return false }
+            return cachedHash == other.cachedHash && source == other.source && links == other.links
+        }
+
+        override var hash: Int { cachedHash }
+    }
+
+    /// Marks a tracker link's chip: the `TrackerLinkChip` it draws.
+    static let trackerChipKey = NSAttributedString.Key("matron.markdown.trackerChip")
+
+    /// `attributed` with a chip after each tracker link `trackerLinks` can
+    /// answer for, or `nil` when there is none to draw. The chip is a
+    /// separate run after the link: not part of the link (a tap on it opens
+    /// nothing), smaller than the text, in the secondary colour on a faint
+    /// ground, or the error colour when the link names something else. It
+    /// keeps the link's paragraph and block, so a chip in a list item or a
+    /// table cell stays there.
+    static func decorate(_ attributed: NSAttributedString, trackerLinks: TrackerLinkLookups,
+                         style renderStyle: Style) -> NSAttributedString? {
+        let whole = NSRange(location: 0, length: attributed.length)
+        var insertions: [(at: Int, chip: TrackerLinkChip, attributes: [NSAttributedString.Key: Any])] = []
+        attributed.enumerateAttribute(.link, in: whole) { value, range, _ in
+            guard let url = (value as? URL) ?? (value as? String).flatMap(URL.init(string:)) else { return }
+            let text = (attributed.string as NSString).substring(with: range)
+            guard let chip = trackerLinks.chip(for: url, linkText: text) else { return }
+            let last = NSMaxRange(range) - 1
+            insertions.append((NSMaxRange(range), chip, attributed.attributes(at: last, effectiveRange: nil)))
+        }
+        guard !insertions.isEmpty else { return nil }
+        let output = NSMutableAttributedString(attributedString: attributed)
+        for insertion in insertions.reversed() {
+            output.insert(chipText(insertion.chip, linkAttributes: insertion.attributes, style: renderStyle),
+                          at: insertion.at)
+        }
+        return output
+    }
+
+    /// " " then the chip, each with the link's paragraph style and block.
+    private static func chipText(_ chip: TrackerLinkChip, linkAttributes: [NSAttributedString.Key: Any],
+                                 style renderStyle: Style) -> NSAttributedString {
+        var base: [NSAttributedString.Key: Any] = [:]
+        base[.paragraphStyle] = linkAttributes[.paragraphStyle]
+        let linkFont = linkAttributes[.font] as? MarkdownFont
+        base[.font] = linkFont ?? font(size: renderStyle.baseFontSize)
+        base[.foregroundColor] = MarkdownPalette.label
+        let semantics = linkAttributes[semanticsKey] as? MarkdownRunSemantics
+        if let semantics {
+            base[semanticsKey] = MarkdownRunSemantics(block: semantics.block, blockIdentity: semantics.blockIdentity,
+                                                      inline: [], link: nil, isAnnotation: true)
+        }
+        var chipAttributes = base
+        chipAttributes[trackerChipKey] = chip
+        let size = (linkFont?.pointSize ?? renderStyle.baseFontSize) * 0.85
+        chipAttributes[.font] = font(size: size, bold: false, italic: false, monospaced: false)
+        chipAttributes[.foregroundColor] = chip.isMismatch ? MarkdownPalette.error : MarkdownPalette.secondaryLabel
+        chipAttributes[.backgroundColor] = chip.isMismatch ? MarkdownPalette.errorChipBackground : MarkdownPalette.chipBackground
+        #if os(macOS)
+        chipAttributes[.toolTip] = chip.hint
+        #endif
+        let output = NSMutableAttributedString(string: " ", attributes: base)
+        // Narrow no-break spaces pad the ground either side of the words and
+        // stay with them when the chip wraps.
+        output.append(NSAttributedString(string: "\u{202F}\(chip.text)\u{202F}", attributes: chipAttributes))
+        return output
     }
 
     /// Custom attribute carrying `MarkdownRunSemantics` for copy-time
@@ -737,6 +865,20 @@ public enum MarkdownAttributed {
             currentCellStyle = nil
         }
 
+        // A list inside a block quote: the quote's indent on top of the
+        // list's, and its colour.
+        func quote(_ attrs: inout [NSAttributedString.Key: Any]) {
+            if let base = attrs[.paragraphStyle] as? NSParagraphStyle,
+               let style = base.mutableCopy() as? NSMutableParagraphStyle {
+                style.headIndent += quoteIndent
+                style.firstLineHeadIndent += quoteIndent
+                attrs[.paragraphStyle] = style
+            }
+            if (attrs[.foregroundColor] as? MarkdownColor) == MarkdownPalette.label {
+                attrs[.foregroundColor] = BlockKind.blockQuote.foreground
+            }
+        }
+
         for run in attributed.runs {
             let intent = run.presentationIntent
             var block = BlockKind(intent)
@@ -751,6 +893,7 @@ public enum MarkdownAttributed {
                 }
             }
             let isNewBlock = intent != previousIntent
+            let quoted: Bool = if case .listItem = block { BlockKind.isQuoted(intent) } else { false }
 
             // Block boundary: a new `presentationIntent` identity means a new
             // block. Separate it from the previous block with a newline (the
@@ -835,6 +978,7 @@ public enum MarkdownAttributed {
                 markerAttrs[Self.semanticsKey] = MarkdownRunSemantics(
                     block: block, blockIdentity: blockIdentity, inline: [], link: nil
                 )
+                if quoted { quote(&markerAttrs) }
                 let markerText = NSMutableAttributedString(string: marker, attributes: markerAttrs)
                 if renderStyle.lists == .reading {
                     styleReadingMarker(markerText, block: block, style: renderStyle)
@@ -865,6 +1009,7 @@ public enum MarkdownAttributed {
             if case .tableCell = block, let currentCellStyle {
                 attrs[.paragraphStyle] = currentCellStyle
             }
+            if quoted { quote(&attrs) }
             attrs[Self.semanticsKey] = semantics
             output.append(NSAttributedString(string: text, attributes: attrs))
         }
@@ -1147,17 +1292,18 @@ public enum MarkdownAttributed {
         if let link {
             // Mirror `MarkdownText.handle(url:)`'s policy, via the same
             // `MatronItemLink.action(for:)` both renderers share: a URL that
-            // gets swallowed (matrix-internal, and any `matron://` the
+            // gets swallowed (legacy matrix/mxc, and any `matron://` the
             // app has no opener for) never becomes a clickable link — it would
             // do nothing under the cursor — so it renders as plain accent
             // text with no `.link` attribute. Everything the app CAN act on
             // — item, conversation, mission and project links, and
             // ordinary web links — gets an
-            // accent-coloured, underlined, clickable link.
+            // accent-coloured, underlined, clickable link. So does a blocked
+            // scheme: a click explains why it won't open and offers a copy.
             switch MatronItemLink.action(for: link) {
             case .swallow, .openConsent:
                 attrs[.foregroundColor] = MarkdownPalette.accent
-            case .openTrackerItem, .openConversation, .openPage, .openTrackerNumber, .system:
+            case .openTrackerItem, .openConversation, .openPage, .openTrackerNumber, .system, .blocked:
                 attrs[.link] = link
                 attrs[.foregroundColor] = MarkdownPalette.accent
                 attrs[.underlineStyle] = NSUnderlineStyle.single.rawValue
@@ -1315,7 +1461,7 @@ enum BlockKind: Hashable {
         var isHeaderRow = false
         var tableColumns: [PresentationIntent.TableColumn]?
 
-        for component in components {
+        scan: for component in components {
             switch component.kind {
             case .header(let level):
                 self = .header(level: level)
@@ -1324,8 +1470,15 @@ enum BlockKind: Hashable {
                 self = .codeBlock(language: languageHint)
                 return
             case .blockQuote:
-                self = .blockQuote
-                return
+                // A quote INSIDE a list item is the quote; a list inside a
+                // quote stays a list item, marker and all (the quote only
+                // adds its indent and colour, `isQuoted`). Returning here
+                // for both dropped every number and bullet of a quoted list.
+                guard listItemCount > 0 else {
+                    self = .blockQuote
+                    return
+                }
+                break scan
             case .listItem(let ordinal):
                 if listItemCount == 0 { listOrdinal = ordinal }
                 listItemCount += 1
@@ -1424,6 +1577,23 @@ enum BlockKind: Hashable {
         }
     }
 
+    /// Whether a list item's block sits inside a block quote: the quote is
+    /// outside the item (a quote inside an item is a `.blockQuote` block of
+    /// its own), so the item keeps its marker and takes the quote's indent
+    /// and colour on top.
+    static func isQuoted(_ intent: PresentationIntent?) -> Bool {
+        guard let components = intent?.components else { return false }
+        var inItem = false
+        for component in components {
+            switch component.kind {
+            case .listItem: inItem = true
+            case .blockQuote: return inItem
+            default: break
+            }
+        }
+        return false
+    }
+
     /// Parser identity of the innermost list item containing `intent`'s
     /// block, or `nil` outside lists.
     static func innermostListItemIdentity(_ intent: PresentationIntent) -> Int? {
@@ -1487,28 +1657,37 @@ final class MarkdownRunSemantics: NSObject {
     let blockIdentity: Int
     let inline: MarkdownInlineFlags
     let link: URL?
+    /// Text the renderer added that is not in the source — a tracker link's
+    /// chip. Copying leaves it out.
+    let isAnnotation: Bool
+    /// Worked out once: the fields never change, and text layout asks for
+    /// the hash on every attribute comparison.
+    private let cachedHash: Int
 
-    init(block: BlockKind, blockIdentity: Int, inline: MarkdownInlineFlags, link: URL?) {
+    init(block: BlockKind, blockIdentity: Int, inline: MarkdownInlineFlags, link: URL?, isAnnotation: Bool = false) {
         self.block = block
         self.blockIdentity = blockIdentity
         self.inline = inline
         self.link = link
-    }
-
-    override func isEqual(_ object: Any?) -> Bool {
-        guard let other = object as? MarkdownRunSemantics else { return false }
-        return block == other.block
-            && blockIdentity == other.blockIdentity
-            && inline == other.inline
-            && link == other.link
-    }
-
-    override var hash: Int {
+        self.isAnnotation = isAnnotation
         var hasher = Hasher()
         hasher.combine(block)
         hasher.combine(blockIdentity)
         hasher.combine(inline)
         hasher.combine(link)
-        return hasher.finalize()
+        hasher.combine(isAnnotation)
+        cachedHash = hasher.finalize()
     }
+
+    override func isEqual(_ object: Any?) -> Bool {
+        guard let other = object as? MarkdownRunSemantics else { return false }
+        return cachedHash == other.cachedHash
+            && block == other.block
+            && blockIdentity == other.blockIdentity
+            && inline == other.inline
+            && link == other.link
+            && isAnnotation == other.isAnnotation
+    }
+
+    override var hash: Int { cachedHash }
 }

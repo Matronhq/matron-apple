@@ -45,6 +45,7 @@ public struct RoutinesListView: View {
 
     public var body: some View {
         List {
+            MatronGroupedRows {
             if !model.isSupported {
                 note("This journal doesn't have routines yet. Update the journal server to use them.")
             } else if let routines = model.routines {
@@ -70,6 +71,7 @@ public struct RoutinesListView: View {
                 .font(.caption)
             } else {
                 HStack { Spacer(); ProgressView(); Spacer() }
+            }
             }
         }
         #if os(iOS)
@@ -161,7 +163,7 @@ struct RoutineRowView: View {
             lines.append("Next: " + when(next, now: now))
         }
         if let last = routine.lastFiredAt {
-            var line = "Last: " + RelativeDateTimeFormatter().localizedString(for: last, relativeTo: now)
+            var line = "Last: " + RelativeDates.full.localizedString(for: last, relativeTo: now)
             if !routine.lastFireFailed, let outcome = routine.lastOutcomeWords { line += " · \(outcome)" }
             lines.append(line)
         } else {

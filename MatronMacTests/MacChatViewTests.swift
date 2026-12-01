@@ -46,11 +46,7 @@ private final class FakeChatForSubStrip: ChatService, @unchecked Sendable {
     func children(of parentConvoID: String) -> AsyncStream<[SubChatSummary]> {
         AsyncStream { $0.finish() }
     }
-    func createChat(with botID: String) async throws -> String { "!x:s" }
-    func refresh() async throws {}
     func forceSnapshot() async throws {}
-    func mute(roomID: String) async throws {}
-    func leave(roomID: String) async throws {}
 }
 
 @MainActor
@@ -287,7 +283,7 @@ final class MacChatViewTranscriptTests: XCTestCase {
 
     /// `sender` carries the already-stripped display form the journal
     /// mapper produces (`"claude"`, `"alice"`), NOT a full `agent:claude`
-    /// id — `MacTimelineItemView.displayName(for:)` splits on ":" and
+    /// id — `TimelineItemView.displayName(for:)` splits on ":" and
     /// would render the latter as "agent".
     private func item(_ id: String, _ kind: TimelineItem.Kind, own: Bool) -> TimelineItem {
         TimelineItem(id: id, sender: own ? "alice" : "claude", timestamp: t, kind: kind, isOwn: own)
@@ -403,7 +399,7 @@ final class MacChatViewTranscriptTests: XCTestCase {
     func test_itemsChangePersistsAnswersThroughTheChildView() async throws {
         let roomID = "!persist-\(UUID().uuidString):test"
         let defaultsKey = "matron.answeredPrompts.\(roomID)"
-        defer { UserDefaults.standard.removeObject(forKey: defaultsKey) }
+        defer { MatronDefaults.memory.removeObject(forKey: defaultsKey) }
         let ask = TimelineItem(id: "$1", sender: "@bot:s", timestamp: .now,
                                kind: .askUser(eventID: "$1", AskUserEvent(prompt: "Q?", kind: .text, expiresAt: nil)),
                                isOwn: false)
@@ -420,10 +416,10 @@ final class MacChatViewTranscriptTests: XCTestCase {
         window.orderFront(nil)
         defer { window.orderOut(nil) }
         window.contentView?.layoutSubtreeIfNeeded()
-        XCTAssertNil(UserDefaults.standard.stringArray(forKey: defaultsKey))
+        XCTAssertNil(MatronDefaults.memory.stringArray(forKey: defaultsKey))
 
         service.emit([ask, answer])
-        try await waitUntil { UserDefaults.standard.stringArray(forKey: defaultsKey) == ["$1"] }
+        try await waitUntil { MatronDefaults.memory.stringArray(forKey: defaultsKey) == ["$1"] }
         viewModel.stop()
     }
 }

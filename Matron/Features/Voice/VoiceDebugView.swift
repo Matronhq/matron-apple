@@ -56,6 +56,7 @@ struct VoiceDebugView: View {
 
     var body: some View {
         List {
+            MatronGroupedRows {
             if recordingVoiceNote {
                 Section { Text("A voice note is being recorded. Finish it to hear a line.").font(.footnote) }
             } else if let lastSource {
@@ -75,13 +76,6 @@ struct VoiceDebugView: View {
                     .foregroundStyle(Color.primary)
                 }
             }
-            #if compiler(>=6.2)
-            if #available(iOS 26, *) {
-                Section("Spike") {
-                    NavigationLink("Talking-over spike") { VoiceSpikeView(synth: synth, settings: settings) }
-                }
-            }
-            #endif
             Section("Sounds") {
                 ForEach(VoiceModeEngine.Earcon.allCases, id: \.self) { earcon in
                     Button(earcon.rawValue) {
@@ -89,6 +83,7 @@ struct VoiceDebugView: View {
                         player?.play(earcon)
                     }
                 }
+            }
             }
         }
         .navigationTitle("Speak a reply")

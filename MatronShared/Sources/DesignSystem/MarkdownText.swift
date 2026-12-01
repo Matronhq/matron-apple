@@ -17,15 +17,21 @@ import MatronModels
 ///     `\.openConversation` environment action — same rule.
 ///   - `matron://mission/<n>` and `matron://project/<n>` open that page
 ///     through the `\.openPageLink` environment action — same rule.
-///   - Matrix-internal schemes (`matrix:` permalinks, `mxc:` content URIs)
-///     are swallowed for now and logged at `.debug`. Phase 3 wires
-///     permalink resolution; until then we'd rather no-op than have the OS
-///     surface a "no app to handle this URL" error sheet to the user.
+///   - Legacy `matrix:` permalinks and `mxc:` content URIs (old message
+///     text can still carry them) are swallowed and logged at `.debug`:
+///     nothing can open them, and a no-op beats the OS surfacing a "no
+///     app to handle this URL" error sheet to the user.
+///
+/// Image policy: an image in the text (`![alt](url)`) is never loaded; a
+/// placeholder stands in for it (`MarkdownImagePolicy`).
 public struct MarkdownText: View {
     let raw: String
     let theme: Theme
     let lineSpacing: CGFloat
     let cacheParsed: Bool
+    /// The session's tracker-link answers: each link shows its target's
+    /// kind and title after it (`TrackerLinkTitles`).
+    @Environment(\.trackerNumberLinks) private var trackerNumberLinks
 
     /// - Parameters:
     ///   - theme: markdown theme. Defaults to `.matron`; chat messages pass
@@ -47,15 +53,30 @@ public struct MarkdownText: View {
     }
 
     public var body: some View {
-        Markdown(Self.content(for: raw, cache: cacheParsed))
+        Markdown(Self.content(for: annotated, cache: cacheParsed))
             .markdownTheme(theme)
             .lineSpacing(lineSpacing)
             .textSelection(.enabled)
+            // Images in the text are never fetched: a placeholder that
+            // opens the link on tap stands in (`MarkdownImagePolicy`).
+            .markdownImageProvider(MarkdownImagePolicy.blockImageProvider)
+            .markdownInlineImageProvider(MarkdownImagePolicy.inlineImageProvider)
             // The in-app openers come from the environment; each is `nil`
             // outside a host that installs one, in which case its links
             // are swallowed rather than handed to the OS — the `matron`
             // scheme isn't registered.
             .inAppLinks()
+    }
+
+    /// `raw` with the chip of each tracker link the session has an answer
+    /// for written after it; `raw` itself when there is none.
+    private var annotated: String {
+        guard let titles = trackerNumberLinks?.titles else { return raw }
+        let lookups = titles.lookups(for: raw, cache: cacheParsed)
+        guard !lookups.isEmpty else { return raw }
+        // On the prepared text, where a bare `matron://item/<n>` is already
+        // an autolink; preparing it again in `content(for:)` changes nothing.
+        return MarkdownSource.annotatingTrackerLinks(MarkdownSource.prepared(raw)) { lookups.chip(for: $0, linkText: $1) }
     }
 
     /// Routes a URL tap to the system handler or a no-op based on scheme.
@@ -65,61 +86,50 @@ public struct MarkdownText: View {
                        openConversation: ((String) -> Void)? = nil,
                        openPage: ((MatronPageLink) -> Void)? = nil,
                        numbers: TrackerNumberLinks? = nil) -> OpenURLAction.Result {
-        switch MatronItemLink.action(for: url, numbers: numbers?.origin) {
-        case .openTrackerItem(let number):
+        // http(s) and mailto are left to the system handler (browser,
+        // deep-link app, mail) through `.systemAction`, so the router opens
+        // nothing for them itself.
+        let router = LinkTapRouter(openTrackerItem: openItem, openConversation: openConversation,
+                                   openPageLink: openPage, trackerNumberLinks: numbers,
+                                   openExternally: { _ in })
+        switch router.route(url) {
+        case .trackerItem:
             // `matron://item/<n>` — resolved in-app. Handled
             // either way: the scheme is not registered with the OS, so
             // falling through would surface a "no handler" sheet.
-            if let openItem {
-                openItem(number)
-            } else {
+            if openItem == nil {
                 // Redacted: never the query — see `MatronItemLink.redactedForLog`.
                 Self.log.debug("No tracker-item handler installed for \(MatronItemLink.redactedForLog(url), privacy: .public)")
             }
-            return .handled
-        case .openConversation(let convoID):
+        case .conversation:
             // `matron://convo/<id>` — in-app or nowhere,
             // for the same reason as an item link.
-            if let openConversation {
-                openConversation(convoID)
-            } else {
+            if openConversation == nil {
                 Self.log.debug("No conversation handler installed for \(MatronItemLink.redactedForLog(url), privacy: .public)")
             }
-            return .handled
-        case .openPage(let link):
+        case .page:
             // `matron://mission/<n>` / `matron://project/<n>` — in-app or
             // nowhere, like the two above.
-            if let openPage {
-                openPage(link)
-            } else {
+            if openPage == nil {
                 Self.log.debug("No page-link handler installed for \(MatronItemLink.redactedForLog(url), privacy: .public)")
             }
-            return .handled
-        case .openTrackerNumber(let number):
-            // The user's own shareable link: looked up, then opened through
-            // the item or page opener above, or in the browser when the
-            // app cannot show what it names.
-            if let numbers {
-                numbers.open(number, url: url, openItem: openItem, openPage: openPage,
-                             openWeb: TrackerNumberLinks.openInBrowser)
-            }
-            return .handled
-        case .swallow, .openConsent:
-            // Matrix-internal (`matrix:` / `mxc:`) — swallowed until
-            // permalink + content-URI handling lands — and any `matron://`
+        case .trackerNumber, .blocked:
+            // A shareable link is opened by the router through the openers
+            // above (or the browser); a scheme the app won't hand to the OS
+            // gets the copy prompt.
+            break
+        case .swallowed, .consent:
+            // Legacy `matrix:` / `mxc:` links, which nothing can open, and
+            // any `matron://`
             // we don't understand. `.handled` keeps the OS from surfacing a
             // "no handler" error. Logged REDACTED: a linkified
             // `matron://rlink` / `matron://link` carries its pairing secret
             // in the query, which must never reach the log store.
             Self.log.debug("Suppressed in-app open for URL: \(MatronItemLink.redactedForLog(url), privacy: .public)")
-            return .handled
-        case .system:
-            // http(s) → the system handler (browser, deep-link app). Any
-            // other unknown scheme falls through to the system too, so the
-            // user gets the OS's "no handler" sheet rather than a silent
-            // drop — the default `OpenURLAction` behaviour.
+        case .external:
             return .systemAction
         }
+        return .handled
     }
 
     private static let log = Logger(subsystem: "chat.matron", category: "MarkdownText")

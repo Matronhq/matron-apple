@@ -4,18 +4,18 @@ import PackageDescription
 let package = Package(
     name: "MatronShared",
     platforms: [
-        .iOS(.v17),
-        .macOS(.v14),
+        .iOS("18.0"),
+        .macOS("15.0"),
     ],
     products: [
         .library(name: "MatronAuth", targets: ["MatronAuth"]),
         .library(name: "MatronChat", targets: ["MatronChat"]),
         .library(name: "MatronStorage", targets: ["MatronStorage"]),
-        .library(name: "MatronSync", targets: ["MatronSync"]),
         .library(name: "MatronModels", targets: ["MatronModels"]),
         .library(name: "MatronViewModels", targets: ["MatronViewModels"]),
         .library(name: "MatronDesignSystem", targets: ["MatronDesignSystem"]),
         .library(name: "MatronPush", targets: ["MatronPush"]),
+        .library(name: "MatronPushContent", targets: ["MatronPushContent"]),
         .library(name: "MatronEvents", targets: ["MatronEvents"]),
         .library(name: "MatronSearch", targets: ["MatronSearch"]),
         .library(name: "MatronJournal", targets: ["MatronJournal"]),
@@ -44,23 +44,9 @@ let package = Package(
             path: "Sources/Auth"
         ),
         .target(
-            name: "MatronSync",
-            dependencies: [
-                "MatronModels",
-                "MatronStorage",
-                // Journal Task 10: JournalSyncConformance.swift bridges
-                // JournalSyncEngine into the SyncService protocol.
-                // MatronJournal never imports MatronSync back, so this
-                // doesn't create a cycle.
-                "MatronJournal",
-            ],
-            path: "Sources/Sync"
-        ),
-        .target(
             name: "MatronChat",
             dependencies: [
                 "MatronModels",
-                "MatronSync",
                 // Phase 5 Task 5: TimelineItem.Kind gains `.toolCall` /
                 // `.askUser` cases that wrap MatronEvents DTOs. The
                 // dependency only pulls in pure value types — no
@@ -115,8 +101,7 @@ let package = Package(
                 // for service-layer → design-system enum mappings:
                 // `SyncBannerState.from(_:)` and `SendStateGlyph.from(_:)`
                 // both consume enums that live in `MatronModels`
-                // (`SyncConnectionState` moved here from `MatronSync` in
-                // the journal swap; `TimelineSendState` was always here).
+                // (`SyncConnectionState` and `TimelineSendState`).
                 // A leaf module with no SwiftUI surface, so the bridges
                 // live next to the target enums without creating a cycle.
                 "MatronModels",
@@ -132,16 +117,27 @@ let package = Package(
             ],
             path: "Sources/DesignSystem"
         ),
-        // Phase 4 Task 1: Push protocol surface. Journal Task 10 replaced
-        // the SDK-bridging live impl with `JournalPushService`, which
-        // registers device tokens via JournalAPI.registerPush/unregisterPush.
+        // Push: `JournalPushService` registers device tokens via
+        // JournalAPI.registerPush/unregisterPush.
         // Mac and iOS NSE both link this.
         .target(
             name: "MatronPush",
             dependencies: [
                 "MatronJournal",
+                "MatronPushContent",
             ],
             path: "Sources/Push"
+        ),
+        // Sealed notification content: this device's key, opening a push's
+        // box, and the buttons on an item's notification. Kept small and
+        // free of the journal client, because the iOS notification
+        // extension links it and runs under a tight memory limit.
+        .target(
+            name: "MatronPushContent",
+            dependencies: [
+                "MatronStorage",
+            ],
+            path: "Sources/PushContent"
         ),
         // Phase 5 Task 1: parsers + DTOs for the three Matron-specific
         // event types (`chat.matron.tool_call`, `.ask_user`,
@@ -158,8 +154,6 @@ let package = Package(
         .target(
             name: "MatronSearch",
             dependencies: [
-                "MatronModels",
-                "MatronStorage",
                 .product(name: "GRDB", package: "GRDB.swift"),
             ],
             path: "Sources/Search"
@@ -170,7 +164,6 @@ let package = Package(
             name: "MatronJournal",
             dependencies: [
                 "MatronModels",
-                "MatronStorage",
                 "MatronSearch",
                 "MatronEvents",
                 .product(name: "GRDB", package: "GRDB.swift"),
@@ -207,10 +200,10 @@ let package = Package(
             path: "Sources/Share"
         ),
         .testTarget(name: "ShareTests", dependencies: ["MatronShare", "MatronJournal", "MatronModels"], path: "Tests/ShareTests"),
-        .testTarget(name: "VoiceTests", dependencies: ["MatronVoice", "MatronModels", "MatronEvents", "MatronJournal", "MatronChat"], path: "Tests/VoiceTests"),
+        .testTarget(name: "VoiceTests", dependencies: ["MatronVoice", "MatronModels", "MatronJournal"], path: "Tests/VoiceTests"),
         .testTarget(name: "StorageTests", dependencies: ["MatronStorage"], path: "Tests/StorageTests"),
         .testTarget(name: "AuthTests", dependencies: ["MatronAuth", "MatronModels", "MatronStorage", "MatronJournal"], path: "Tests/AuthTests"),
-        .testTarget(name: "ChatTests", dependencies: ["MatronChat", "MatronEvents", "MatronJournal", "MatronModels", "MatronSync"], path: "Tests/ChatTests"),
+        .testTarget(name: "ChatTests", dependencies: ["MatronChat", "MatronEvents", "MatronJournal", "MatronModels"], path: "Tests/ChatTests"),
         .testTarget(name: "ViewModelTests", dependencies: ["MatronViewModels", "MatronAuth", "MatronChat", "MatronEvents", "MatronModels", "MatronStorage", "MatronSearch", "MatronJournal"], path: "Tests/ViewModelTests"),
         .testTarget(
             name: "DesignSystemSnapshotTests",
@@ -235,6 +228,11 @@ let package = Package(
             name: "PushTests",
             dependencies: ["MatronPush", "MatronJournal"],
             path: "Tests/PushTests"
+        ),
+        .testTarget(
+            name: "PushContentTests",
+            dependencies: ["MatronPushContent", "MatronStorage"],
+            path: "Tests/PushContentTests"
         ),
         .testTarget(
             name: "EventsTests",

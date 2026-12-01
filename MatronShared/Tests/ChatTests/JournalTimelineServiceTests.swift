@@ -8,8 +8,8 @@ import MatronSearch
 final class JournalTimelineServiceTests: XCTestCase {
     // MARK: Fixtures
 
-    private func makeStore(convoID: String = "c1") throws -> JournalStore {
-        let store = try JournalStore(databaseURL: nil, ownSender: "user:alice")
+    private func makeStore(convoID: String = "c1", metrics: StoreMetrics = .shared) throws -> JournalStore {
+        let store = try JournalStore(databaseURL: nil, ownSender: "user:alice", metrics: metrics)
         try store.applyColdSnapshot([
             ConvoSummaryDTO(id: convoID, title: "", sessionState: "running",
                             lastSeq: 0, snippet: "", createdAt: 0),
@@ -410,6 +410,38 @@ final class JournalTimelineServiceTests: XCTestCase {
         XCTAssertEqual(indexed.first?.eventID, "8")
     }
 
+    /// A history page that arrives after the timeline's sign-in was signed
+    /// out still lands in the mirror, but never in the shared search index.
+    /// The check runs at write time: the service was built while signed in.
+    func testPaginateBackwardSkipsTheSearchIndexOnceSignedOut() async throws {
+        let store = try makeStore()
+        try store.applyJournal(JournalEvent(
+            seq: 10, convoID: "c1", ts: Date(), sender: "agent:a", type: "text",
+            payloadData: Data(#"{"body":"recent"}"#.utf8)))
+        PaginateStubURLProtocol.responses = [
+            "/convo/c1/messages": (200, """
+                {"events":[{"seq":8,"convo_id":"c1","ts":8000,"sender":"agent:a","type":"text","payload":{"body":"older msg"}}]}
+                """),
+        ]
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [PaginateStubURLProtocol.self]
+        let api = JournalAPI(serverURL: URL(string: "https://x")!, urlSession: URLSession(configuration: config))
+        let engine = makeEngine(store: store, connector: FakeJournalConnector([]), api: api)
+        let search = RecordingSearchService()
+        let signedIn = SignInFlag()
+        let service = JournalTimelineService(convoID: "c1", store: store, engine: engine, api: api,
+                                             session: makeSession(), search: search,
+                                             isSignInCurrent: { await signedIn.value })
+
+        await signedIn.set(false)
+        let hasMore = try await service.paginateBackward(requestSize: 20)
+
+        XCTAssertTrue(hasMore)
+        XCTAssertEqual(try store.events(convoID: "c1").map(\.seq), [8, 10])
+        let indexed = await search.indexed
+        XCTAssertTrue(indexed.isEmpty, "a signed-out sign-in's history must not reach the search index")
+    }
+
     func testPaginateBackwardReturnsFalseOnEmptyPage() async throws {
         let store = try makeStore()
         PaginateStubURLProtocol.responses = ["/convo/c1/messages": (200, #"{"events":[]}"#)]
@@ -612,6 +644,67 @@ final class JournalTimelineServiceTests: XCTestCase {
         task.cancel()
     }
 
+    // MARK: Change feed path
+
+    private func eventTailFetches(_ metrics: StoreMetrics) -> Int {
+        metrics.drain().observations.first { $0.name == "eventTail" }?.fires ?? 0
+    }
+
+    /// A frame in another conversation costs the open chat no event read
+    /// at all; a frame in its own conversation costs one.
+    func testAForeignConversationFrameCausesNoEventFetch() async throws {
+        let metrics = StoreMetrics()
+        let store = try makeStore(metrics: metrics)
+        try store.ensureConversation(id: "c2", title: "Other")
+        try store.applyJournal(textEvent(1))
+        let api = JournalAPI(serverURL: URL(string: "https://x")!)
+        let engine = makeEngine(store: store, connector: FakeJournalConnector([]), api: api)
+        let service = JournalTimelineService(convoID: "c1", store: store, engine: engine, api: api, session: makeSession())
+
+        let (collector, task) = collectItems(service.items())
+        defer { task.cancel() }
+        try await waitUntil { await collector.values.last?.map(\.id) == ["1"] }
+        _ = eventTailFetches(metrics)
+
+        for seq in Int64(2)...11 { try store.applyJournal(textEvent(seq, convo: "c2")) }
+        try store.applyJournal(textEvent(12))
+        try await waitUntil { await collector.values.last?.map(\.id) == ["1", "12"] }
+        XCTAssertEqual(eventTailFetches(metrics), 1, "ten foreign frames read nothing; the own frame once")
+    }
+
+    /// A row already on screen that the store rewrites in place is mapped
+    /// again: the retention sweep tombstones a 30-day-old tool output, and
+    /// the next snapshot shows the tombstone, not the memoised card.
+    func testATombstoneOfASeenRowIsPickedUp() async throws {
+        let store = try makeStore()
+        let old = Date(timeIntervalSince1970: 1_800_000_000)
+        try store.applyJournal(textEvent(1))
+        try store.applyJournal(JournalEvent(
+            seq: 2, convoID: "c1", ts: old, sender: "agent:a", type: JournalEventType.toolOutput,
+            payloadData: try JSONSerialization.data(withJSONObject: ["command": "make", "output": "long log", "exit_code": 0])),
+            now: old)
+        let api = JournalAPI(serverURL: URL(string: "https://x")!)
+        let engine = makeEngine(store: store, connector: FakeJournalConnector([]), api: api)
+        let service = JournalTimelineService(convoID: "c1", store: store, engine: engine, api: api, session: makeSession())
+
+        let (collector, task) = collectItems(service.items())
+        defer { task.cancel() }
+        try await waitUntil { await collector.values.last?.count == 2 }
+        let shown = await collector.values.last
+        let before = try XCTUnwrap(shown?.first { $0.id == "2" })
+
+        XCTAssertEqual(try store.applyRetention(now: old.addingTimeInterval(40 * 24 * 3600)), [2])
+
+        try await waitUntil { await collector.values.last?.first { $0.id == "2" } != before }
+        let latest = await collector.values.last
+        let after = try XCTUnwrap(latest?.first { $0.id == "2" })
+        let rewritten = try XCTUnwrap(try store.events(convoID: "c1").first { $0.seq == 2 })
+        XCTAssertEqual(after, JournalTimelineMapper.timelineItem(from: rewritten, ownSender: "user:alice",
+                                                                 serverURL: api.serverURL),
+                       "the snapshot shows the stored row as it is now")
+        XCTAssertEqual(latest?.map(\.id), ["1", "2"])
+    }
+
     // MARK: OverlayState merge invariants (unit level)
 
     func testOverlayPrependOlderDropsRowsAtOrAboveMergedHead() async {
@@ -624,6 +717,26 @@ final class JournalTimelineServiceTests: XCTestCase {
         await overlay.prependOlder([textEvent(4), textEvent(2), textEvent(5)])
         let seqs = await overlay.events.map(\.seq)
         XCTAssertEqual(seqs, [2, 3, 4])
+    }
+
+    /// "For you only": opening a chat fetched its newest events and the
+    /// store dropped the older ones behind a gap. Rows revealed earlier
+    /// must go too, or they render right above the new tail as if nothing
+    /// came between, and the reveal boundary sticks below them.
+    func testOverlayDropOlderForgetsRowsAcrossAFetchedGap() async {
+        let overlay = JournalTimelineService.OverlayState(staleness: 30)
+        let e0 = await overlay.rebaseForNewTailSubscription(anchor: 5)
+        await overlay.setTail([textEvent(5), textEvent(6)], epoch: e0)
+        await overlay.prependOlder([textEvent(3), textEvent(4)])
+        // The fetch lands 900+ and the store drops 3...6.
+        await overlay.setTail([textEvent(900), textEvent(901)], epoch: e0)
+        let before = await overlay.events.map(\.seq)
+        XCTAssertEqual(before, [3, 4, 900, 901], "without the reset, the stale prefix stays")
+        await overlay.dropOlder()
+        let after = await overlay.events.map(\.seq)
+        XCTAssertEqual(after, [900, 901])
+        let boundary = await overlay.localRevealBoundary
+        XCTAssertEqual(boundary, 900, "scrolling back pages below the fresh tail")
     }
 
     /// The re-open history hole's RACING variant (Bugbot, PR #171): after
@@ -741,6 +854,25 @@ final class JournalTimelineServiceTests: XCTestCase {
                       "discard removes the unsent message")
     }
 
+    /// Through the service: discarding an attempted, failed send takes its
+    /// echo off the timeline with the row (it is never held for a row that
+    /// is not coming).
+    func testDiscardingAFailedSendTakesItsEchoOffTheTimeline() async throws {
+        let store = try makeStore()
+        let api = JournalAPI(serverURL: URL(string: "https://x")!)
+        let engine = makeEngine(store: store, connector: FakeJournalConnector([]), api: api)
+        let service = JournalTimelineService(convoID: "c1", store: store, engine: engine, api: api, session: makeSession())
+        try store.outboxInsert(localID: "F", convoID: "c1", body: "stuck", now: Date())
+        try store.outboxMarkAttempt(localID: "F")
+        try store.outboxMarkFailed(localID: "F", error: "rejected")
+        let (collector, task) = collectItems(service.items())
+        defer { task.cancel() }
+        try await waitUntil { await collector.values.last?.contains { $0.id == "echo:F" } == true }
+
+        await service.discardSend(itemID: "echo:F")
+        try await waitUntil { await collector.values.last?.contains { $0.id == "echo:F" } == false }
+    }
+
     // MARK: prompt replies must target a real journal row
 
     func testSendButtonResponseRejectsNonNumericPromptID() async throws {
@@ -811,6 +943,19 @@ final class JournalTimelineServiceTests: XCTestCase {
                        "a never-attempted row stays visible — it is still owed delivery")
     }
 
+    func testReconcileSuppressesSendWithLeadingByteOrderMark() async throws {
+        // The journal row's parsed body has lost the U+FEFF the row still
+        // has, and the engine confirms the two as the same message.
+        let overlay = JournalTimelineService.OverlayState(staleness: 30)
+        await overlay.setOutbox([outboxRow("bom", body: "\u{FEFF}hello")])
+        let ownEvent = JournalEvent(
+            seq: 1, convoID: "c1", ts: Date(), sender: "user:alice", type: "text",
+            payloadData: Data(#"{"body":"\ufeffhello"}"#.utf8))
+        await overlay.reconcile(with: [ownEvent], ownSender: "user:alice")
+        let visible = await overlay.visibleSends
+        XCTAssertTrue(visible.isEmpty)
+    }
+
     func testReconcileSuppressesQueuedCopyBeforeFailedOnDuplicateBody() async throws {
         // Two pending sends with identical text: one failed, one queued
         // (delivered). The delivered copy's journal row must suppress the
@@ -829,6 +974,69 @@ final class JournalTimelineServiceTests: XCTestCase {
         let visible = await overlay.visibleSends
         XCTAssertEqual(visible.map(\.localID), ["failed-one"],
                        "the delivered copy hides; the failed one stays visible")
+    }
+
+    /// The other order: the outbox observation reports the confirming
+    /// delete before the events observation reports the row (on a pool
+    /// they fetch on separate readers). The delete commits with the row,
+    /// so the echo stays until the row reaches the overlay, and the
+    /// message is never drawn as neither.
+    func testAnEchoWhoseRowLeavesBeforeItsEventArrivesStaysUntilTheEvent() async throws {
+        let overlay = JournalTimelineService.OverlayState(staleness: 30)
+        await overlay.setOutbox([outboxRow("sent", body: "hi")])
+        await overlay.reconcile(with: [], ownSender: "user:alice")
+        await overlay.setOutbox([])                                     // the delete, delivered first
+        await overlay.reconcile(with: [], ownSender: "user:alice")
+        var visible = await overlay.visibleSends
+        XCTAssertEqual(visible.map(\.localID), ["sent"], "the message must show as its echo until its row lands")
+        let ownEvent = JournalEvent(
+            seq: 1, convoID: "c1", ts: Date(), sender: "user:alice", type: "text",
+            payloadData: Data(#"{"body":"hi"}"#.utf8))
+        await overlay.reconcile(with: [ownEvent], ownSender: "user:alice")
+        visible = await overlay.visibleSends
+        XCTAssertTrue(visible.isEmpty, "the row has landed: the echo goes")
+    }
+
+    /// Two held echoes with the same text, a failed one and a newer queued
+    /// one, both deleted before either row arrives: the first row retires
+    /// the queued echo, as the engine's delete did, and the failed one
+    /// waits for its own row.
+    func testAHeldEchoIsMatchedQueuedFirstLikeTheEngine() async throws {
+        let overlay = JournalTimelineService.OverlayState(staleness: 30)
+        await overlay.setOutbox([
+            outboxRow("failed-one", body: "dup", state: .failed, createdAt: 1),
+            outboxRow("delivered-one", body: "dup", state: .queued, createdAt: 2),
+        ])
+        await overlay.setOutbox([])
+        let first = JournalEvent(
+            seq: 1, convoID: "c1", ts: Date(), sender: "user:alice", type: "text",
+            payloadData: Data(#"{"body":"dup"}"#.utf8))
+        await overlay.reconcile(with: [first], ownSender: "user:alice")
+        let visible = await overlay.visibleSends
+        XCTAssertEqual(visible.map(\.localID), ["failed-one"],
+                       "the queued copy's echo goes with the first row; the failed one waits for its own")
+    }
+
+    /// The held echo is no longer a durable send (its row was confirmed),
+    /// so the overlay's staleness sweep is a safe backstop for it.
+    func testAHeldEchoIsSweptAfterTheStaleness() async throws {
+        let overlay = JournalTimelineService.OverlayState(staleness: 0.02)
+        await overlay.setOutbox([outboxRow("sent", body: "hi")])
+        await overlay.setOutbox([])
+        try await Task.sleep(for: .milliseconds(60))
+        await overlay.reconcile(with: [], ownSender: "user:alice")
+        let visible = await overlay.visibleSends
+        XCTAssertTrue(visible.isEmpty)
+    }
+
+    /// A discarded send has no row coming: its echo goes with its row.
+    func testADiscardedEchoLeavesWithItsRow() async throws {
+        let overlay = JournalTimelineService.OverlayState(staleness: 30)
+        await overlay.setOutbox([outboxRow("failed", body: "hi", state: .failed)])
+        await overlay.discard(localID: "failed")
+        await overlay.setOutbox([])
+        let visible = await overlay.visibleSends
+        XCTAssertTrue(visible.isEmpty)
     }
 
     func testPendingSendsAreExemptFromStalenessSweep() async throws {
@@ -1319,6 +1527,12 @@ private final class FakeJournalConnector: WebSocketConnecting, @unchecked Sendab
     }
 }
 
+/// A sign-in state the test can flip while a timeline holds it.
+private actor SignInFlag {
+    private(set) var value = true
+    func set(_ newValue: Bool) { value = newValue }
+}
+
 /// Records every `search.index(...)` call so `paginateBackward` tests can
 /// assert on both the fed body and event id.
 private actor RecordingSearchService: SearchService {
@@ -1331,12 +1545,7 @@ private actor RecordingSearchService: SearchService {
     func remove(eventID: String) async throws {}
     func query(_ text: String, limit: Int) async throws -> [SearchHit] { [] }
     func wipe() async throws {}
-    func recordBackfillProgress(roomID: String, indexedCount: Int, oldestEventID: String?, complete: Bool) async throws {}
-    func backfillComplete(roomID: String) async throws -> Bool { true }
-    func backfillOldestEventID(roomID: String) async throws -> String? { nil }
     func resetBackfill() async throws {}
-    func eventCount(roomID: String) async throws -> Int { 0 }
-    func contains(eventID: String) async throws -> Bool { false }
 }
 
 /// Minimal stub `URLProtocol` for `JournalAPI.messages(...)`, mirroring

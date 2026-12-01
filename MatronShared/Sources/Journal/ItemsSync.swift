@@ -126,12 +126,86 @@ public actor ItemsSync {
     /// three methods re-checks this flag immediately after its await,
     /// before touching `store`.
     private var stopped = false
+    /// Keeps a reconnect from re-reading the list one just read (the app's
+    /// own read on return to the front, or the catch-up's), and keeps the
+    /// background from reading it at all unless an item changed.
+    private let listPacer: RefreshPacer
+    /// Whether the socket is replaying what this device missed.
+    private var catchingUp = false
+    /// Tests wait on this rather than on time: a state and a marker reach
+    /// the sync on separate tasks.
+    var isCatchingUpForTesting: Bool { catchingUp }
+    var hasDeferredChangesForTesting: Bool { listChanged }
+    /// An item changed while the cache was not being kept current item by
+    /// item (during a catch-up, or in the background): the list is re-read
+    /// once the catch-up ends.
+    private var listChanged = false
+    /// The items whose markers `listChanged` stands for. An open item page
+    /// refetches its thread when its id is published here
+    /// (`deferredItemsRead()`): the list read writes item rows, not comments.
+    private var deferredItemIDs: Set<String> = []
+    /// The missions those items were on when their markers landed: an
+    /// item that moved or left a mission changes that mission's counts too.
+    private var deferredItemMissionIDs: Set<String> = []
+    private var deferredWatchers: [UUID: AsyncStream<Set<String>>.Continuation] = [:]
     /// Spec 2026-09-28 missions dashboard §3.7: an item change on a mission
     /// changes that mission's `needs_you` / `open_items`, which live on the
     /// mission row. The `item` marker carries no `mission_id`, so the
     /// mission is resolved here, from the row this actor just fetched (and
     /// the row it replaced). Set by the app to `MissionsSync.refreshMission`.
     private var missionRefetcher: (@Sendable (String) async -> Void)?
+    /// How often a reconnect may also run `reconcile()`; `nil` turns the
+    /// reconnect trigger off (the first `.running` after `start()` always
+    /// counts as due when this is set). Kept in memory, so every launch and
+    /// every sign-in reconciles once.
+    private let reconcileInterval: TimeInterval?
+    /// Live `shared` frames for missions other people share with this user.
+    /// A `mission_removed` (the share ended, or the contact was removed)
+    /// runs a reconcile at once instead of waiting for the next due one.
+    private let sharedMissions: (@Sendable () -> AsyncStream<SharedMissionSignal>)?
+    private var sharedTask: Task<Void, Never>?
+    /// When the last reconcile completed cleanly; `nil` until one has in
+    /// this session.
+    private var lastReconcileAt: Date?
+    /// Reconcile coalescing: a trigger that lands while one runs flags
+    /// `reconcileAgain` and awaits the running one, which then repeats once
+    /// — the running pass may have fetched its lists before the change the
+    /// new trigger reports.
+    private var inFlightReconcile: Task<ItemsRefreshOutcome, Never>?
+    private var reconcileAgain = false
+    /// Ids `refreshItemOnce` wrote since the current reconcile started.
+    /// Such a row was just served by the journal, so it is never removed by
+    /// a pass whose lists may predate it.
+    private var refreshedSinceReconcileStart: Set<String> = []
+    /// A cached row stamped this close to (or after) the start of a
+    /// reconcile is left alone: it was written by something racing the
+    /// pass (a mission page's detail fetch, an outbox commit), and the
+    /// lists may predate it. Generous enough to absorb clock skew between
+    /// this device and the journal.
+    static let reconcileRecentWindow: TimeInterval = 10 * 60
+    /// The most rows one reconcile checks one by one (`GET /items/:id`) —
+    /// a bound on the requests a single pass can make. Anything beyond it
+    /// waits for the next pass.
+    static let maxReconcileChecks = 100
+
+    /// Items whose markers are waiting for their refetch, oldest first,
+    /// each id once. A reconnect replays every marker the device missed,
+    /// often several for one item; fetched one marker at a time, a new
+    /// item's refetch waited behind all of them.
+    private var pendingMarkerIDs: [String] = []
+    private var markerDrain: Task<Void, Never>?
+    /// Names the drain `markerDrain` holds, so one that `stop()` cancelled
+    /// cannot clear the slot of the drain a later `start()` made.
+    private var markerDrainGeneration = 0
+    /// How many items' refetches run at once while markers are waiting.
+    static let markerFetchWidth = 4
+    /// Told how each list refresh went and how long it took. The app's
+    /// launch timings read it; nothing in this actor depends on it.
+    private var refreshObserver: (@Sendable (ItemsScope, ItemsRefreshOutcome, Duration) -> Void)?
+
+    public func setRefreshObserver(_ observer: (@Sendable (ItemsScope, ItemsRefreshOutcome, Duration) -> Void)?) {
+        refreshObserver = observer
+    }
 
     public func setMissionRefetcher(_ refetcher: @escaping @Sendable (String) async -> Void) {
         missionRefetcher = refetcher
@@ -147,9 +221,15 @@ public actor ItemsSync {
     public init(api: any ItemsProviding, store: JournalStore,
                 markers: @escaping @Sendable () -> AsyncStream<(convoID: String, marker: ItemMarkerEvent)>,
                 connectionStates: @escaping @Sendable () -> AsyncStream<SyncConnectionState>,
-                retryBase: TimeInterval = 2) {
+                retryBase: TimeInterval = 2,
+                reconcileInterval: TimeInterval? = 6 * 60 * 60,
+                sharedMissions: (@Sendable () -> AsyncStream<SharedMissionSignal>)? = nil,
+                listPacer: RefreshPacer = RefreshPacer(interval: .seconds(30))) {
         self.api = api; self.store = store; self.markers = markers; self.connectionStates = connectionStates
+        self.listPacer = listPacer
         self.retryBase = retryBase
+        self.reconcileInterval = reconcileInterval
+        self.sharedMissions = sharedMissions
     }
 
     public func supportedStream() -> AsyncStream<Bool> {
@@ -174,21 +254,42 @@ public actor ItemsSync {
         markerTask = Task { [weak self] in
             for await (_, marker) in markers {
                 guard let self else { return }
-                await self.applyCommentTap(marker)
-                await self.refreshItem(id: marker.itemID)
+                await self.noteMarker(marker)
             }
         }
         let states = connectionStates()
         stateTask = Task { [weak self] in
             for await state in states {
                 guard let self else { return }
-                if case .running = state {
+                switch state {
+                case .catchingUp:
+                    // The socket is up, so the journal is reachable: fetch
+                    // the list now, in one request, rather than once the
+                    // replay of everything this device missed has ended.
+                    // The For you list is then current while the rest of
+                    // the catch-up is still arriving. Skipped when the list
+                    // was read moments ago (the app reads it itself on
+                    // return to the front) or the app is in the background.
+                    await self.beginCatchUp()
+                case .running:
                     // No `setSupported(true)` here: publishing "supported"
                     // before the probe would flash true→false for an old
                     // journal that 404s on GET /items. `refresh` publishes
                     // the real result once it knows it.
-                    await self.refresh(scope: .all)
+                    await self.endCatchUp()
                     await self.drainOutbox()
+                    if self.listPacer.isAppActive, await self.reconcileDue() { await self.reconcile() }
+                case .connecting, .offline:
+                    await self.leaveCatchUp()
+                }
+            }
+        }
+        if let sharedMissions {
+            let signals = sharedMissions()
+            sharedTask = Task { [weak self] in
+                for await signal in signals where signal.event == SharedMissionSignal.missionRemoved {
+                    guard let self else { return }
+                    await self.reconcile()
                 }
             }
         }
@@ -233,13 +334,21 @@ public actor ItemsSync {
     /// comment below.
     public func stop() async {
         stopped = true
-        let mt = markerTask; let st = stateTask; let rt = retryTask
-        markerTask = nil; stateTask = nil; retryTask = nil
-        mt?.cancel(); st?.cancel(); rt?.cancel()
+        let mt = markerTask; let st = stateTask; let rt = retryTask; let sh = sharedTask
+        let md = markerDrain
+        markerTask = nil; stateTask = nil; retryTask = nil; sharedTask = nil; markerDrain = nil
+        pendingMarkerIDs.removeAll()
+        mt?.cancel(); st?.cancel(); rt?.cancel(); sh?.cancel(); md?.cancel()
         let refreshes = Array(inFlightRefreshes.values)
         for task in refreshes { task.cancel() }
-        await mt?.value; await st?.value; await rt?.value
+        let reconciling = inFlightReconcile
+        reconciling?.cancel()
+        // The next session (a sign-in after this sign-out) reconciles on
+        // its first connect.
+        lastReconcileAt = nil
+        await mt?.value; await st?.value; await rt?.value; await sh?.value; await md?.value
         for task in refreshes { _ = await task.value }
+        _ = await reconciling?.value
         // No blanket `inFlightRefreshes = [:]` here: every refresh task deregisters ITSELF (see `refresh(scope:)`)
         // with no suspension before returning, so by the time its `.value`
         // above has resumed, its own entry is already gone — the wipe was
@@ -279,7 +388,9 @@ public actor ItemsSync {
         // not delete that newer registration on its way out.
         var run: Task<ItemsRefreshOutcome, Never>!
         run = Task { [self] in
+            let started = ContinuousClock.now
             let outcome = await refreshOnce(scope: scope)
+            refreshObserver?(scope, outcome, ContinuousClock.now - started)
             // Deregistered here, with no suspension between the last line
             // of the run and the removal — same discipline as
             // `refreshItem`, so a joiner can never await a task that has
@@ -424,6 +535,261 @@ public actor ItemsSync {
         }
     }
 
+    /// Whether a reconnect should also reconcile: never with no interval,
+    /// always for the first connect of a session, then once per interval.
+    func reconcileDue(now: Date = Date()) -> Bool {
+        guard let reconcileInterval, !stopped else { return false }
+        guard let last = lastReconcileAt else { return true }
+        return now.timeIntervalSince(last) >= reconcileInterval
+    }
+
+    /// Removes cached items the journal no longer serves to this user —
+    /// above all the items of a mission another person shared, once that
+    /// share ends or the contact is removed. The since-watermark refresh
+    /// only ever adds and updates rows, so without this they would stay on
+    /// the device for good.
+    ///
+    /// Reads the complete lists (`GET /items` and `GET /items?scope=shared`,
+    /// every page, no watermark). A cached row in neither list is only a
+    /// CANDIDATE: it is fetched on its own, and removed only when the
+    /// journal answers 404 for it — which keeps a row that merely moved
+    /// between pages while the lists were read (they page by `updated_at`,
+    /// and an item updated mid-pass can slip past the cursor). Nothing is
+    /// removed when either list fails, comes back truncated, or the pass is
+    /// stopped; a row with an outbox entry, one refreshed during the pass,
+    /// and one stamped close to the pass's start are always kept.
+    @discardableResult
+    public func reconcile() async -> ItemsRefreshOutcome {
+        if let running = inFlightReconcile {
+            reconcileAgain = true
+            return await running.value
+        }
+        var run: Task<ItemsRefreshOutcome, Never>!
+        run = Task { [self] in
+            var outcome = await reconcileOnce()
+            while reconcileAgain, outcome != .stopped {
+                reconcileAgain = false
+                outcome = await reconcileOnce()
+            }
+            reconcileAgain = false
+            if inFlightReconcile == run { inFlightReconcile = nil }
+            return outcome
+        }
+        inFlightReconcile = run
+        return await run.value
+    }
+
+    /// Every id a complete list holds, or `nil` when the list was cut
+    /// short (a repeated cursor or the page cap): a partial list is never
+    /// grounds to remove anything. Rows of the user's own list are written
+    /// as they arrive, exactly as a refresh writes them; the shared list
+    /// only answers "still readable", since this pass must not add other
+    /// people's items to the tracker.
+    private func completeListIDs(shared: Bool) async throws -> Set<String>? {
+        var query = ItemsListQuery()
+        query.limit = 500
+        query.sort = .updated
+        query.shared = shared
+        var ids: Set<String> = []
+        var seenCursors: Set<String> = []
+        for _ in 0..<Self.maxPages {
+            let page = try await api.listItems(query)
+            try Task.checkCancellation()
+            guard !stopped else { throw CancellationError() }
+            if !shared { try store.upsertItems(page.items) }
+            ids.formUnion(page.items.map(\.id))
+            guard let cursor = page.nextCursor else { return ids }
+            guard seenCursors.insert(cursor).inserted else {
+                Self.logger.error("reconcile: nextCursor repeated (\(cursor, privacy: .public)) — not removing anything")
+                return nil
+            }
+            query.cursor = cursor
+        }
+        Self.logger.error("reconcile: hit \(Self.maxPages, privacy: .public)-page cap — not removing anything")
+        return nil
+    }
+
+    private func reconcileOnce() async -> ItemsRefreshOutcome {
+        guard !stopped, !Task.isCancelled else { return .stopped }
+        guard isSupported else { return .unsupported }
+        let startedAt = Date()
+        refreshedSinceReconcileStart.removeAll()
+        do {
+            guard let own = try await completeListIDs(shared: false),
+                  let shared = try await completeListIDs(shared: true) else {
+                return .failed(ItemsRefreshFailure(message: "The item list was incomplete."))
+            }
+            let cached = try store.itemUpdatedAts()
+            let pending = try store.itemOutboxItemIDs()
+            let recent = startedAt.addingTimeInterval(-Self.reconcileRecentWindow)
+            var candidates = cached
+                .filter { id, stamp in !own.contains(id) && !shared.contains(id) && !pending.contains(id) && stamp < recent }
+                .map(\.key).sorted()
+            if candidates.count > Self.maxReconcileChecks {
+                Self.logger.notice("reconcile: \(candidates.count, privacy: .public) candidates, checking the first \(Self.maxReconcileChecks, privacy: .public)")
+                candidates = Array(candidates.prefix(Self.maxReconcileChecks))
+            }
+            var gone: [String] = []
+            var checkFailure: (any Error)?
+            for id in candidates {
+                do {
+                    let r = try await api.item(id: id)
+                    guard !stopped, !Task.isCancelled else { return .stopped }
+                    try store.upsertItems([r.item])
+                    try store.replaceComments(itemID: id, r.comments)
+                } catch JournalAPIError.notFound {
+                    gone.append(id)
+                } catch {
+                    // Offline or failing: stop asking. What was already
+                    // answered 404 is still definitely gone.
+                    checkFailure = error
+                    break
+                }
+            }
+            guard !stopped, !Task.isCancelled else { return .stopped }
+            let doomed = gone.filter { !refreshedSinceReconcileStart.contains($0) }
+            let removed = try store.deleteItems(ids: doomed)
+            if !removed.isEmpty {
+                Self.logger.notice("reconcile: removed \(removed.count, privacy: .public) item(s) no longer readable")
+            }
+            if let checkFailure {
+                Self.logger.warning("reconcile check failed: \(checkFailure.localizedDescription, privacy: .public)")
+                return .failed(ItemsRefreshFailure(checkFailure))
+            }
+            lastReconcileAt = Date()
+            return .succeeded
+        } catch is CancellationError {
+            return .stopped
+        } catch {
+            guard !stopped, !Task.isCancelled else { return .stopped }
+            Self.logger.warning("reconcile failed: \(error.localizedDescription, privacy: .public)")
+            return .failed(ItemsRefreshFailure(error))
+        }
+    }
+
+    /// One marker off the socket: its tap is applied at once, and its item
+    /// joins the refetch queue unless it is already waiting there.
+    private func beginCatchUp() async {
+        catchingUp = true
+        guard listPacer.take() else { return }
+        await refreshList()
+    }
+
+    /// The catch-up ended. The list is re-read if an item changed during
+    /// it (its markers were not fetched one by one), or if nothing read it
+    /// recently: a socket that was already caught up never catches up.
+    private func endCatchUp() async {
+        catchingUp = false
+        if listChanged {
+            _ = listPacer.take(changed: true)
+            await readDeferredChanges()
+        } else if listPacer.take() {
+            await refreshList()
+        }
+    }
+
+    private func leaveCatchUp() async {
+        catchingUp = false
+    }
+
+    @discardableResult
+    private func refreshList() async -> ItemsRefreshOutcome {
+        let outcome = await refresh(scope: .all)
+        if case .failed = outcome { listPacer.reset() }
+        return outcome
+    }
+
+    /// Reads the list for the markers that were not fetched one by one,
+    /// then tells open item pages which of their items changed. Never joins
+    /// a read already in flight: that one may have reached the journal
+    /// before the markers' changes did.
+    private func readDeferredChanges() async {
+        listChanged = false
+        let ids = deferredItemIDs
+        let missionsBefore = deferredItemMissionIDs
+        deferredItemIDs.removeAll()
+        deferredItemMissionIDs.removeAll()
+        if let running = inFlightRefreshes[.all] { _ = await running.value }
+        switch await refreshList() {
+        case .succeeded:
+            guard !ids.isEmpty else { return }
+            for watcher in deferredWatchers.values { watcher.yield(ids) }
+            // A mission's counts (needs you, open items) follow its items:
+            // refetch, once each, every mission the changed items belong
+            // to now or belonged to before.
+            let missions = ids.compactMap { try? store.item(id: $0)?.missionID }
+            refetchMissions(missionsBefore.union(missions))
+        case .failed, .stopped:
+            // Still owed: the next catch-up's end or return to the front.
+            listChanged = true
+            deferredItemIDs.formUnion(ids)
+            deferredItemMissionIDs.formUnion(missionsBefore)
+        case .unsupported:
+            break
+        }
+    }
+
+    /// The ids of items that changed while the cache was kept current by
+    /// list reads alone (during a catch-up, or in the background), each
+    /// time a list read has covered them. An open item page whose id is in
+    /// one refetches its thread.
+    public func deferredItemsRead() -> AsyncStream<Set<String>> {
+        // Unbounded: each set is the only record of the items it names, and a
+        // page busy refetching must still see every one of them afterwards.
+        AsyncStream(bufferingPolicy: .unbounded) { c in
+            let id = UUID()
+            deferredWatchers[id] = c
+            c.onTermination = { _ in Task { await self.dropDeferredWatcher(id) } }
+        }
+    }
+
+    private func dropDeferredWatcher(_ id: UUID) {
+        deferredWatchers.removeValue(forKey: id)
+    }
+
+    /// The app came back to the front: For you first, one request for what
+    /// changed in the tracker, sent before the socket has been checked. The
+    /// reconnect that follows does not read the list again.
+    public func refreshOnReturn() async {
+        _ = listPacer.take(changed: true)
+        await readDeferredChanges()
+    }
+
+    private func noteMarker(_ marker: ItemMarkerEvent) {
+        guard !stopped else { return }
+        applyCommentTap(marker)
+        // Replayed in a catch-up, or landed in the background: the list
+        // re-read when the catch-up ends covers every such item in one
+        // request, where fetching each would send one per event.
+        if catchingUp || !listPacer.isAppActive {
+            listChanged = true
+            deferredItemIDs.insert(marker.itemID)
+            if let missionID = (try? store.item(id: marker.itemID))?.missionID {
+                deferredItemMissionIDs.insert(missionID)
+            }
+            return
+        }
+        if !pendingMarkerIDs.contains(marker.itemID) { pendingMarkerIDs.append(marker.itemID) }
+        guard markerDrain == nil else { return }
+        markerDrainGeneration += 1
+        let generation = markerDrainGeneration
+        markerDrain = Task { [weak self] in await self?.drainMarkers(generation: generation) }
+    }
+
+    /// Refetches the items whose markers are waiting, a few at a time. An
+    /// item marked again while its refetch runs is queued again, so the
+    /// last fetch of an item always starts after its last marker.
+    private func drainMarkers(generation: Int) async {
+        while !pendingMarkerIDs.isEmpty, !stopped, !Task.isCancelled {
+            let batch = Array(pendingMarkerIDs.prefix(Self.markerFetchWidth))
+            pendingMarkerIDs.removeFirst(batch.count)
+            await withTaskGroup(of: Void.self) { group in
+                for id in batch { group.addTask { await self.refreshItem(id: id) } }
+            }
+        }
+        if markerDrainGeneration == generation { markerDrain = nil }
+    }
+
     public func refreshItem(id: String) async {
         if let running = inFlightRefetches[id] {
             refetchAgain.insert(id)
@@ -456,6 +822,7 @@ public actor ItemsSync {
             guard !stopped else { return }
             try store.upsertItems([r.item])
             try store.replaceComments(itemID: id, r.comments)
+            refreshedSinceReconcileStart.insert(id)
             setSupported(true)
             refetchMissions(Set([previousMissionID, r.item.missionID].compactMap { $0 }))
         } catch {
@@ -469,10 +836,14 @@ public actor ItemsSync {
     /// (comment-actions contract, 2026-10-04). The refetch every marker
     /// triggers still follows and stays the authority.
     private func applyCommentTap(_ marker: ItemMarkerEvent) {
-        guard !stopped, marker.action == .commented, let tap = marker.comment,
-              let label = tap.action, let asking = tap.replyTo else { return }
+        guard !stopped, marker.action == .commented, let tap = marker.comment, let asking = tap.replyTo else { return }
         do {
-            try store.markCommentActionChosen(itemID: marker.itemID, commentID: asking, label: label)
+            // A multi-select answer names every label it ticked.
+            if !tap.selected.isEmpty {
+                try store.markCommentSelectionChosen(itemID: marker.itemID, commentID: asking, labels: tap.selected)
+            } else if let label = tap.action {
+                try store.markCommentActionChosen(itemID: marker.itemID, commentID: asking, label: label)
+            }
         } catch {
             Self.logger.warning("marking comment \(asking, privacy: .public) chosen failed: \(error.localizedDescription, privacy: .public)")
         }
@@ -480,7 +851,13 @@ public actor ItemsSync {
 
     /// `action` and `replyTo` are optional so rows queued by a build that
     /// predates item (or comment) action buttons still decode.
-    private struct CommentPayload: Codable { var body: String; var attachments: [TrackerAttachment]; var action: String?; var replyTo: String? }
+    /// `replaces` (an edited resend's cancelled original) likewise.
+    /// `selected` (a multi-select answer's ticked labels) likewise; a row
+    /// carries it or `action`, never both.
+    private struct CommentPayload: Codable {
+        var body: String; var attachments: [TrackerAttachment]; var action: String?; var replyTo: String?; var replaces: String?
+        var selected: [String]?
+    }
     /// Only the fields the apps-side create flow currently needs.
     /// `labels`/`links`/`awaiting`/`position`/`supersedes` are deliberately
     /// not round-tripped through the outbox — `enqueueCreate` never
@@ -500,13 +877,39 @@ public actor ItemsSync {
         await drainOutbox()
     }
 
+    /// Queues a multi-select answer — the ticked labels, `replyTo` naming
+    /// the asking comment (`nil` for the item's own question) — through the
+    /// same outbox as a tap, and drains it. `body` is what the thread shows
+    /// for the answer while it waits.
+    public func enqueueSelection(itemID: String, localID: String, selected: [String], body: String, replyTo: String?) async {
+        guard !stopped, !selected.isEmpty else { return }
+        let payload = (try? String(data: JSONEncoder().encode(CommentPayload(body: body, attachments: [], action: nil, replyTo: replyTo,
+                                                                             replaces: nil, selected: selected)),
+                                   encoding: .utf8)) ?? "{}"
+        do {
+            try store.itemOutboxInsert([ItemOutboxRecord(localID: localID, itemID: itemID, op: "comment", payloadJSON: payload,
+                                                          createdAt: Int64(Date().timeIntervalSince1970 * 1000), attempts: 0, lastError: nil)])
+        } catch {
+            Self.logger.error("enqueueSelection insert failed for \(localID, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        await drainOutbox()
+    }
+
     /// `enqueueComment` without waiting for delivery — see the protocol
     /// requirement. Same stopped guard (fix wave, item I3); the drain is
     /// kicked in the background, as `enqueueCreate` does.
     @discardableResult
     public func queueComment(itemID: String, localID: String, body: String, attachments: [TrackerAttachment]) async -> Bool {
+        await queueComment(itemID: itemID, localID: localID, body: body, attachments: attachments, replaces: nil)
+    }
+
+    /// `queueComment` for an edited resend: `replaces` is the cancelled
+    /// reply it stands in for, and rides the outbox row to the POST.
+    @discardableResult
+    public func queueComment(itemID: String, localID: String, body: String, attachments: [TrackerAttachment], replaces: String?) async -> Bool {
         guard !stopped else { return false }
-        guard insertCommentRow(itemID: itemID, localID: localID, body: body, attachments: attachments, action: nil) else { return false }
+        guard insertCommentRow(itemID: itemID, localID: localID, body: body, attachments: attachments, action: nil, replaces: replaces) else { return false }
         Task { [weak self] in await self?.drainOutbox() }
         return true
     }
@@ -533,15 +936,17 @@ public actor ItemsSync {
     }
 
     @discardableResult
-    private func insertCommentRow(itemID: String, localID: String, body: String, attachments: [TrackerAttachment], action: String?, replyTo: String? = nil) -> Bool {
+    private func insertCommentRow(itemID: String, localID: String, body: String, attachments: [TrackerAttachment], action: String?, replyTo: String? = nil, replaces: String? = nil) -> Bool {
         // One timestamp for every part: the outbox orders by time, then
         // local id, and the parts' ids sort in order and together, so no
         // other reply queued in the same instant can land between them.
         let now = Int64(Date().timeIntervalSince1970 * 1000)
         let rows = Self.commentBatches(localID: localID, body: body, attachments: attachments, action: action, replyTo: replyTo)
             .map { batch in
+                // Only the reply's first part stands in for the original.
                 let payload = (try? String(data: JSONEncoder().encode(CommentPayload(body: batch.body, attachments: batch.attachments,
-                                                                                     action: batch.action, replyTo: batch.replyTo)),
+                                                                                     action: batch.action, replyTo: batch.replyTo,
+                                                                                     replaces: batch.localID == localID ? replaces : nil)),
                                            encoding: .utf8)) ?? "{}"
                 return ItemOutboxRecord(localID: batch.localID, itemID: itemID, op: "comment", payloadJSON: payload,
                                         createdAt: now, attempts: 0, lastError: nil)
@@ -714,6 +1119,16 @@ public actor ItemsSync {
             return .pause
         case .conflict:
             return .poison
+        case .approvalRequired, .approvalInvalid:
+            // A tap the journal will not take unsigned (the item became
+            // step-up, or the account got a key, after it was queued):
+            // refused for good, with the reason shown, so the person can
+            // tap again and sign.
+            return .poison
+        case .accountLocked:
+            // The whole account is locked: nothing is wrong with the row.
+            // Leave it queued until the lock is cleared.
+            return .pause
         case .notFound:
             // The journal never deletes items server-side (fix round 2,
             // IMPORTANT #3b) — a 404 on a write is far likelier "this
@@ -732,7 +1147,8 @@ public actor ItemsSync {
 
     /// What a refused reply's row says about why it didn't send: a known
     /// refusal in words, the journal's own words when it gives them (its
-    /// `message`), otherwise the status.
+    /// `message`), otherwise the status. The For you list shows it too,
+    /// when a tap on one of its rows is refused.
     static func rejectionReason(for error: Error) -> String {
         switch error as? JournalAPIError {
         case .http(_, "too_many_attachments"):
@@ -742,8 +1158,18 @@ public actor ItemsSync {
         case .http(let status, let message):
             let detail = message.isEmpty || message == "bad_request" ? "" : ": \(message)"
             return "The journal refused this reply (error \(status)\(detail))."
+        case .conflict(let message?) where !message.isEmpty:
+            // The journal's own sentence, whole: "Already answered: this
+            // request was approved." on a stale tap on a consent ask.
+            return message
         case .conflict:
             return "The journal refused this reply: it conflicts with the item's current state."
+        case .approvalRequired:
+            return "This answer needs a signature from your approval key. Tap the button again to approve it."
+        case .approvalInvalid(let reason):
+            return JournalAPIError.approvalInvalidText(reason)
+        case .accountLocked:
+            return "This account is locked."
         default:
             return "The journal refused this reply: \(error.localizedDescription)"
         }
@@ -769,10 +1195,13 @@ public actor ItemsSync {
     /// same idempotency key is safe to reuse — the journal checks the
     /// action before it inserts, so the rejected request stored nothing
     /// under that key (matron-journal `addComment`).
-    private func postComment(itemID: String, payload p: CommentPayload, idempotencyKey: String) async throws -> (item: TrackerItem, comment: TrackerComment) {
+    private func postComment(itemID: String, payload p: CommentPayload, idempotencyKey: String) async throws -> (item: TrackerItem, comment: TrackerComment?) {
         do {
-            return try await api.commentItem(id: itemID, body: p.body, attachments: p.attachments, action: p.action, replyTo: p.replyTo, idempotencyKey: idempotencyKey)
-        } catch JournalAPIError.http(status: 400, message: "unknown_action") where p.action != nil && !stopped {
+            if let selected = p.selected, !selected.isEmpty {
+                return try await api.answerItem(id: itemID, selected: selected, body: p.body, replyTo: p.replyTo, idempotencyKey: idempotencyKey)
+            }
+            return try await api.commentItem(id: itemID, body: p.body, attachments: p.attachments, action: p.action, replyTo: p.replyTo, replaces: p.replaces, idempotencyKey: idempotencyKey)
+        } catch JournalAPIError.http(status: 400, message: "unknown_action") where (p.action != nil || p.selected?.isEmpty == false) && !stopped {
             Self.logger.notice("outbox row \(idempotencyKey, privacy: .public): action no longer offered — re-sending as a typed reply")
             return try await api.commentItem(id: itemID, body: p.body, attachments: p.attachments, action: nil, replyTo: nil, idempotencyKey: idempotencyKey)
         }

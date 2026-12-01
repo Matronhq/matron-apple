@@ -1,6 +1,7 @@
 import SwiftUI
 import MatronJournal
 import MatronModels
+import MatronStorage
 import MatronViewModels
 import MatronDesignSystem
 
@@ -12,7 +13,7 @@ struct MatronMacApp: App {
     /// installs the shared `MacNotificationHandler` as the
     /// `UNUserNotificationCenter` delegate so taps surface from launch.
     /// Task 12 wires the delegate's `registerDeviceToken` callback
-    /// directly to the journal `PushService` — see the push `.task`
+    /// directly to `JournalPushService` — see the push `.task`
     /// below and iOS `MatronApp` for the parallel wiring.
     @NSApplicationDelegateAdaptor(MatronMacAppDelegate.self) private var appDelegate
     /// Global voice-note hotkey (Settings → Device → Voice note key): the
@@ -26,11 +27,24 @@ struct MatronMacApp: App {
     /// The one voice-note recording: above every window and
     /// page, so a note carries on while the user browses conversations,
     /// items and projects, and is sent where it began.
-    @State private var voiceNotes = VoiceNoteSession()
+    @State private var voiceNotes = UnsentStorage.makeVoiceNoteSession()
 
     @State private var dependencies = AppDependencies()
     @State private var session: UserSession?
+    /// The socket lifecycle outlives any one window: closing the last window
+    /// leaves the app running, and the socket must still close after the
+    /// grace (it is dropped with the session, in `tearDownSession`).
+    @State private var syncLifecycle: MacSyncLifecycle?
     @State private var bootstrapDone = false
+    /// The Settings pane shown; its label names it.
+    #if DEBUG
+    @State private var settingsTab = DebugSnapshot.settingsTab ?? "General"
+    #else
+    @State private var settingsTab = "General"
+    #endif
+    /// The session the server revoked, while the sign-in screen it led to is
+    /// showing: drives that screen's notice and prefilled fields.
+    @State private var revokedSession: UserSession?
     /// In-app appearance override (System/Light/Dark). Written by the
     /// AppearancePicker in Settings → Device; applied to `NSApp.appearance`
     /// (below) rather than per-window so the Settings scene, alerts, and
@@ -64,6 +78,12 @@ struct MatronMacApp: App {
         // (category `main-stall`) and the file log, so a "feels sluggish"
         // report can be read back instead of reproduced.
         MainThreadStallMonitor.shared.start()
+        // Before the first window opens and before any `@AppStorage`
+        // observes the domain: drop window frames saved under per-build
+        // SwiftUI type names (see `StaleAutosaveKeys`).
+        StaleAutosaveKeys.pruneAtLaunch()
+        // Once per install: drop what the Matrix-based builds left behind.
+        LegacyMatrixDataCleanup.runOnceAtLaunch()
         // Live updates to the window's lists wait while anything scrolls.
         MacLiveScrollHold.shared.install(gate: .shared)
         #if DEBUG
@@ -73,7 +93,10 @@ struct MatronMacApp: App {
     }
 
     var body: some Scene {
-        WindowGroup {
+        // The id names the window's saved frame ("main-AppWindow-1").
+        // Without one, SwiftUI names it after the root view's type, which
+        // changes with every build and left a 2.3 KB key behind each time.
+        WindowGroup(id: "main") {
             Group {
                 if !bootstrapDone {
                     ProgressView("Loading…")
@@ -93,17 +116,22 @@ struct MatronMacApp: App {
                         viewModel: ChatListViewModel(chat: dependencies.chatService(for: session), gate: .shared),
                         onSignOut: { signOut(activeSession: session) }
                     )
-                    .frame(minWidth: 800, minHeight: 600)
+                    .accountLocked(dependencies, session: session, onSignOut: { signOut(activeSession: session) })
+                    // Answers the window's size probes itself, so they do
+                    // not measure the whole split view (WindowRootFrame).
+                    .windowRootFrame(minSize: CGSize(width: 800, height: 600),
+                                     idealSize: CGSize(width: 1280, height: 860))
                     .environment(\.appDependencies, dependencies)
                     .environment(\.currentSession, session)
-                    .task { try? await dependencies.syncService(for: session).start() }
+                    // No `beginSync()` here: `MacSyncLifecycle` is the only
+                    // thing that starts and stops sync on the Mac, so a
+                    // window mounting cannot start a socket the lifecycle
+                    // does not know about.
                     // Push pipeline: request permission, register for
                     // remote notifications, and wire the delegate's
                     // device-token callback straight to the journal
-                    // server's `/push/register` endpoint (no client-
-                    // provider / pusher-base dance needed — that was
-                    // Matrix-SDK-only machinery Task 12 drops). Mirrors
-                    // iOS `MatronApp`'s push `.task`.
+                    // server's `/push/register` endpoint. Mirrors iOS
+                    // `MatronApp`'s push `.task`.
                     .task(id: session.userID) {
                         let pushService = dependencies.pushService(for: session)
                         appDelegate.registerDeviceToken = { token in
@@ -119,7 +147,7 @@ struct MatronMacApp: App {
                     // while inactive. `NSApplication.didBecomeActiveNotification`
                     // is the Mac equivalent of iOS's `scenePhase == .active`.
                     .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                        Task { await (dependencies.syncService(for: session) as? JournalSyncEngine)?.nudge() }
+                        Task { await dependencies.syncEngine(for: session).nudge() }
                         Task(priority: .utility) {
                             await dependencies.journalMaintenance(for: session).runIfDue()
                         }
@@ -179,28 +207,39 @@ struct MatronMacApp: App {
                         dependencies.seenTracker(for: session).setActive(NSApp.isActive && !locked)
                     }
                     .environment(\.appLockController, appLock)
-                    // App Nap suppression: an idle/unfocused Mac app gets its
-                    // timers and runloop throttled, which freezes the journal
-                    // engine's ping watchdog and backoff sleeper — a silently
-                    // dropped socket is then neither detected nor reconnected,
-                    // and the chat list sits stale until the user clicks the
-                    // window. Holding a `.background` activity for the
-                    // lifetime of the signed-in session opts the process out
-                    // of App Nap (lowest-impact option: it doesn't block
-                    // display or system sleep).
+                    // Socket lifecycle: `MacSyncLifecycle` owns sync. The
+                    // socket opens as the app starts to come forward and
+                    // closes shortly after nothing can be seen (or at once on
+                    // sleep); a voice note in flight keeps it open. While it
+                    // is open with no window on screen, a scoped activity
+                    // keeps App Nap off the engine's timers, so a dropped
+                    // socket is still noticed; with it closed the Mac may idle.
                     .task(id: session.userID) {
-                        let token = ProcessInfo.processInfo.beginActivity(
-                            options: .background,
-                            reason: "Matron keeps a live sync connection while signed in")
-                        defer { ProcessInfo.processInfo.endActivity(token) }
-                        while !Task.isCancelled {
-                            try? await Task.sleep(for: .seconds(3600))
-                        }
+                        // Failed voice notes an earlier launch kept, with
+                        // Retry.
+                        voiceNotes.restoreSavedFailures(resolveDeliver: dependencies.voiceNoteDeliverer(for: session))
+                        // One per session, whichever window mounts first.
+                        guard syncLifecycle?.userID != session.userID else { return }
+                        syncLifecycle?.stop()
+                        // The lifecycle watches the voice notes itself, so a
+                        // note that ends with no window open still releases
+                        // the socket.
+                        let notes = voiceNotes
+                        let lifecycle = MacSyncLifecycle(
+                            userID: session.userID,
+                            engine: dependencies.syncEngine(for: session),
+                            voiceNoteBusy: { notes.isRecording || notes.isStarting || notes.isSending })
+                        syncLifecycle = lifecycle
+                        lifecycle.start()
                     }
                 } else {
                     let linkViewModel = LinkSignInViewModel(auth: dependencies.auth, deviceDisplayName: "Matron Mac")
                     MacSignInView(
-                        viewModel: SignInViewModel(auth: dependencies.auth, deviceDisplayName: "Matron Mac"),
+                        viewModel: revokedSession.map {
+                            SignInViewModel(auth: dependencies.auth, deviceDisplayName: "Matron Mac", signedOutRemotely: $0,
+                                            accountLocked: dependencies.accountLock.isLocked,
+                                            unlockAnswerLost: AppDependencies.pendingUnlock(for: $0).isPending)
+                        } ?? SignInViewModel(auth: dependencies.auth, deviceDisplayName: "Matron Mac"),
                         linkViewModel: linkViewModel,
                         rendezvousViewModel: RendezvousSignInViewModel(relay: RelayClient(), link: linkViewModel),
                         onSignedIn: { session in
@@ -217,6 +256,9 @@ struct MatronMacApp: App {
                             Task {
                                 await dependencies.awaitPendingTeardown()
                                 await dependencies.wipeLocalDataForFreshLogin()
+                                self.revokedSession = nil
+                                dependencies.accountLock.cleared()
+                                AppDependencies.pendingUnlock(for: session).clear()
                                 self.session = session
                             }
                         }
@@ -241,11 +283,15 @@ struct MatronMacApp: App {
                     // record and send into the last chat. A live note
                     // stops here, from any page, and goes where it began.
                     switch VoiceNoteHotkeyRoute.resolve(isRecording: voiceNotes.isRecording,
+                                                        isStarting: voiceNotes.isStarting,
                                                         hasComposer: voiceBus.hasActiveComposer,
                                                         isLocked: appLock.isLocked) {
                     case .stopAndSend:
                         voiceNotes.stopAndSend()
                         VoiceNoteCommandBus.playStopSound()
+                    case .cancelStart:
+                        voiceNotes.cancel()
+                        VoiceNoteCommandBus.playCancelSound()
                     case .startInComposer:
                         voiceBus.press()
                     case .refuse:
@@ -257,10 +303,17 @@ struct MatronMacApp: App {
             }
             .onChange(of: voiceNotes.recordingStart) { _, start in
                 if let start {
-                    voicePanel.show(start: start, hotkey: VoiceNoteHotkeyKey(rawValue: voiceHotkeyRaw) ?? .default)
+                    voicePanel.show(start: start, hotkey: VoiceNoteHotkeyKey(rawValue: voiceHotkeyRaw) ?? .default,
+                                    microphone: voiceNotes.recorder.microphone?.name)
                 } else {
                     voicePanel.hide()
                 }
+            }
+            // A microphone picked mid-note: the panel names the new one.
+            .onChange(of: voiceNotes.recorder.microphone?.name) { _, name in
+                guard let start = voiceNotes.recordingStart else { return }
+                voicePanel.show(start: start, hotkey: VoiceNoteHotkeyKey(rawValue: voiceHotkeyRaw) ?? .default,
+                                microphone: name)
             }
             // Gated on a live session: pre-bootstrap and the sign-in view
             // hold nothing worth hiding, and a cold-launch lock would
@@ -274,7 +327,15 @@ struct MatronMacApp: App {
             // (universal links): kept until a signed-in window takes them.
             // An open window takes the event rather than SwiftUI opening a
             // new one for it.
-            .onOpenURL { IncomingTrackerLinks.shared.receive($0) }
+            .onOpenURL { url in
+                // An invite link for a contact on another Matron opens its
+                // sheet; anything else may be a shareable tracker link.
+                if !IncomingInviteLinks.shared.receive(url) { IncomingTrackerLinks.shared.receive(url) }
+            }
+            // Any link tapped in SwiftUI text below goes through the app's
+            // link policy, even where a view forgot `inAppLinks()`: only web
+            // and email links reach the OS.
+            .inAppLinks()
             .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
         }
         .windowResizability(.contentMinSize)
@@ -290,46 +351,53 @@ struct MatronMacApp: App {
         // for the keyboard shortcuts and notification names.
         .commands { ChatCommands() }
 
-        // Settings (⌘,), three tabs:
-        // - General: read-only account summary + appearance + the default
-        //   model and effort for new chats + Sign Out —
-        //   see `MacDeviceSettingsView` for the Task 12 rationale.
-        // - Devices: the journal device roster + agent pairing (journal
-        //   PR #19 spec). Self-revocation routes through the same
-        //   `signOut` as the button on the General tab.
-        // - Link a Device: show-QR flow so a second device can sign in
-        //   without retyping credentials (Task 6 of the QR device-link
-        //   plan). Mac only shows codes — see `MacDeviceLinkView`.
+        // Settings (⌘,), seven macOS-style panes. Each section keeps the name
+        // it has on iOS and the web; the grouping follows iOS, where Devices
+        // already holds Link a Device and Agent Chats sits beside it.
+        // - General: appearance, the voice note key, the defaults for new
+        //   chats and auto-archive.
+        // - Account: the account summary, Security, Privacy (app lock) and
+        //   Sign Out — see `MacAccountSettingsPane`.
+        // - Coordinator: the Coordinator conversation, pinned chats, For you
+        //   and the agent chat requests still waiting on a decision.
         // - Notifications: what may push (journal spec 2026-10-01) — the
         //   mode, the event switches, this Mac's own level, and the
         //   per-conversation overrides.
-        // - Agent Chats: requests from one agent to talk to another that are
-        //   still waiting on a decision.
+        // - Devices: the journal device roster + agent pairing (journal
+        //   PR #19 spec), and "Link a Device…", the show-QR flow so a second
+        //   device can sign in without retyping credentials. Self-revocation
+        //   routes through the same `signOut` as the Account pane's button.
+        // - People: contacts, and invite links for contacts on other
+        //   journals (make one, withdraw it, open someone else's).
+        // - Advanced: the AppKit view switches and the store's numbers.
         Settings {
             Group {
                 if let session {
-                    TabView {
-                        MacDeviceSettingsView(session: session, onSignOut: { signOut(activeSession: session) }, deps: dependencies)
-                            .tabItem { Label("General", systemImage: "gearshape") }
+                    TabView(selection: $settingsTab) {
+                        MacGeneralSettingsPane(session: session, deps: dependencies)
+                            .tabItem { Label("General", systemImage: "gearshape") }.tag("General")
+                        MacAccountSettingsPane(session: session, deps: dependencies,
+                                               onSignOut: { signOut(activeSession: session) })
+                            .tabItem { Label("Account", systemImage: "person.crop.circle") }.tag("Account")
                             .environment(\.appLockController, appLock)
-                        MacDevicesView(
-                            api: dependencies.devicesService(for: session),
-                            boxDefaultsUpdates: dependencies.boxDefaultsUpdates(for: session),
-                            onSelfRevoked: { signOut(activeSession: session) }
-                        )
-                        .tabItem { Label("Devices", systemImage: "laptopcomputer.and.iphone") }
-                        MacDeviceLinkView(
-                            api: dependencies.deviceLinkService(for: session),
-                            serverURL: session.homeserverURL
-                        )
-                        .tabItem { Label("Link a Device", systemImage: "qrcode") }
+                        MacCoordinatorSettingsPane(session: session, deps: dependencies)
+                            .tabItem { Label("Coordinator", systemImage: "sparkles") }.tag("Coordinator")
                         MacNotificationSettingsView(store: dependencies.notifySettings(for: session)) { id in
                             let stored = (try? dependencies.journalStore(for: session).conversation(id: id))?.title ?? ""
                             return stored.isEmpty ? id : stored
                         }
-                        .tabItem { Label("Notifications", systemImage: "bell.badge") }
-                        MacAgentChatView(api: dependencies.agentChatService(for: session))
-                            .tabItem { Label("Agent Chats", systemImage: "person.2.wave.2") }
+                        .tabItem { Label("Notifications", systemImage: "bell.badge") }.tag("Notifications")
+                        MacDevicesView(
+                            api: dependencies.devicesService(for: session),
+                            boxDefaultsUpdates: dependencies.boxDefaultsUpdates(for: session),
+                            deviceLink: (dependencies.deviceLinkService(for: session), session.homeserverURL),
+                            onSelfRevoked: { signOut(activeSession: session) }
+                        )
+                        .tabItem { Label("Devices", systemImage: "laptopcomputer.and.iphone") }.tag("Devices")
+                        MacPeopleSettingsPane(api: dependencies.contactsService(for: session))
+                            .tabItem { Label("People", systemImage: "person.2.circle") }.tag("People")
+                        MacAdvancedSettingsPane(session: session, deps: dependencies)
+                            .tabItem { Label("Advanced", systemImage: "gearshape.2") }.tag("Advanced")
                     }
                 } else {
                     Text("Sign in to view settings.")
@@ -337,6 +405,9 @@ struct MatronMacApp: App {
                         .frame(width: 420, height: 200)
                 }
             }
+            // Every sign-out path clears `session`; the window closes then
+            // instead of lingering over the sign-in screen.
+            .closesOnSignOut(isSignedIn: session != nil)
             // Settings is its own window: without this overlay, ⌘, while
             // locked would expose account details — and the Privacy toggle
             // that turns the lock off.
@@ -348,12 +419,17 @@ struct MatronMacApp: App {
         }
     }
 
-    /// Restores any persisted journal session (file-backed, keyed
-    /// `"matron.journal.session"`); a first launch after this task simply
-    /// finds no session and falls through to the sign-in view. No
-    /// migration from the old Matrix-SDK session store.
+    /// Restores any persisted journal session (Keychain-backed, keyed
+    /// `"matron.journal.session"`); a first launch finds no session and
+    /// falls through to the sign-in view.
     private func bootstrap() async {
-        session = try? await dependencies.auth.restoreSession()
+        // Before any session is published: a restored session whose device
+        // was signed out elsewhere is refused on its first connect.
+        dependencies.onCredentialsRevoked = { revoked in signOutRemotely(revoked) }
+        let restored = try? await dependencies.auth.restoreSession()
+        // Never publish an account a revoke has just signed out.
+        let wasRevoked = restored.map { restored in revokedSession.map { restored.isSameSignIn(as: $0) } ?? false } ?? false
+        session = wasRevoked ? nil : restored
         bootstrapDone = true
     }
 
@@ -368,6 +444,33 @@ struct MatronMacApp: App {
         // queued outbox) from the menu bar (bugbot "Menu sign-out bypasses
         // lock"). Unlock first, then sign out.
         guard !appLock.isLocked else { return }
+        revokedSession = nil
+        tearDownSession()
+    }
+
+    /// The server revoked this device's credentials (signed out from another
+    /// device): run the same sign-out as the menu and Settings and land on
+    /// the sign-in screen with the reason. Unlike the user's own sign-out
+    /// this does not wait for the app lock — the session is already gone
+    /// server-side, and what the wipe removes is exactly what the lock was
+    /// guarding (the lock overlay only covers a live session). Ignores a revoke
+    /// for any other account; a second report of the same one never gets
+    /// here (see `AppDependencies.credentialsRevoked(for:)`).
+    /// It may also arrive while `bootstrap()` is still restoring (another
+    /// scene restored the session and found the revoke first), before
+    /// `session` is published — so a missing `session` does not stop it.
+    private func signOutRemotely(_ revoked: UserSession) {
+        // The same sign-in, not just the same account: a late revoke for
+        // the sign-in before this one must not sign this one out.
+        if let session, !session.isSameSignIn(as: revoked) { return }
+        revokedSession = revoked
+        tearDownSession()
+    }
+
+    /// The sign-out teardown both paths share.
+    private func tearDownSession() {
+        syncLifecycle?.stop()
+        syncLifecycle = nil
         dependencies.signOut()
         session = nil
         // The old account's note neither keeps recording nor sends.

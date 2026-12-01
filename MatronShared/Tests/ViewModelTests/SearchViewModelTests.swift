@@ -1,4 +1,5 @@
 import XCTest
+import Observation
 @testable import MatronViewModels
 import MatronSearch
 import MatronChat
@@ -17,12 +18,7 @@ actor FakeSearchService: SearchService {
     func remove(eventID: String) async throws {}
     func query(_ text: String, limit: Int) async throws -> [SearchHit] { hits }
     func wipe() async throws {}
-    func recordBackfillProgress(roomID: String, indexedCount: Int, oldestEventID: String?, complete: Bool) async throws {}
-    func backfillComplete(roomID: String) async throws -> Bool { true }
-    func backfillOldestEventID(roomID: String) async throws -> String? { nil }
     func resetBackfill() async throws {}
-    func eventCount(roomID: String) async throws -> Int { 0 }
-    func contains(eventID: String) async throws -> Bool { false }
 }
 
 final class SearchViewModelTests: XCTestCase {
@@ -63,7 +59,7 @@ final class SearchViewModelTests: XCTestCase {
     }
 
     @MainActor
-    func test_chatHits_filterByTitleOrBotName() {
+    func test_chatHits_filterByTitle() {
         let claude = BotIdentity(matrixID: "@claude:s", displayName: "Claude", avatarURL: nil)
         let chats = [
             ChatSummary(id: "!1:s", title: "Auth bug", bot: claude, lastActivity: nil, unreadCount: 0),
@@ -72,6 +68,53 @@ final class SearchViewModelTests: XCTestCase {
         let vm = SearchViewModel(search: FakeSearchService(), allChats: chats)
         vm.query = "auth"
         XCTAssertEqual(vm.chatHits.map(\.id), ["!1:s"])
+    }
+
+    /// Every chat carries the same placeholder bot identity, so its name
+    /// says nothing about the chat: searching for it must not match every
+    /// chat, only those whose title holds the word.
+    @MainActor
+    func test_chatHits_ignoreTheSharedBotName() {
+        let claude = BotIdentity(matrixID: "agent:claude", displayName: "Claude", avatarURL: nil)
+        let chats = [
+            ChatSummary(id: "!1:s", title: "Auth bug", bot: claude, lastActivity: nil, unreadCount: 0),
+            ChatSummary(id: "!2:s", title: "Claude settings", bot: claude, lastActivity: nil, unreadCount: 0),
+        ]
+        let vm = SearchViewModel(search: FakeSearchService(), allChats: chats)
+        vm.query = "claude"
+        XCTAssertEqual(vm.chatHits.map(\.id), ["!2:s"])
+    }
+
+    /// A chat hit's caption is the chat's latest message, as in the chat
+    /// list — never the shared bot name — and absent when there is none.
+    @MainActor
+    func test_chatHitCaption_isTheSnippet_orNothing() {
+        let claude = BotIdentity(matrixID: "agent:claude", displayName: "Claude", avatarURL: nil)
+        let withSnippet = ChatSummary(id: "!1:s", title: "Auth bug", bot: claude, lastActivity: nil,
+                                      unreadCount: 0, snippet: "Fixed in the last commit")
+        let without = ChatSummary(id: "!2:s", title: "Refactor", bot: claude, lastActivity: nil, unreadCount: 0)
+        XCTAssertEqual(SearchViewModel.chatHitCaption(for: withSnippet), "Fixed in the last commit")
+        XCTAssertNil(SearchViewModel.chatHitCaption(for: without))
+    }
+
+    /// A view model given `liveChats` reads the current list whenever it
+    /// matches, so a chat that arrives later is found without anything
+    /// pushing the list in, and a view drawing the hits is told when the
+    /// source changes.
+    @MainActor
+    func test_liveChats_areReadOnDemand() {
+        let claude = BotIdentity(matrixID: "@claude:s", displayName: "Claude", avatarURL: nil)
+        let source = LiveChatsSource()
+        let vm = SearchViewModel(search: FakeSearchService(), allChats: [], liveChats: { source.chats })
+        vm.query = "auth"
+        XCTAssertEqual(vm.chatHits.map(\.id), [])
+
+        let changed = expectation(description: "the hits' reader is told")
+        withObservationTracking { _ = vm.chatHits } onChange: { changed.fulfill() }
+        source.chats = [ChatSummary(id: "!1:s", title: "Auth bug", bot: claude, lastActivity: nil, unreadCount: 0)]
+        wait(for: [changed], timeout: 1)
+        XCTAssertEqual(vm.chatHits.map(\.id), ["!1:s"])
+        XCTAssertEqual(vm.chatTitle(for: "!1:s"), "Auth bug")
     }
 
     /// The session short is VISIBLE in the row (`b5` rendered as `Y:b5`), so
@@ -199,9 +242,7 @@ final class SearchViewModelTests: XCTestCase {
         XCTAssertNil(unknown.boxLetter)
     }
 
-    /// Task 11 (journal rewire): `SearchViewModel` no longer tracks backfill
-    /// progress (`applyBackfillProgress`/`observeBackfill` were dropped
-    /// along with the Matrix-SDK-only backfill machinery), so the empty
+    /// `SearchViewModel` doesn't track backfill progress, so the empty
     /// state is always the plain "No results." message.
     @MainActor
     func test_emptyState_showsNoResults() async {
@@ -210,4 +251,10 @@ final class SearchViewModelTests: XCTestCase {
         await vm.search()
         XCTAssertEqual(vm.emptyResultsMessage, "No results.")
     }
+}
+
+/// A stand-in for the chat-list view model: an observable list of chats.
+@Observable @MainActor
+private final class LiveChatsSource {
+    var chats: [ChatSummary] = []
 }

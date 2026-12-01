@@ -16,16 +16,16 @@ final class ItemDetailContextTests: XCTestCase {
                     missionID: missionID, missionNum: missionNum, originConvoTitle: originTitle)
     }
 
-    private static let mission = Mission(id: "m1", num: 61, title: "Launch the promo site", originConvoID: "c-origin")
+    private static let mission = Mission(id: "m1", num: 61, title: "Launch the docs site", originConvoID: "c-origin")
 
     func testTheMissionRowNamesTheMissionByNameThenTitle() {
         let byTitle = ItemContext.make(item: Self.item(), currentConvoID: nil, mission: Self.mission,
                                        ownerLabel: nil, ownerIsOpenable: true)
-        XCTAssertEqual(byTitle.mission, .init(num: 61, label: "#61 Launch the promo site"))
-        let named = Mission(id: "m1", num: 61, title: "Launch the promo site", originConvoID: "c-origin", name: "Promo")
+        XCTAssertEqual(byTitle.mission, .init(num: 61, label: "#61 Launch the docs site"))
+        let named = Mission(id: "m1", num: 61, title: "Launch the docs site", originConvoID: "c-origin", name: "Docs")
         let byName = ItemContext.make(item: Self.item(), currentConvoID: nil, mission: named,
                                       ownerLabel: nil, ownerIsOpenable: true)
-        XCTAssertEqual(byName.mission?.label, "#61 Promo")
+        XCTAssertEqual(byName.mission?.label, "#61 Docs")
     }
 
     func testAMissionThisDeviceDoesNotHaveIsNamedByNumber() {
@@ -115,7 +115,7 @@ final class ItemDetailContextTests: XCTestCase {
         XCTAssertEqual(fetched.all, ["m1"], "one detail fetch for a mission this device lacks")
 
         contextStore.missionCont?.yield(Self.mission)
-        try await waitUntil { vm.context(currentConvoID: nil).mission?.label == "#61 Launch the promo site" }
+        try await waitUntil { vm.context(currentConvoID: nil).mission?.label == "#61 Launch the docs site" }
 
         // An item update that keeps the mission costs no second fetch, even
         // if the mission row goes missing again.
@@ -135,7 +135,7 @@ final class ItemDetailContextTests: XCTestCase {
         vm.start()
         try await waitUntil { store.itemCont != nil }
         store.itemCont?.yield(Self.item())
-        try await waitUntil { vm.context(currentConvoID: nil).mission?.label == "#61 Launch the promo site" }
+        try await waitUntil { vm.context(currentConvoID: nil).mission?.label == "#61 Launch the docs site" }
         // The fetch decision is made in the same stream step that sets the
         // mission, and the stream never yielded `nil`, so no fetch exists.
         XCTAssertEqual(fetched.all, [])
@@ -227,7 +227,7 @@ final class ItemDetailContextTests: XCTestCase {
         func comments(itemID: String) throws -> [TrackerComment] { [] }
         func item(id: String) throws -> TrackerItem? { nil }
         func itemOutboxRows(itemID: String) throws -> [ItemOutboxRecord] { [] }
-        func itemsStream(scope: ItemsScope) -> AsyncStream<[TrackerItem]> { AsyncStream { _ in } }
+        func itemSectionsStream(scope: ItemsScope) -> AsyncStream<ItemsIndexSections> { AsyncStream { _ in } }
         func itemStream(id: String) -> AsyncStream<TrackerItem?> { AsyncStream { self.itemCont = $0 } }
         var commentsCont: AsyncStream<[TrackerComment]>.Continuation?
         func commentsStream(itemID: String) -> AsyncStream<[TrackerComment]> { AsyncStream { self.commentsCont = $0 } }
@@ -250,7 +250,7 @@ final class ItemDetailContextTests: XCTestCase {
         func item(id: String) async throws -> (item: TrackerItem, comments: [TrackerComment]) { fatalError() }
         func createItem(_ new: NewItem, idempotencyKey: String?) async throws -> TrackerItem { fatalError() }
         func updateItem(id: String, _ patch: ItemPatch) async throws -> TrackerItem { fatalError() }
-        func commentItem(id: String, body: String, attachments: [TrackerAttachment], action: String?, replyTo: String?, idempotencyKey: String?) async throws -> (item: TrackerItem, comment: TrackerComment) { fatalError() }
+        func commentItem(id: String, body: String, attachments: [TrackerAttachment], action: String?, replyTo: String?, idempotencyKey: String?) async throws -> (item: TrackerItem, comment: TrackerComment?) { fatalError() }
         func rankItem(id: String, _ change: ItemRankChange) async throws -> TrackerItem { fatalError() }
     }
 

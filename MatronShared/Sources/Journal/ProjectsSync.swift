@@ -7,6 +7,8 @@ public enum ProjectsRefreshOutcome: Equatable, Sendable {
     case succeeded
     /// `GET /projects` 404: a journal that predates projects.
     case unsupported
+    /// Nothing written and nothing to report: the sync was stopped, or the
+    /// databases were suspended and the work waits for the resume.
     case stopped
     case failed(MissionsRefreshFailure)
 }
@@ -15,6 +17,7 @@ public enum ProjectRefreshOutcome: Equatable, Sendable {
     /// The id the journal answered with — a merged project's TARGET.
     case loaded(projectID: String)
     case notFound
+    /// As `ProjectsRefreshOutcome.stopped`, including a suspension.
     case stopped
     case failed(MissionsRefreshFailure)
 }
@@ -35,7 +38,7 @@ public actor ProjectsSync {
     /// Set when a refresh is requested while one runs: the running pass
     /// repeats ONCE, however many requests arrived (the marker flood rule).
     private var refreshAgain = false
-    /// Ids a detail fetch or a create wrote since the current list GET
+    /// Ids a detail fetch wrote since the current list GET
     /// started — kept by `replaceProjects` (same race as `MissionsSync` H1).
     private var protectedSinceListStart: Set<String> = []
     /// Conversation id → number of on-screen chat views showing it. Fix
@@ -62,11 +65,34 @@ public actor ProjectsSync {
     /// instead of sleeping a fixed interval to synchronize with `stop()`'s
     /// synchronous prefix.
     private(set) var stopped = false
+    /// Work whose store write the suspended databases refused (the app was
+    /// backgrounded while its fetch was in the network) — the list, project
+    /// details and conversation links. `databasesResumed()` fetches them
+    /// again. Same rule as `MissionsSync`.
+    private var listDeferredUntilResume = false
+    private var projectsDeferredUntilResume: Set<String> = []
+    /// Paces the list re-read on reconnect and on return to the front.
+    private let pacer: RefreshPacer
+    private var foregroundTask: Task<Void, Never>?
+    /// Whether the socket is replaying what this device missed.
+    private var catchingUp = false
+    /// A mission event landed while the list was not being kept current
+    /// event by event (during a catch-up, or in the background): the next
+    /// re-read goes out whatever the pacer's interval.
+    private var listChanged = false
+    private var linksDeferredUntilResume: Set<String> = []
+    /// Mission rows the journal returned from `setMissionProject` whose
+    /// write was refused. Kept and written on resume rather than re-fetched:
+    /// an unfiled mission is in no project, so no project detail would
+    /// carry it, and this sync has no mission fetch of its own.
+    private var missionRowsDeferredUntilResume: [String: Mission] = [:]
 
     public init(api: any ProjectsProviding, store: JournalStore,
                 markers: @escaping @Sendable () -> AsyncStream<(convoID: String, marker: MissionMarker)>,
-                connectionStates: @escaping @Sendable () -> AsyncStream<SyncConnectionState>) {
+                connectionStates: @escaping @Sendable () -> AsyncStream<SyncConnectionState>,
+                pacer: RefreshPacer = RefreshPacer()) {
         self.api = api; self.store = store; self.markers = markers; self.connectionStates = connectionStates
+        self.pacer = pacer
     }
 
     // MARK: Support
@@ -102,7 +128,14 @@ public actor ProjectsSync {
         stateTask = Task { [weak self] in
             for await state in states {
                 guard let self else { return }
-                if case .running = state { await self.refresh() }
+                await self.noteState(state)
+            }
+        }
+        let foreground = pacer.foregroundSignals()
+        foregroundTask = Task { [weak self] in
+            for await _ in foreground {
+                guard let self else { return }
+                await self.refreshListIfDue()
             }
         }
     }
@@ -121,19 +154,60 @@ public actor ProjectsSync {
     /// `watched` is deliberately NOT cleared here — see its declaration.
     public func stop() async {
         stopped = true
-        let mt = markerTask, st = stateTask
-        markerTask = nil; stateTask = nil
-        mt?.cancel(); st?.cancel()
+        let mt = markerTask, st = stateTask, ft = foregroundTask
+        markerTask = nil; stateTask = nil; foregroundTask = nil
+        mt?.cancel(); st?.cancel(); ft?.cancel()
         let refresh = inFlightRefresh
         refresh?.cancel()
         let links = Array(inFlightLinks.values)
         for t in links { t.cancel() }
         let details = Array(inFlightDetails.values)
         for t in details { t.cancel() }
-        await mt?.value; await st?.value
+        await mt?.value; await st?.value; await ft?.value
         _ = await refresh?.value
         for t in links { await t.value }
         for t in details { await t.value }
+    }
+
+    /// The host resumed the databases (iOS foregrounding). Re-runs every
+    /// fetch whose write was refused while they were suspended.
+    public func databasesResumed() async {
+        guard !stopped else { return }
+        let list = listDeferredUntilResume
+        let ids = projectsDeferredUntilResume
+        let convos = linksDeferredUntilResume
+        let rows = missionRowsDeferredUntilResume
+        listDeferredUntilResume = false
+        projectsDeferredUntilResume.removeAll()
+        linksDeferredUntilResume.removeAll()
+        missionRowsDeferredUntilResume.removeAll()
+        if !rows.isEmpty {
+            do {
+                _ = try writeUnlessSuspended({ try store.upsertMissions(Array(rows.values)) },
+                                             orDefer: { missionRowsDeferredUntilResume.merge(rows) { new, _ in new } })
+            } catch {
+                Self.logger.warning("deferred mission rows failed: \(error.localizedDescription, privacy: .public)")
+            }
+        }
+        if list { _ = await refresh() }
+        for id in ids.sorted() { _ = await refreshProject(id: id) }
+        for convoID in convos.sorted() { await refreshConversationMissions(convoID: convoID) }
+    }
+
+    /// Runs a store write for a fetch or an action the journal has already
+    /// answered. A suspension refusal is deferred to the resume (`deferral`
+    /// records what to fetch again) and reported as `false`; any other
+    /// error throws.
+    private func writeUnlessSuspended(_ write: () throws -> Void,
+                                      orDefer deferral: () -> Void) throws -> Bool {
+        do {
+            try write()
+            return true
+        } catch where error.isDatabaseSuspension {
+            Self.logger.notice("projects write deferred until the databases resume")
+            deferral()
+            return false
+        }
     }
 
     /// Never awaits the fetches it starts: the marker loop must keep
@@ -142,7 +216,36 @@ public actor ProjectsSync {
         if watched[convoID, default: 0] > 0 {
             Task { await self.refreshConversationMissions(convoID: convoID) }
         }
+        // Replayed in a catch-up, or landed in the background: the one
+        // list re-read after it covers every such event.
+        if catchingUp || !pacer.isAppActive {
+            listChanged = true
+            return
+        }
         if inFlightRefresh != nil { refreshAgain = true } else { Task { await self.refresh() } }
+    }
+
+    private func noteState(_ state: SyncConnectionState) async {
+        switch state {
+        case .catchingUp:
+            catchingUp = true
+        case .running:
+            catchingUp = false
+            await refreshListIfDue()
+        case .connecting, .offline:
+            catchingUp = false
+        }
+    }
+
+    /// The list re-read on reconnect and on return to the front: paced,
+    /// unless a mission event landed meanwhile.
+    private func refreshListIfDue() async {
+        guard !stopped, pacer.take(changed: listChanged) else { return }
+        listChanged = false
+        if case .failed = await refresh() {
+            pacer.reset()
+            listChanged = true
+        }
     }
 
     // MARK: List
@@ -180,6 +283,10 @@ public actor ProjectsSync {
         } catch JournalAPIError.notFound {
             setSupported(false)
             return .unsupported
+        } catch where error.isDatabaseSuspension {
+            Self.logger.notice("projects refresh deferred until the databases resume")
+            listDeferredUntilResume = true
+            return .stopped
         } catch {
             Self.logger.warning("projects refresh failed: \(error.localizedDescription, privacy: .public)")
             return .failed(MissionsRefreshFailure(error))
@@ -239,6 +346,10 @@ public actor ProjectsSync {
             return .loaded(projectID: detail.project.id)
         } catch JournalAPIError.notFound {
             return .notFound
+        } catch where error.isDatabaseSuspension {
+            Self.logger.notice("project \(id, privacy: .public) refresh deferred until the databases resume")
+            projectsDeferredUntilResume.insert(id)
+            return .stopped
         } catch {
             Self.logger.warning("project \(id, privacy: .public) refresh failed: \(error.localizedDescription, privacy: .public)")
             return .failed(MissionsRefreshFailure(error))
@@ -302,20 +413,14 @@ public actor ProjectsSync {
         } catch JournalAPIError.notFound {
             // An old journal, or a conversation it doesn't know: the local
             // derivation in `missionsStream(convoID:)` stands.
+        } catch where error.isDatabaseSuspension {
+            linksDeferredUntilResume.insert(convoID)
         } catch {
             Self.logger.warning("links \(convoID, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
         }
     }
 
     // MARK: Writes (interactive; each throws its real message)
-
-    public func createProject(title: String, body: String?) async throws -> Project {
-        let project = try await api.createProject(title: title, body: body, idempotencyKey: UUID().uuidString)
-        guard !stopped else { return project }
-        try store.upsertProjects([project])
-        protectedSinceListStart.insert(project.id)
-        return project
-    }
 
     public func mergeProject(id: String, into: String) async throws {
         try await api.mergeProject(id: id, into: into)
@@ -324,11 +429,38 @@ public actor ProjectsSync {
         _ = await refreshProject(id: into)
     }
 
+    /// The journal holds the new title; the list and the project are read
+    /// again so the store's rows are the journal's.
+    public func renameProject(id: String, title: String) async throws {
+        try await api.renameProject(id: id, title: title)
+        guard !stopped else { return }
+        _ = await refresh()
+        _ = await refreshProject(id: id)
+    }
+
+    /// Closes the project, then reads the list and the project again. A
+    /// project that was closed already (on another device, say) is what
+    /// was asked for, so that is no error: the reads catch this device up.
+    public func closeProject(id: String, summary: String) async throws {
+        do {
+            try await api.closeProject(id: id, summary: summary)
+        } catch ProjectCloseError.alreadyClosed {
+            // Nothing to write; fall through to the reads.
+        }
+        guard !stopped else { return }
+        _ = await refresh()
+        _ = await refreshProject(id: id)
+    }
+
     @discardableResult
     public func setMissionProject(missionID: String, project: String?) async throws -> Mission {
         let mission = try await api.setMissionProject(missionID: missionID, project: project)
         guard !stopped else { return mission }
-        try store.upsertMissions([mission])
+        guard try writeUnlessSuspended({ try store.upsertMissions([mission]) },
+                                       orDefer: {
+            missionRowsDeferredUntilResume[mission.id] = mission
+            listDeferredUntilResume = true
+        }) else { return mission }
         Task { await self.refresh() }
         return mission
     }

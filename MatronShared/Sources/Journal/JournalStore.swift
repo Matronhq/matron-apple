@@ -47,8 +47,19 @@ public struct ConvoSummaryDTO: Equatable, Sendable {
     public let missionIDKnown: Bool
     /// How many missions the conversation has touched; nil when absent.
     public let missionCount: Int?
+    /// When the conversation was archived (ms), from a journal that syncs
+    /// the archive; nil when it is not archived or the journal says
+    /// nothing. Read only when the row is first created (see
+    /// `upsertSummary`): after that the archive feed keeps it current.
+    public let archivedAt: Int64?
+    /// The journal's unread count for the user (`unread_count`). Read only
+    /// by a refresh that adopts it (see `refreshSummaries`): a device that
+    /// mirrors everything counts unread itself.
+    public let unreadCount: Int?
 
-    public init(id: String, title: String, sessionState: String, lastSeq: Int64, snippet: String, createdAt: Int64, lastTS: Int64? = nil, parentConvoID: String? = nil, agentDeviceID: Int64? = nil, participants: [Int64]? = nil, participantConvos: [String]? = nil, missionID: String? = nil, missionIDKnown: Bool = false, missionCount: Int? = nil) {
+    public init(id: String, title: String, sessionState: String, lastSeq: Int64, snippet: String, createdAt: Int64, lastTS: Int64? = nil, parentConvoID: String? = nil, agentDeviceID: Int64? = nil, participants: [Int64]? = nil, participantConvos: [String]? = nil, missionID: String? = nil, missionIDKnown: Bool = false, missionCount: Int? = nil, archivedAt: Int64? = nil, unreadCount: Int? = nil) {
+        self.archivedAt = archivedAt
+        self.unreadCount = unreadCount
         self.id = id
         self.title = title
         self.sessionState = sessionState
@@ -77,6 +88,9 @@ public struct ConversationRecord: Codable, FetchableRecord, PersistableRecord, E
     public var createdAt: Int64
     public var lastActivityTS: Int64?
     public var muted: Bool
+    /// The old one-way, local-only "Leave". Superseded by `archivedAt`: the
+    /// `archive` migration moved every hidden row to archived, and nothing
+    /// sets it any more. The column stays so older rows still decode.
     public var hidden: Bool
     public var readUpToSeq: Int64
     public var unreadCount: Int
@@ -119,6 +133,19 @@ public struct ConversationRecord: Codable, FetchableRecord, PersistableRecord, E
     /// (journal-ordered, starter first), else `nil`. Same storage and merge
     /// rules as `participants`; read through `participantConvoIDs`.
     public var participantConvos: String? = nil
+    /// When the user (or the journal's idle sweep) archived the
+    /// conversation, in ms, or nil. An archived conversation is left out of
+    /// the chat list and shown in Archived instead (protocol "Archived
+    /// conversations"); nothing about it is deleted.
+    public var archivedAt: Int64? = nil
+    /// When `JournalMaintenance` dropped this conversation's stored events
+    /// because it had been archived for `archivedHistoryRetention`, or nil.
+    /// Its row stays; opening it pages the history back from the journal.
+    /// Cleared by an unarchive, so a later archive purges again.
+    public var historyPurgedAt: Int64? = nil
+
+    /// Whether the conversation is archived.
+    public var isArchived: Bool { archivedAt != nil }
 
     /// Decoded `participants`. Empty for anything that is not a known
     /// multi-agent room (nil column, or a value that fails to decode).
@@ -164,6 +191,8 @@ public struct ConversationRecord: Codable, FetchableRecord, PersistableRecord, E
         case missionID = "mission_id"
         case missionCount = "mission_count"
         case participantConvos = "participant_convos"
+        case archivedAt = "archived_at"
+        case historyPurgedAt = "history_purged_at"
     }
 }
 
@@ -210,6 +239,17 @@ enum JournalStoreTestError: Error {
 /// own-text journal frame confirming delivery is applied.
 public struct OutboxRecord: Codable, FetchableRecord, PersistableRecord, Equatable, Sendable {
     public static let databaseTableName = "outbox"
+
+    /// Whether a body read back from a journal row is this row's text. The
+    /// bodies can legitimately differ in leading U+FEFF: pasted text can
+    /// start with one, and `JSONSerialization` drops it when it parses a
+    /// string, while the row keeps the bytes that were typed.
+    public func matches(journalBody: String) -> Bool {
+        let withoutByteOrderMark = { (text: String) in
+            String(String.UnicodeScalarView(text.unicodeScalars.drop { $0 == "\u{FEFF}" }))
+        }
+        return withoutByteOrderMark(body) == withoutByteOrderMark(journalBody)
+    }
 
     public enum State: String, Codable, Sendable {
         /// Waiting for a connection (or for the next flush pass).
@@ -317,27 +357,53 @@ public final class JournalStore: @unchecked Sendable {
     // user's own events from an agent's.
     let ownSender: String
 
-    /// Row-level change sets for `conversation`, from one transaction
-    /// observer installed on the writer at open (see `StoreChangeFeed`).
+    /// Row-level change sets for `conversation`, `item`, `item_comment`
+    /// and `event`, from one transaction observer installed on the writer
+    /// at open (see `StoreChangeFeed`).
     /// Held strongly here because GRDB holds its observers weakly.
     let changeFeed: StoreChangeFeed
-
-    /// The `UserDefaults` key of the `usesChangeFeed` flag. A launch
-    /// argument `-store.changeFeed YES` sets it for one run.
-    public static let changeFeedFlagKey = "store.changeFeed"
 
     /// The `UserDefaults` key of `init`'s `usesPool`. A launch argument
     /// `-store.pool YES` sets it for one run.
     public static let poolFlagKey = "store.pool"
 
-    /// Whether `conversationsStream()`, `sessionStatesStream()`,
-    /// `missionRoomsStream()` and `childrenStream(of:)` are served from one
-    /// shared `ConversationIndex` fed by the change feed, instead of each
-    /// re-reading the `conversation` table after every commit. Off by
-    /// default; when off, the streams are exactly the value observations.
-    public let usesChangeFeed: Bool
+    /// The `store.pool` setting, or `defaultValue` when it was never set.
+    /// The iPhone passes `true`; the Mac keeps its Advanced switch, off
+    /// until turned on. Read with `bool(forKey:)` once present: a launch
+    /// argument (`-store.pool NO`) arrives as the string "NO", not a Bool.
+    public static func usesPool(_ defaults: UserDefaults, default defaultValue: Bool) -> Bool {
+        defaults.object(forKey: poolFlagKey) == nil ? defaultValue : defaults.bool(forKey: poolFlagKey)
+    }
+
+    /// Reader connections a pooled store may open; see `init`.
+    static let maximumReaderCount = 12
+
+    // `conversationsStream()`, `sessionStatesStream()`,
+    // `missionRoomsStream()` and `childrenStream(of:)` are served from one
+    // shared `ConversationIndex` fed by the change feed, instead of each
+    // re-reading the `conversation` table after every commit; and the item
+    // streams (`needsUserCountsStream()`, `needsYouItemsByMissionStream()`,
+    // the mission and project item streams) from one shared `ItemsIndex`,
+    // which also serves `itemSectionsStream(scope:)` to the items panels.
 
     private let conversationIndexHolder = OSAllocatedUnfairLock<ConversationIndex?>(initialState: nil)
+    private let itemsIndexHolder = OSAllocatedUnfairLock<ItemsIndex?>(initialState: nil)
+
+    /// The store's one `ItemsIndex`, created on first use. It starts
+    /// reading the feed when its first projection is subscribed.
+    var itemsIndex: ItemsIndex {
+        itemsIndexHolder.withLock { held in
+            if let held { return held }
+            let index = ItemsIndex(store: self)
+            held = index
+            return index
+        }
+    }
+
+    /// The items index if anything has created it; for tests.
+    var startedItemsIndex: ItemsIndex? {
+        itemsIndexHolder.withLock { $0 }
+    }
 
     /// The store's one `ConversationIndex`, created on first use. It starts
     /// reading the feed when its first projection is subscribed.
@@ -397,9 +463,6 @@ public final class JournalStore: @unchecked Sendable {
     ///   `Database.suspendNotification` / `resumeNotification`. Defaults to
     ///   the platform rule above; tests pass `true` to exercise suspension
     ///   on the macOS test host.
-    /// - Parameter usesChangeFeed: serve the conversation streams from a
-    ///   `ConversationIndex` (see `usesChangeFeed`). The apps pass the
-    ///   `store.changeFeed` user default.
     /// - Parameter usesPool: open a file-backed store as a `DatabasePool`,
     ///   whose reads run on reader connections beside the writer instead of
     ///   waiting for it, rather than a `DatabaseQueue`. An in-memory store
@@ -408,10 +471,8 @@ public final class JournalStore: @unchecked Sendable {
     public init(databaseURL: URL?, ownSender: String,
                 observesSuspension: Bool = JournalStore.observesSuspensionByDefault,
                 metrics: StoreMetrics = .shared,
-                usesChangeFeed: Bool = false,
                 usesPool: Bool = false) throws {
         self.metrics = metrics
-        self.usesChangeFeed = usesChangeFeed
         self.ownSender = ownSender
         self.databaseURL = databaseURL
         self.changeFeed = StoreChangeFeed(metrics: metrics)
@@ -453,6 +514,14 @@ public final class JournalStore: @unchecked Sendable {
             // write here while the device is locked and Complete would fail
             // those writes. The sidecars match the main file's class, so
             // WAL introduces no protection downgrade.
+            // Every commit hands each changed constant-region observation to
+            // a reader, and the writer waits until that reader holds its
+            // snapshot. With GRDB's default of 5 readers all busy on slow
+            // fetches (a 17 s missions fetch with memory short), the next
+            // write waited for one to come free: a 13 s applyJournal was
+            // 13 s of that wait and under 2 s of work. 41 observations share
+            // the readers; each idle reader costs only its page cache.
+            config.maximumReaderCount = Self.maximumReaderCount
             if usesPool {
                 db = try DatabasePool(path: url.path, configuration: config)
             } else {
@@ -988,6 +1057,60 @@ public final class JournalStore: @unchecked Sendable {
         migrator.registerMigration("item_outbox_rejected") { db in
             try Self.addColumnIfMissing(db, table: "item_outbox", column: "rejected_at", .integer)
         }
+        // The synced archive (`archived_at`) replaces the local, one-way
+        // "Leave" (`hidden`): every hidden row becomes archived, as of now,
+        // so it shows in Archived and can be brought back. `ArchiveSync`
+        // carries these over to the journal on its first sync. Archived
+        // rows' stored history is dropped after a while
+        // (`history_purged_at`, see `purgeArchivedHistory`).
+        migrator.registerMigration("archive") { db in
+            try Self.addColumnIfMissing(db, table: "conversation", column: "archived_at", .integer)
+            try Self.addColumnIfMissing(db, table: "conversation", column: "history_purged_at", .integer)
+            let now = Int64(Date().timeIntervalSince1970 * 1000)
+            try db.execute(sql: "UPDATE conversation SET archived_at = ?, hidden = 0 WHERE hidden = 1", arguments: [now])
+        }
+        // Writes by another person in the user's mission (contributors):
+        // who filed an item, wrote a milestone or last set the status.
+        // Additive and nullable. An item cached before this has no
+        // contributor, and a `since` refresh skips it until it changes, so
+        // — as in v10 — the item watermarks are cleared and the next
+        // refresh refetches every item. Milestones and missions are
+        // refetched whole.
+        migrator.registerMigration("contributors") { db in
+            try Self.addColumnIfMissing(db, table: "item", column: "contributor_json", .text)
+            try db.execute(sql: "DELETE FROM meta WHERE key = 'items_watermark_all' OR key LIKE 'items_watermark_convo_%'")
+            try Self.addColumnIfMissing(db, table: "milestone", column: "contributor_json", .text)
+            try Self.addColumnIfMissing(db, table: "mission", column: "status_contributor", .text)
+        }
+        // The box that filed an agent's item (`device_name`), what the item's
+        // own post is headed with. Additive and nullable. A cached item has
+        // none and a `since` refresh skips it until it changes, so — as for
+        // contributors — the item watermarks are cleared and the next
+        // refresh refetches every item.
+        migrator.registerMigration("item_device_name") { db in
+            try Self.addColumnIfMissing(db, table: "item", column: "device_name", .text)
+            try db.execute(sql: "DELETE FROM meta WHERE key = 'items_watermark_all' OR key LIKE 'items_watermark_convo_%'")
+        }
+        // Step-up items (approval keys): whether a tap needs a signature,
+        // and the subject signed with it. Additive and nullable. A cached
+        // item has neither and a `since` refresh skips it until it changes,
+        // so the item watermarks are cleared and the next refresh refetches
+        // every item: a step-up item must never be tapped unsigned because
+        // its cached copy predates the mark.
+        migrator.registerMigration("item_step_up") { db in
+            try Self.addColumnIfMissing(db, table: "item", column: "step_up", .boolean)
+            try Self.addColumnIfMissing(db, table: "item", column: "subject_json", .text)
+            try db.execute(sql: "DELETE FROM meta WHERE key = 'items_watermark_all' OR key LIKE 'items_watermark_convo_%'")
+        }
+        // Multi-select answers: whether an item's actions are a multi-select
+        // list, and every label of its latest answer. Cached rows read as
+        // one-tap lists; the watermarks are cleared so the next refresh
+        // refetches every item and picks the fields up.
+        migrator.registerMigration("item_multi_select") { db in
+            try Self.addColumnIfMissing(db, table: "item", column: "multi_select", .boolean)
+            try Self.addColumnIfMissing(db, table: "item", column: "chosen_actions_json", .text)
+            try db.execute(sql: "DELETE FROM meta WHERE key = 'items_watermark_all' OR key LIKE 'items_watermark_convo_%'")
+        }
         return migrator
     }
 
@@ -1122,7 +1245,7 @@ public final class JournalStore: @unchecked Sendable {
             if Task.isCancelled {
                 return returnAllVisited ? visited : tombstoned
             }
-            let chunk: [EventRecord] = try db.write { db in
+            let chunk: [EventRecord] = try metrics.measureWrite("sweepTombstones", on: db) { db in
                 var arguments: [DatabaseValueConvertible] = types
                 arguments.append(contentsOf: [cutoffMs, afterTS, afterTS, afterSeq])
                 let rows = try EventRecord.fetchAll(db, sql: """
@@ -1163,7 +1286,7 @@ public final class JournalStore: @unchecked Sendable {
             afterTS = last.ts
             afterSeq = last.seq
         }
-        try db.write { db in
+        try metrics.measureWrite("sweepTombstones", on: db) { db in
             try Self.setMeta(db, key: watermarkKey, value: String(cutoffMs))
         }
         return returnAllVisited ? visited : tombstoned
@@ -1193,7 +1316,7 @@ public final class JournalStore: @unchecked Sendable {
     }
 
     public func recordMaintenanceRun(at date: Date) throws {
-        try db.write { db in
+        try metrics.measureWrite("recordMaintenanceRun", on: db) { db in
             try Self.setMeta(db, key: Self.maintenanceLastRunKey,
                              value: String(Int64(date.timeIntervalSince1970 * 1000)))
         }
@@ -1280,7 +1403,7 @@ public final class JournalStore: @unchecked Sendable {
     /// succeeded for the `seqs` that came with this `cutoff` from
     /// `pendingSearchRetirements` — see `JournalMaintenance.run`.
     public func recordSearchRetirement(upTo cutoff: Date) throws {
-        try db.write { db in
+        try metrics.measureWrite("recordSearchRetirement", on: db) { db in
             try Self.setMeta(db, key: Self.searchRetentionWatermarkKey,
                              value: String(Int64(cutoff.timeIntervalSince1970 * 1000)))
         }
@@ -1300,7 +1423,7 @@ public final class JournalStore: @unchecked Sendable {
         }) ?? 0
     }
 
-    private static func setCursor(_ db: Database, _ value: Int64) throws {
+    static func setCursor(_ db: Database, _ value: Int64) throws {
         try db.execute(
             sql: "INSERT INTO meta(key, value) VALUES('cursor', ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
             arguments: [value])
@@ -1309,27 +1432,54 @@ public final class JournalStore: @unchecked Sendable {
     // MARK: Snapshot
 
     public func applyColdSnapshot(_ convos: [ConvoSummaryDTO], headSeq: Int64) throws {
-        try db.write { db in
+        try metrics.measureWrite("applyColdSnapshot", on: db) { db in
+            var stored = try Self.storedConversations(db, checkSuspended: self.throwIfSuspended)
             for c in convos {
                 try self.throwIfSuspended()
-                try Self.upsertSummary(db, c, resetLocalState: true)
+                stored[c.id] = try Self.upsertSummary(db, c, original: stored[c.id], resetLocalState: true)
             }
             try Self.setCursor(db, headSeq)
         }
     }
 
-    public func refreshSummaries(_ convos: [ConvoSummaryDTO]) throws {
-        try db.write { db in
+    /// `adoptUnread`: take the journal's unread counts. A device on the
+    /// `forYou` sync scope never sees most messages arrive, so its own
+    /// count would stay at zero for every conversation it has not opened.
+    public func refreshSummaries(_ convos: [ConvoSummaryDTO], adoptUnread: Bool = false) throws {
+        try metrics.measureWrite("refreshSummaries", on: db) { db in
+            var stored = try Self.storedConversations(db, checkSuspended: self.throwIfSuspended)
             for c in convos {
                 try self.throwIfSuspended()
-                try Self.upsertSummary(db, c, resetLocalState: false)
+                stored[c.id] = try Self.upsertSummary(db, c, original: stored[c.id], resetLocalState: false,
+                                                      adoptUnread: adoptUnread)
                 afterSummaryRowForTesting?()
             }
         }
     }
 
-    private static func upsertSummary(_ db: Database, _ c: ConvoSummaryDTO, resetLocalState: Bool) throws {
-        if let original = try ConversationRecord.fetchOne(db, key: c.id) {
+    /// Every stored conversation by id, read in one query. A snapshot holds
+    /// every conversation the account has (tens of thousands with
+    /// sub-chats), and looking each up on its own took seconds.
+    ///
+    /// `checkSuspended` runs every few hundred rows: the scan holds the
+    /// write transaction, which must end promptly once the databases are
+    /// suspended (`throwIfSuspended`).
+    private static func storedConversations(_ db: Database,
+                                            checkSuspended: () throws -> Void) throws -> [String: ConversationRecord] {
+        var byID: [String: ConversationRecord] = [:]
+        let cursor = try ConversationRecord.fetchCursor(db)
+        while let record = try cursor.next() {
+            if byID.count % 500 == 0 { try checkSuspended() }
+            byID[record.id] = record
+        }
+        return byID
+    }
+
+    /// `original`: the stored row for `c.id`, if there is one, from
+    /// `storedConversations` read in the same transaction.
+    private static func upsertSummary(_ db: Database, _ c: ConvoSummaryDTO, original: ConversationRecord?,
+                                      resetLocalState: Bool, adoptUnread: Bool = false) throws -> ConversationRecord {
+        if let original {
             var existing = original
             existing.title = c.title
             existing.sessionState = c.sessionState
@@ -1386,19 +1536,29 @@ public final class JournalStore: @unchecked Sendable {
             // an old journal that says nothing, so the stored pointer stands.
             if c.missionIDKnown { existing.missionID = c.missionID }
             if let count = c.missionCount { existing.missionCount = count }
+            if adoptUnread, let unread = c.unreadCount { existing.unreadCount = unread }
             try existing.updateChanges(db, from: original)
+            return existing
         } else {
-            try ConversationRecord(
+            let record = ConversationRecord(
                 id: c.id, title: c.title, sessionState: c.sessionState,
                 lastSeq: c.lastSeq, snippet: c.snippet, createdAt: c.createdAt,
                 lastActivityTS: c.lastTS, muted: false, hidden: false,
                 readUpToSeq: resetLocalState ? c.lastSeq : 0,
-                unreadCount: 0, parentConvoID: c.parentConvoID,
+                unreadCount: adoptUnread ? (c.unreadCount ?? 0) : 0, parentConvoID: c.parentConvoID,
                 agentDeviceID: c.agentDeviceID,
                 participants: c.participants.flatMap(ConversationRecord.encodeParticipants),
                 missionID: c.missionID, missionCount: c.missionCount,
-                participantConvos: c.participantConvos.flatMap(ConversationRecord.encodeParticipantConvos)
-            ).insert(db)
+                participantConvos: c.participantConvos.flatMap(ConversationRecord.encodeParticipantConvos),
+                // A new row takes the snapshot's word, so a fresh device
+                // never flashes an archived conversation in the list. An
+                // existing row's archive state is the archive feed's alone
+                // (`ArchiveSync`): a snapshot fetched before an Archive the
+                // user just tapped would otherwise put the row back.
+                archivedAt: c.archivedAt
+            )
+            try record.insert(db)
+            return record
         }
     }
 
@@ -1419,10 +1579,8 @@ public final class JournalStore: @unchecked Sendable {
         if failApplyForTesting?(event.seq) == true {
             throw JournalStoreTestError.simulatedWriteFailure
         }
-        return try metrics.measureWrite("applyJournal") {
-            try db.write { db in
-                try self.applyOne(db, event, now: now)
-            }
+        return try metrics.measureWrite("applyJournal", on: db) { db in
+            try self.applyOne(db, event, now: now)
         }
     }
 
@@ -1449,15 +1607,13 @@ public final class JournalStore: @unchecked Sendable {
         if let fail = failApplyForTesting, events.contains(where: { fail($0.seq) }) {
             throw JournalStoreTestError.simulatedWriteFailure
         }
-        return try metrics.measureWrite("applyJournalBatch") {
-            try db.write { db in
-                var applied: [JournalEvent] = []
-                applied.reserveCapacity(events.count)
-                for event in events {
-                    if try self.applyOne(db, event, now: now) { applied.append(event) }
-                }
-                return applied
+        return try metrics.measureWrite("applyJournalBatch", on: db) { db in
+            var applied: [JournalEvent] = []
+            applied.reserveCapacity(events.count)
+            for event in events {
+                if try self.applyOne(db, event, now: now) { applied.append(event) }
             }
+            return applied
         }
     }
 
@@ -1568,8 +1724,22 @@ public final class JournalStore: @unchecked Sendable {
                 // needs to reproduce the tombstone shape at read time.
                 convo.lastMessageType = event.type
                 convo.expiredSnippet = Self.expiredSnippet(type: event.type, payload: payload)
-                if event.sender != ownSender, event.seq > convo.readUpToSeq {
+                // A silent event is shown and never counted (protocol
+                // "Silent events"); `recountUnread` leaves it out too.
+                if event.sender != ownSender, event.seq > convo.readUpToSeq,
+                   !JournalEventType.isSilent(payload: event.payload) {
                     convo.unreadCount += 1
+                }
+                // A message brings an archived conversation back, as the
+                // journal does in the same transaction (protocol "Archived
+                // conversations"), so a missed `archive` frame loses
+                // nothing. Only one newer than the archive: a replayed
+                // older message must not undo it. Sub-chats are left as
+                // they are.
+                if convo.parentConvoID == nil, let archivedAt = convo.archivedAt,
+                   Int64(event.ts.timeIntervalSince1970 * 1000) > archivedAt {
+                    convo.archivedAt = nil
+                    convo.historyPurgedAt = nil
                 }
             }
             if let original { try convo.updateChanges(db, from: original) } else { try convo.insert(db) }
@@ -1595,15 +1765,23 @@ public final class JournalStore: @unchecked Sendable {
             return true
     }
 
+    /// Unread = message rows from someone else above the read marker, less
+    /// the silent ones (`JournalEventType.isSilent`). The payload column is
+    /// a blob, which SQLite's JSON functions cannot read as text, so the
+    /// few rows that mention the flag at all are decoded and checked here.
     private static func recountUnread(_ db: Database, convoID: String, after seq: Int64, ownSender: String) throws -> Int {
         let placeholders = JournalEventType.messageTypes.map { _ in "?" }.joined(separator: ",")
         var arguments: [DatabaseValueConvertible] = [convoID, seq]
         arguments.append(contentsOf: Array(JournalEventType.messageTypes))
         arguments.append(ownSender)
-        return try Int.fetchOne(db, sql: """
-            SELECT COUNT(*) FROM event
-            WHERE convo_id = ? AND seq > ? AND type IN (\(placeholders)) AND sender != ?
-            """, arguments: StatementArguments(arguments)) ?? 0
+        let filter = "convo_id = ? AND seq > ? AND type IN (\(placeholders)) AND sender != ?"
+        let total = try Int.fetchOne(db, sql: "SELECT COUNT(*) FROM event WHERE \(filter)",
+                                     arguments: StatementArguments(arguments)) ?? 0
+        let flagged = try EventRecord.fetchAll(db, sql: """
+            SELECT * FROM event WHERE \(filter) AND instr(CAST(payload AS TEXT), '"silent"') > 0
+            """, arguments: StatementArguments(arguments))
+        let silent = flagged.filter { JournalEventType.isSilent(payload: $0.journalEvent.payload) }.count
+        return max(0, total - silent)
     }
 
     /// Mirrors the server's snippetOf (src/journal.js).
@@ -1623,6 +1801,14 @@ public final class JournalStore: @unchecked Sendable {
             // The agent-spawn card is the same shape from the other side —
             // no `description` either, and the server gives it its own line.
             if payload["kind"] as? String == "agent_spawn" { return "🤝 Agent spawn request" }
+            // The person-to-person cards, byte-exact with the server too.
+            switch payload["kind"] as? String {
+            case "contact_request": return "🤝 Contact request"
+            case "mission_share": return "🤝 Mission share request"
+            case "person_room": return "🤝 Room with another person"
+            case "session_share": return "🤝 Session share request"
+            default: break
+            }
             return "permission: " + String((payload["description"] as? String ?? "").prefix(100))
         case JournalEventType.spawnOutcome:
             // A resolution retires the card's snippet, so the chat list stops
@@ -1714,53 +1900,58 @@ public final class JournalStore: @unchecked Sendable {
     // MARK: History
 
     public func insertHistory(_ events: [JournalEvent], now: Date = Date()) throws {
-        try db.write { db in
-            for e in events {
-                try EventRecord(Self.tombstonedForStorage(e, now: now)).insert(db, onConflict: .ignore)
-                if let entry = SummaryEntryRecord(event: e) {
-                    try entry.insert(db, onConflict: .ignore)
-                }
+        try metrics.measureWrite("insertHistory", on: db) { db in
+            try self.insertHistoryRows(db, events, now: now)
+        }
+    }
+
+    /// `insertHistory`'s writes, for a caller already inside a transaction.
+    func insertHistoryRows(_ db: Database, _ events: [JournalEvent], now: Date) throws {
+        for e in events {
+            try EventRecord(Self.tombstonedForStorage(e, now: now)).insert(db, onConflict: .ignore)
+            if let entry = SummaryEntryRecord(event: e) {
+                try entry.insert(db, onConflict: .ignore)
             }
-            // Delivery confirmation for the post-snapshot_required gap:
-            // `applyColdSnapshot` jumps the cursor past the frames that
-            // would have confirmed sends delivered just before the wipe,
-            // so those frames only ever come back through history refills.
-            // Without this pass the rows stayed queued forever, re-flushing
-            // (idem-deduped, but ghost-echoing) on every reconnect. The
-            // `journaledAtMs` guard keeps old replayed history from eating
-            // a fresh queued send with the same body. The `fallback_for`
-            // guard mirrors the live path above: the journal's old-client
-            // mirror of an item marker is a synthetic own-sender text the
-            // user never typed, so it must not confirm a queued send either
-            // (Bugbot PR #185, "History path still confirms fallback texts").
-            for e in events where e.sender == ownSender && e.type == JournalEventType.text
-                && e.payload["fallback_for"] == nil {
-                guard let body = e.payload["body"] as? String else { continue }
-                try Self.outboxDeleteFirstMatching(
-                    db, convoID: e.convoID, body: body,
-                    journaledAtMs: Int64(e.ts.timeIntervalSince1970 * 1000))
-            }
-            // Paginated rows can include unread messages (e.g. the refill
-            // after a snapshot_required wipe re-fetches the newest page).
-            // Live `applyJournal` counts unread incrementally; without a
-            // recount here the chat list under-reports until the next
-            // read_marker frame lands (bugbot "History insert skips unread").
-            //
-            // Backfilled rows can also become a conversation's newest
-            // message-type event without moving `last_seq`, so the two TTL
-            // columns are recomputed in the same pass — one indexed lookup
-            // per touched conversation, exactly like the recount.
-            for convoID in Set(events.map(\.convoID)) {
-                try self.throwIfSuspended()
-                guard let original = try ConversationRecord.fetchOne(db, key: convoID) else { continue }
-                var convo = original
-                convo.unreadCount = try Self.recountUnread(db, convoID: convoID,
-                                                           after: convo.readUpToSeq, ownSender: ownSender)
-                let columns = try Self.newestMessageColumns(db, convoID: convoID)
-                convo.lastMessageType = columns.type
-                convo.expiredSnippet = columns.expiredSnippet
-                try convo.updateChanges(db, from: original)
-            }
+        }
+        // Delivery confirmation for the post-snapshot_required gap:
+        // `applyColdSnapshot` jumps the cursor past the frames that
+        // would have confirmed sends delivered just before the wipe,
+        // so those frames only ever come back through history refills.
+        // Without this pass the rows stayed queued forever, re-flushing
+        // (idem-deduped, but ghost-echoing) on every reconnect. The
+        // `journaledAtMs` guard keeps old replayed history from eating
+        // a fresh queued send with the same body. The `fallback_for`
+        // guard mirrors the live path above: the journal's old-client
+        // mirror of an item marker is a synthetic own-sender text the
+        // user never typed, so it must not confirm a queued send either
+        // (Bugbot PR #185, "History path still confirms fallback texts").
+        for e in events where e.sender == ownSender && e.type == JournalEventType.text
+            && e.payload["fallback_for"] == nil {
+            guard let body = e.payload["body"] as? String else { continue }
+            try Self.outboxDeleteFirstMatching(
+                db, convoID: e.convoID, body: body,
+                journaledAtMs: Int64(e.ts.timeIntervalSince1970 * 1000))
+        }
+        // Paginated rows can include unread messages (e.g. the refill
+        // after a snapshot_required wipe re-fetches the newest page).
+        // Live `applyJournal` counts unread incrementally; without a
+        // recount here the chat list under-reports until the next
+        // read_marker frame lands (bugbot "History insert skips unread").
+        //
+        // Backfilled rows can also become a conversation's newest
+        // message-type event without moving `last_seq`, so the two TTL
+        // columns are recomputed in the same pass — one indexed lookup
+        // per touched conversation, exactly like the recount.
+        for convoID in Set(events.map(\.convoID)) {
+            try self.throwIfSuspended()
+            guard let original = try ConversationRecord.fetchOne(db, key: convoID) else { continue }
+            var convo = original
+            convo.unreadCount = try Self.recountUnread(db, convoID: convoID,
+                                                       after: convo.readUpToSeq, ownSender: ownSender)
+            let columns = try Self.newestMessageColumns(db, convoID: convoID)
+            convo.lastMessageType = columns.type
+            convo.expiredSnippet = columns.expiredSnippet
+            try convo.updateChanges(db, from: original)
         }
     }
 
@@ -1778,7 +1969,7 @@ public final class JournalStore: @unchecked Sendable {
     /// `ConversationIndex` to it.
     static func chatListRecords(_ db: Database) throws -> [ConversationRecord] {
         try ConversationRecord
-            .filter(Column("hidden") == false)
+            .filter(Column("archived_at") == nil)
             // Subagent children never appear in the main chat list — they
             // are reachable only through their parent's running-subagent
             // strip (spec §2). `IS NULL` also matches a device that hasn't
@@ -1803,29 +1994,6 @@ public final class JournalStore: @unchecked Sendable {
     /// `now`: the value the chat list shows.
     static func chatList(_ db: Database, now: Date) throws -> [ConversationRecord] {
         try chatListRecords(db).map { applyReadTimeSnippetTTL($0, now: now) }
-    }
-
-    /// Every conversation id in the mirror — including hidden rows and
-    /// subagent children, which `conversations()` filters out — ordered
-    /// most-recently-active first. Backs the search-history backfill sweep:
-    /// hidden and child conversations still hold searchable messages, and
-    /// activity ordering indexes the conversations the user is most likely
-    /// to search before the long tail. (DESC puts NULL activity rows last,
-    /// same as `conversations()`.)
-    ///
-    /// `async` for the same reason as `conversationOriginLabels()`: the
-    /// only caller is the backfill task in `AppDependencies`, which is
-    /// `@MainActor`-isolated, so the synchronous form ran this full-table
-    /// read on the main thread on every sweep — live samples of a 7k-row
-    /// store put it inside main-thread hangs. The async read runs off the
-    /// main actor (`readOffCaller`), which is free until the ids come back.
-    public func allConversationIDs() async throws -> [String] {
-        try await readOffCaller { db in
-            try String.fetchAll(db, sql: """
-                SELECT id FROM conversation
-                ORDER BY last_activity_ts DESC, last_seq DESC
-                """)
-        }
     }
 
     /// A synchronous `db.read` hopped off the caller's actor, for the
@@ -1937,20 +2105,11 @@ public final class JournalStore: @unchecked Sendable {
     /// detail needs to draw a consent item's card and settle its state.
     /// Reads the full local history, like `attachmentEvents`:
     /// a card can be much older than the timeline's window. Live, so a card
-    /// that syncs after the item was opened still reaches it; the non-key
-    /// `convo_id` filter means every applied frame anywhere re-runs the
-    /// fetch (see `eventsStream`), which the type filter keeps cheap and
-    /// `removeDuplicates()` keeps quiet downstream.
+    /// that syncs after the item was opened still reaches it. Served from
+    /// the change feed (`convoEventsFeedStream`): a commit in another
+    /// conversation reads nothing.
     public func consentEventsStream(convoID: String) -> AsyncStream<[JournalEvent]> {
-        let observation = ValueObservation.measuredTracking("consentEventsStream", in: metrics) { db in
-            try EventRecord
-                .filter(Column("convo_id") == convoID)
-                .filter([JournalEventType.permissionRequest, JournalEventType.spawnOutcome].contains(Column("type")))
-                .order(Column("seq"))
-                .fetchAll(db)
-                .map(\.journalEvent)
-        }
-        return Self.stream(observation.removeDuplicates(), in: db)
+        convoEventsFeedStream(convoID: convoID, query: Self.consentEventsQuery)
     }
 
     /// `queued_release` cards (`prompt`) and their releases
@@ -1962,19 +2121,21 @@ public final class JournalStore: @unchecked Sendable {
     /// the convo_id-only index (rowid order, no sort) and walk the whole
     /// conversation, where `event_convo_type` seeks straight to its few
     /// prompts — and this re-runs on every event write.
+    ///
+    /// Served from the change feed (`convoEventsFeedStream`): a commit in
+    /// another conversation reads nothing, and one in this conversation
+    /// reads only the seqs it wrote.
     public func queuedReleaseEventsStream(convoID: String) -> AsyncStream<[JournalEvent]> {
-        let observation = ValueObservation.measuredTracking("queuedReleaseEventsStream", in: metrics) { db in
-            try EventRecord
-                .fetchAll(db, sql: """
-                    SELECT * FROM event
-                    WHERE convo_id = ? AND type IN ('prompt', 'prompt_reply')
-                      AND CAST(payload AS TEXT) LIKE '%queued_release%'
-                    """, arguments: [convoID])
-                .map(\.journalEvent)
-                .sorted { $0.seq < $1.seq }
-        }
-        return Self.stream(observation.removeDuplicates(), in: db)
+        convoEventsFeedStream(convoID: convoID, query: Self.queuedReleaseEventsQuery)
     }
+
+    static let queuedReleaseEventsQuery = ConvoEventsQuery(
+        condition: "type IN ('prompt', 'prompt_reply') AND CAST(payload AS TEXT) LIKE '%queued_release%'",
+        name: "queuedReleaseEventsStream")
+
+    static let consentEventsQuery = ConvoEventsQuery(
+        condition: "type IN ('\(JournalEventType.permissionRequest)', '\(JournalEventType.spawnOutcome)')",
+        name: "consentEventsStream")
 
     /// `image`/`file` events for one conversation, newest first — the
     /// media & links browser's Media and Files tabs. Reads the full local
@@ -2028,7 +2189,7 @@ public final class JournalStore: @unchecked Sendable {
     /// snapshot refresh overwrites the placeholder; an existing row is
     /// never touched.
     public func ensureConversation(id: String, title: String, now: Date = Date()) throws {
-        try db.write { db in
+        try metrics.measureWrite("ensureConversation", on: db) { db in
             guard try ConversationRecord.fetchOne(db, key: id) == nil else { return }
             let ms = Int64(now.timeIntervalSince1970 * 1000)
             try ConversationRecord(
@@ -2048,7 +2209,7 @@ public final class JournalStore: @unchecked Sendable {
     /// roster would silently drop every chip.
     public func replaceAgents(_ agents: [AgentDTO]) throws {
         guard !agents.isEmpty else { return }
-        try db.write { db in
+        try metrics.measureWrite("replaceAgents", on: db) { db in
             // A server predating tags never sends `tag_char` at all
             // (`tagCharKnown == false`) — its nil means "unknown", not
             // "cleared", so the standing local tag survives the replace.
@@ -2073,7 +2234,7 @@ public final class JournalStore: @unchecked Sendable {
     /// skipped rather than becoming phantom rows without names.
     public func seedAgentTagChars(_ letters: [Int64: String]) throws {
         guard !letters.isEmpty else { return }
-        try db.write { db in
+        try metrics.measureWrite("seedAgentTagChars", on: db) { db in
             for (id, letter) in letters {
                 try db.execute(sql: "UPDATE agent SET tag_char = ? WHERE id = ? AND tag_char IS NULL",
                                arguments: [letter, id])
@@ -2093,7 +2254,7 @@ public final class JournalStore: @unchecked Sendable {
     /// the snapshot path already protects.
     public func applyDeviceMeta(id: Int64, name: String, tagChar: String?,
                                 tagCharKnown: Bool = true) throws {
-        try db.write { db in
+        try metrics.measureWrite("applyDeviceMeta", on: db) { db in
             try db.execute(
                 sql: """
                     INSERT INTO agent(id, name, tag_char) VALUES(?, ?, ?)
@@ -2284,16 +2445,11 @@ public final class JournalStore: @unchecked Sendable {
     static let ownMessageScanBatch = 50
 
     public func setMuted(_ muted: Bool, convoID: String) throws {
-        try db.write { db in
+        try metrics.measureWrite("setMuted", on: db) { db in
             try db.execute(sql: "UPDATE conversation SET muted = ? WHERE id = ?", arguments: [muted, convoID])
         }
     }
 
-    public func setHidden(_ hidden: Bool, convoID: String) throws {
-        try db.write { db in
-            try db.execute(sql: "UPDATE conversation SET hidden = ? WHERE id = ?", arguments: [hidden, convoID])
-        }
-    }
 
     /// Clears the journal mirror (events, conversations, cursor) and the
     /// tracker cache (item, item_comment) but NOT the outbox tables
@@ -2304,10 +2460,11 @@ public final class JournalStore: @unchecked Sendable {
     /// only record of what hasn't gone out yet. Sign-out calls
     /// `wipeOutbox()` separately for those.
     public func wipe() throws {
-        try db.write { db in
+        try metrics.measureWrite("wipe", on: db) { db in
             // One reset for the change feed, rather than a deletion per
-            // conversation: every subscriber drops its rows and reloads.
-            self.changeFeed.markReset()
+            // conversation, item, comment and event: every subscriber drops
+            // its rows and reloads.
+            self.changeFeed.markReset(.all)
             try db.execute(sql: "DELETE FROM event; DELETE FROM conversation; DELETE FROM meta; DELETE FROM summary_entry;")
             // Tracker cache (item/item_comment only — NOT item_outbox, see
             // the doc comment above): cleared inline, in the same
@@ -2329,7 +2486,7 @@ public final class JournalStore: @unchecked Sendable {
     /// Enqueues one unsent text message. Idempotent on `localID` so a retry
     /// racing the original insert can't duplicate the row.
     public func outboxInsert(localID: String, convoID: String, body: String, now: Date = Date()) throws {
-        try db.write { db in
+        try metrics.measureWrite("outboxInsert", on: db) { db in
             try OutboxRecord(
                 localID: localID, convoID: convoID, body: body,
                 createdAt: Int64(now.timeIntervalSince1970 * 1000),
@@ -2372,14 +2529,14 @@ public final class JournalStore: @unchecked Sendable {
     }
 
     public func outboxMarkAttempt(localID: String) throws {
-        try db.write { db in
+        try metrics.measureWrite("outboxMarkAttempt", on: db) { db in
             try db.execute(sql: "UPDATE outbox SET attempts = attempts + 1 WHERE local_id = ?",
                            arguments: [localID])
         }
     }
 
     public func outboxMarkFailed(localID: String, error: String?) throws {
-        try db.write { db in
+        try metrics.measureWrite("outboxMarkFailed", on: db) { db in
             try db.execute(sql: "UPDATE outbox SET state = 'failed', last_error = ? WHERE local_id = ?",
                            arguments: [error, localID])
         }
@@ -2387,14 +2544,14 @@ public final class JournalStore: @unchecked Sendable {
 
     /// Puts a failed row back in the flush set (tap-to-retry).
     public func outboxRequeue(localID: String) throws {
-        try db.write { db in
+        try metrics.measureWrite("outboxRequeue", on: db) { db in
             try db.execute(sql: "UPDATE outbox SET state = 'queued', last_error = NULL WHERE local_id = ?",
                            arguments: [localID])
         }
     }
 
     public func outboxDelete(localID: String) throws {
-        try db.write { db in
+        try metrics.measureWrite("outboxDelete", on: db) { db in
             try db.execute(sql: "DELETE FROM outbox WHERE local_id = ?", arguments: [localID])
         }
     }
@@ -2421,7 +2578,7 @@ public final class JournalStore: @unchecked Sendable {
     /// tests and non-transactional callers.
     @discardableResult
     public func outboxDeleteFirstMatching(convoID: String, body: String) throws -> String? {
-        try db.write { db in
+        try metrics.measureWrite("outboxDeleteFirstMatching", on: db) { db in
             try Self.outboxDeleteFirstMatching(db, convoID: convoID, body: body)
         }
     }
@@ -2437,11 +2594,11 @@ public final class JournalStore: @unchecked Sendable {
         _ db: Database, convoID: String, body: String, journaledAtMs: Int64? = nil
     ) throws -> String? {
         let candidates = try OutboxRecord
-            .filter(Column("convo_id") == convoID && Column("body") == body)
+            .filter(Column("convo_id") == convoID)
             .filter(Column("attempts") > 0)
             .order(Column("created_at").asc, Column("local_id").asc)
             .fetchAll(db)
-            .filter { journaledAtMs == nil || $0.createdAt <= journaledAtMs! }
+            .filter { $0.matches(journalBody: body) && (journaledAtMs == nil || $0.createdAt <= journaledAtMs!) }
         guard let row = candidates.first(where: { $0.state == .queued }) ?? candidates.first
         else { return nil }
         try row.delete(db)
@@ -2452,29 +2609,27 @@ public final class JournalStore: @unchecked Sendable {
     /// inherit (or send) the previous user's queued messages or queued
     /// tracker comments/creates — clears both `outbox` and `item_outbox`.
     public func wipeOutbox() throws {
-        try db.write { db in
+        try metrics.measureWrite("wipeOutbox", on: db) { db in
             try db.execute(sql: "DELETE FROM outbox; DELETE FROM item_outbox;")
         }
     }
 
     // MARK: Observation
 
+    /// The chat list as `ListUpdate`s, each with the rows of its new
+    /// state, served by the store's `ConversationIndex`: a reset when
+    /// first subscribed, then one update per change of the list, delivered
+    /// on the main queue. Applied in order, the updates reproduce the
+    /// order `conversationsStream()` delivers, and each one's `rows` are
+    /// the records it delivers. For a list host that edits only the rows
+    /// that changed.
+    public func chatListUpdatesStream() -> AsyncStream<ListPublication<ConversationRecord, String>> {
+        conversationIndex.chatListUpdatesStream()
+    }
+
+    /// The chat list, served by the store's `ConversationIndex`.
     public func conversationsStream() -> AsyncStream<[ConversationRecord]> {
-        if usesChangeFeed { return conversationIndex.chatListStream() }
-        // Fresh `Date()` per re-run: the tracking closure re-executes on
-        // every change GRDB observes for the tables it reads, so a
-        // long-lived subscriber still gets the TTL re-evaluated against
-        // current wall time rather than "now" at subscribe time.
-        let observation = ValueObservation.measuredTracking("conversationsStream", in: metrics) { db in
-            try Self.chatList(db, now: Date())
-        }
-        // This observation reads ONLY the `conversation` table: the TTL is
-        // pure column logic (see `applyReadTimeSnippetTTL`), so an applied
-        // journal frame re-runs the list fetch only when it actually touches
-        // a conversation row. `removeDuplicates()` stays as the guard
-        // against re-render churn from writes that change a row the list
-        // does not display.
-        return Self.stream(observation.removeDuplicates(), in: db)
+        conversationIndex.chatListStream()
     }
 
     /// Live id → name map of the user's agent boxes. Deliberately separate
@@ -2484,7 +2639,7 @@ public final class JournalStore: @unchecked Sendable {
     /// would otherwise leave every open chip on the old label until some
     /// unrelated conversation write happened to re-fire the list.
     public func agentNamesStream() -> AsyncStream<[Int64: String]> {
-        Self.stream(ValueObservation.measuredTracking("agentNamesStream", in: metrics, Self.agentNameMap), in: db)
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("agentNamesStream", in: metrics, Self.agentNameMap), in: db)
     }
 
     /// Live (names, tagChars) of the user's agent boxes — one observation,
@@ -2493,7 +2648,7 @@ public final class JournalStore: @unchecked Sendable {
     /// the tags, so delivering them separately could paint one update with
     /// a name set and tag map from different instants.
     public func agentRosterStream() -> AsyncStream<(names: [Int64: String], tagChars: [Int64: String])> {
-        Self.stream(ValueObservation.measuredTracking("agentRosterStream", in: metrics) { db in
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("agentRosterStream", in: metrics) { db in
             (names: try Self.agentNameMap(db), tagChars: try Self.agentTagCharMap(db))
         }, in: db)
     }
@@ -2503,11 +2658,7 @@ public final class JournalStore: @unchecked Sendable {
     /// or transitions running→done, so the running-subagent strip and the
     /// switcher menu stay current without polling.
     public func childrenStream(of parentConvoID: String) -> AsyncStream<[ConversationRecord]> {
-        if usesChangeFeed { return conversationIndex.childrenStream(of: parentConvoID) }
-        let observation = ValueObservation.measuredTracking("childrenStream", in: metrics) { db in
-            try Self.childRecords(db, of: parentConvoID)
-        }
-        return Self.stream(observation, in: db)
+        conversationIndex.childrenStream(of: parentConvoID)
     }
 
     /// Live stream of one conversation's `session_state` — "running" while
@@ -2518,7 +2669,21 @@ public final class JournalStore: @unchecked Sendable {
     /// (bridge dedups activity frames; the overlay staleness sweep drops a
     /// quiet indicator after 30s).
     public func sessionStateStream(convoID: String) -> AsyncStream<String> {
-        let observation = ValueObservation.measuredTracking("sessionStateStream", in: metrics) { db in
+        let observation = ValueObservation.measuredTrackingConstantRegion("sessionStateStream", in: metrics) { db in
+            try ConversationRecord.fetchOne(db, key: convoID)?.sessionState ?? "waiting"
+        }
+        return Self.stream(observation, in: db)
+    }
+
+    /// `sessionStateStream(convoID:)` for a consumer that must see every
+    /// state a commit leaves, not the latest of several: voice mode speaks
+    /// a turn's reply at its quiet edge, and on a pool the constant-region
+    /// stream can fold a turn's end and the next turn's start into one
+    /// `running` value. Kept `tracking`, so on a pool GRDB re-fetches it on
+    /// the writer inside each commit. Voice watches one conversation at a
+    /// time, so the writer cost stays small.
+    public func sessionStateChangesStream(convoID: String) -> AsyncStream<String> {
+        let observation = ValueObservation.measuredTracking("sessionStateChangesStream", in: metrics) { db in
             try ConversationRecord.fetchOne(db, key: convoID)?.sessionState ?? "waiting"
         }
         return Self.stream(observation, in: db)
@@ -2559,9 +2724,7 @@ public final class JournalStore: @unchecked Sendable {
     /// room row draws, so a snippet-only write does not re-emit, and does
     /// no JSON work on the database connection (see `RoomRow`).
     public func missionRoomsStream() -> AsyncStream<[RoomRow]> {
-        if usesChangeFeed { return conversationIndex.roomsStream() }
-        let observation = ValueObservation.measuredTracking("missionRoomsStream", in: metrics, Self.missionRoomRows)
-        return Self.stream(observation.removeDuplicates(), in: db)
+        conversationIndex.roomsStream()
     }
 
     /// The query behind `missionRoomsStream()`. No `ORDER BY`: rows come
@@ -2572,7 +2735,7 @@ public final class JournalStore: @unchecked Sendable {
         try Row.fetchAll(db, sql: """
             SELECT id, title, session_state, created_at, last_activity_ts, participant_convos
             FROM conversation
-            WHERE hidden = 0 AND parent_convo_id IS NULL
+            WHERE archived_at IS NULL AND parent_convo_id IS NULL
               AND participant_convos IS NOT NULL AND participant_convos != '[]'
             """).map { row -> RoomRow in
             let createdAt: Int64 = row["created_at"]
@@ -2591,8 +2754,7 @@ public final class JournalStore: @unchecked Sendable {
     /// to what it renders), while a session-state consumer like the
     /// dashboard needs every conversation, including ones the list hides.
     public func sessionStatesStream() -> AsyncStream<[String: String]> {
-        if usesChangeFeed { return conversationIndex.sessionStatesStream() }
-        return Self.stream(ValueObservation.measuredTracking("sessionStatesStream", in: metrics, Self.sessionStateMap).removeDuplicates(), in: db)
+        conversationIndex.sessionStatesStream()
     }
 
     static func sessionStateMap(_ db: Database) throws -> [String: String] {
@@ -2606,7 +2768,7 @@ public final class JournalStore: @unchecked Sendable {
     /// oldest first). The timeline renders these as pending/failed echoes;
     /// re-fires on enqueue, state change, and delivery-confirmed delete.
     public func outboxStream(convoID: String) -> AsyncStream<[OutboxRecord]> {
-        let observation = ValueObservation.measuredTracking("outboxStream", in: metrics) { db in
+        let observation = ValueObservation.measuredTrackingConstantRegion("outboxStream", in: metrics) { db in
             try OutboxRecord
                 .filter(Column("convo_id") == convoID)
                 .order(Column("created_at").asc, Column("local_id").asc)
@@ -2615,34 +2777,7 @@ public final class JournalStore: @unchecked Sendable {
         return Self.stream(observation, in: db)
     }
 
-    /// Live tail of one conversation's events: every row with
-    /// `seq >= sinceSeq`, ascending. Anchored — not the whole history —
-    /// because the `convo_id` filter is non-key, which makes GRDB observe
-    /// the ENTIRE event table: every applied journal frame in ANY
-    /// conversation re-runs this fetch. Unanchored, that re-fetched and
-    /// re-decoded the open chat's full history per commit — O(history) per
-    /// delta, quadratic over a streaming turn, and the dominant cost in the
-    /// 2026-08-26 lag captures. Callers pick the anchor via
-    /// `tailWindowStart(convoID:limit:)` and reveal older rows with the
-    /// one-shot `events(convoID:beforeSeq:limit:)`.
-    ///
-    /// `removeDuplicates()` matters for the same reason: the per-commit
-    /// re-runs can't be avoided (SQLite has no narrower region for this
-    /// filter), but a frame landing in another conversation yields an
-    /// identical tail, and dropping it here spares the whole downstream
-    /// pipeline (overlay reconcile → mapper → SwiftUI diff).
-    public func eventsStream(convoID: String, sinceSeq: Int64) -> AsyncStream<[JournalEvent]> {
-        let observation = ValueObservation.measuredTracking("eventsStream", in: metrics) { db in
-            try EventRecord
-                .filter(Column("convo_id") == convoID && Column("seq") >= sinceSeq)
-                .order(Column("seq"))
-                .fetchAll(db)
-                .map(\.journalEvent)
-        }
-        return Self.stream(observation.removeDuplicates(), in: db)
-    }
-
-    /// The anchor for `eventsStream(convoID:sinceSeq:)`: the lowest seq
+    /// The anchor for `eventTailStream(convoID:sinceSeq:)`: the lowest seq
     /// within the newest `limit` events. A conversation with fewer rows
     /// than `limit` anchors at its oldest row, and one with no rows at all
     /// anchors at 0 — both mean "observe everything it has"; new live rows
@@ -2676,7 +2811,7 @@ public final class JournalStore: @unchecked Sendable {
 
     /// Live stream of one conversation's TOC entries, newest first.
     public func summaryEntriesStream(convoID: String) -> AsyncStream<[SummaryEntryRecord]> {
-        let observation = ValueObservation.measuredTracking("summaryEntriesStream", in: metrics) { db in
+        let observation = ValueObservation.measuredTrackingConstantRegion("summaryEntriesStream", in: metrics) { db in
             try SummaryEntryRecord
                 .filter(Column("convo_id") == convoID)
                 .order(Column("seq").desc)

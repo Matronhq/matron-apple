@@ -47,11 +47,7 @@ private final class FakeChatForStrip: ChatService, @unchecked Sendable {
     func children(of parentConvoID: String) -> AsyncStream<[SubChatSummary]> {
         AsyncStream { $0.finish() }
     }
-    func createChat(with botID: String) async throws -> String { "!stub:server" }
-    func refresh() async throws {}
     func forceSnapshot() async throws {}
-    func mute(roomID: String) async throws {}
-    func leave(roomID: String) async throws {}
 }
 
 final class ChatViewBindingTests: XCTestCase {
@@ -160,10 +156,10 @@ final class ChatViewBindingTests: XCTestCase {
     func testTheHeaderSubtitleKeepsTheWorkdirBesideTheChip() {
         let link = ConversationMissionLink(mission: Mission(id: "ms_1", num: 61, title: "M", originConvoID: "c1"),
                                            isCurrent: true)
-        XCTAssertEqual(ChatView.headerSubtitleLayout(context: "pat · ~/yearly-app",
+        XCTAssertEqual(ChatView.headerSubtitleLayout(context: "box-a · ~/acme-app",
                                                      missions: ConversationMissions(links: [link])),
                        .contextAndChip, "the workdir line never leaves the header")
-        XCTAssertEqual(ChatView.headerSubtitleLayout(context: "pat · ~/yearly-app", missions: ConversationMissions()),
+        XCTAssertEqual(ChatView.headerSubtitleLayout(context: "box-a · ~/acme-app", missions: ConversationMissions()),
                        .contextOnly)
     }
 

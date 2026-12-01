@@ -55,6 +55,14 @@ struct MacMediaBrowserSheet: View {
                         thumbnail: { await viewModel.thumbnail(for: $0) },
                         onMediaTap: { cell in openImage(cell) },
                         onFileTap: { row in openFile(row) },
+                        onFileDownload: { row in saveFile(row) },
+                        filePoster: { row in
+                            guard let url = row.url else { return nil }
+                            let media = chatViewModel.mediaService
+                            return MacVideoThumbnails.shared.poster(
+                                name: row.name, blobRef: url.absoluteString, mime: nil, size: row.sizeBytes,
+                                fetch: { await media.fetchBytes(mxcURL: url) })
+                        },
                         onLinkTap: { NSWorkspace.shared.open($0.url) }
                     )
                 } else {
@@ -120,7 +128,7 @@ struct MacMediaBrowserSheet: View {
             if let sized = await media.sizedImage(for: url), let viewModel {
                 imagePreview = Preview(gallery: ImageGalleries.mediaGrid(
                     items: viewModel.mediaItems, tappedID: cell.id,
-                    initial: ViewerImage(image: sized.image, pixelSize: sized.pixelSize),
+                    initial: ViewerImage(image: sized.image, pixelSize: sized.pixelSize, animation: sized.animation),
                     media: media
                 ))
             }
@@ -129,9 +137,23 @@ struct MacMediaBrowserSheet: View {
 
     private func openFile(_ row: MediaBrowserView.FileRow) {
         guard let url = row.url, !row.expired else { return }
+        let chatViewModel = chatViewModel
+        MacAttachmentOpener.open(
+            filename: row.name, mime: nil,
+            load: { await MacAttachmentOpener.tempFile(url, filename: row.name, in: chatViewModel) },
+            preview: { mediaPreview = $0 })
+    }
+
+    /// A file row's Download: fetched as a tap would, then the Save panel.
+    private func saveFile(_ row: MediaBrowserView.FileRow) {
+        guard let url = row.url, !row.expired else { return }
         Task {
-            if let tmp = await chatViewModel.writeTempFile(mxcURL: url, filename: row.name) {
-                MacAttachmentOpener.open(tmp, filename: row.name, preview: { mediaPreview = $0 })
+            guard let tmp = await MacAttachmentOpener.tempFile(url, filename: row.name, in: chatViewModel) else { return }
+            if let failure = await MacAttachmentSaver.save(
+                tmp, filename: row.name, contentType: MacAttachmentSaver.contentType(mime: nil, filename: row.name)) {
+                let alert = NSAlert()
+                alert.messageText = failure
+                alert.runModal()
             }
         }
     }

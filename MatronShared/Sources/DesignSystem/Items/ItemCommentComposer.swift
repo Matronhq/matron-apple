@@ -28,6 +28,8 @@ public struct ItemCommentComposer: View {
     let onRemoveAttachment: (UUID) -> Void
 
     @Environment(\.itemCommentField) private var customField
+    @Environment(\.itemCommentVoiceNote) private var voiceNote
+    @Environment(\.itemCommentAttachOptions) private var attachOptions
 
     public init(draft: Binding<String>, attachments: [StagedAttachment] = [], isBusy: Bool,
                 onSubmit: @escaping () -> Void, onAttach: @escaping () -> Void, onVoiceNote: @escaping () -> Void,
@@ -74,7 +76,28 @@ public struct ItemCommentComposer: View {
         hasAttachments || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
-    private var isSendable: Bool { Self.canSubmit(draft, hasAttachments: !attachments.isEmpty) }
+    /// Whether send is live. A recording note is something to send on its
+    /// own; while the microphone is still starting, send waits, so the text
+    /// can't leave without the note that is about to record.
+    static func isSendable(_ draft: String, hasAttachments: Bool, voiceNote: ItemCommentVoiceNoteState) -> Bool {
+        switch voiceNote {
+        case .recording: return true
+        case .starting: return false
+        case .none: return canSubmit(draft, hasAttachments: hasAttachments)
+        }
+    }
+
+    static func micAccessibilityLabel(_ voiceNote: ItemCommentVoiceNoteState) -> String {
+        switch voiceNote {
+        case .none: "Record voice note"
+        case .starting: "Starting microphone"
+        case .recording: "Recording voice note"
+        }
+    }
+
+    private var isSendable: Bool {
+        Self.isSendable(draft, hasAttachments: !attachments.isEmpty, voiceNote: voiceNote)
+    }
 
     /// Plain Return's action: send when there is something to send and no
     /// write is in flight, otherwise nothing (the key is still consumed by
@@ -105,33 +128,60 @@ public struct ItemCommentComposer: View {
         .dragDownDismissesKeyboard()
     }
 
-    private var inputRow: some View {
-        HStack(alignment: .bottom, spacing: 4) {
-            Button(action: onAttach) {
-                Image(systemName: "paperclip")
-                    .font(.title2)
-                    .foregroundStyle(.secondary)
-                    .frame(width: Self.trailingAccessoryWidth, height: Self.singleLineInputHeight)
+    /// The paperclip: a menu of the host's attach options when it has any,
+    /// so the menu opens from the paperclip itself, as the chat composer's
+    /// does; otherwise a button that calls `onAttach`.
+    @ViewBuilder private var attachButton: some View {
+        let icon = Image(systemName: "paperclip")
+            .font(.title2)
+            .foregroundStyle(.secondary)
+            .frame(width: Self.trailingAccessoryWidth, height: Self.singleLineInputHeight)
+        if attachOptions.isEmpty {
+            Button(action: onAttach) { icon }
+                .buttonStyle(.plain)
+        } else {
+            Menu {
+                ForEach(attachOptions) { option in
+                    Button(action: option.action) { Label(option.title, systemImage: option.systemImage) }
+                }
+            } label: {
+                icon
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Attach")
+        }
+    }
+
+    private var inputRow: some View {
+        HStack(alignment: .bottom, spacing: 4) {
+            attachButton
+                .accessibilityLabel("Attach")
 
             field
+                .accessibilityIdentifier("item.reply.field")
 
             // The mic stays beside a draft, as in chat: a
             // voice note takes the typed text and the tray with it, as one
             // comment. Send sits beside it throughout, greyed out until
             // there's something to send, so the field doesn't change width
             // on the first typed character — `ComposerView`/`MacComposerView`.
-            Button(action: onVoiceNote) {
-                Image(systemName: "mic")
+            // While a note records, the mic only shows it: send is the one
+            // control that sends, and it takes the note, the text and the
+            // tray together (the host routes it).
+            // Guarded in the action, not `.disabled`, so the recording red
+            // isn't dimmed; that also covers keyboard and VoiceOver presses,
+            // which `.allowsHitTesting` alone would let through.
+            Button {
+                if voiceNote == .none { onVoiceNote() }
+            } label: {
+                Image(systemName: voiceNote == .none ? "mic" : "mic.fill")
                     .font(.title2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(voiceNote == .recording ? Color.red : Color.secondary)
                     .frame(width: Self.trailingAccessoryWidth, height: Self.singleLineInputHeight)
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("Record voice note")
-            Button(action: onSubmit) {
+            .allowsHitTesting(voiceNote == .none)
+            .accessibilityLabel(Self.micAccessibilityLabel(voiceNote))
+            Button(action: submitIfSendable) {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.title)
                     .foregroundStyle(isSendable ? Color.accentColor : Color.secondary)
@@ -139,7 +189,7 @@ public struct ItemCommentComposer: View {
             }
             .buttonStyle(.plain)
             .disabled(!isSendable)
-            .accessibilityLabel("Send reply")
+            .accessibilityLabel(voiceNote == .recording ? "Send reply and voice note" : "Send reply")
             // Only while there's something to send: a shortcut on a
             // disabled button can still claim the key.
             .keyboardShortcut(isSendable ? KeyboardShortcut(.return, modifiers: .command) : nil)
@@ -187,10 +237,43 @@ public struct ItemCommentFieldFactory {
     }
 }
 
+/// Whether a voice note for this reply is on its way. The host owns the
+/// recording (`VoiceNoteSession`) and its bar; the composer only needs to
+/// know so its send stays the one send: live while a note records, even
+/// with nothing typed, and held while the microphone starts.
+public enum ItemCommentVoiceNoteState: Equatable, Sendable {
+    case none
+    case starting
+    case recording
+}
+
+/// One choice under the reply composer's paperclip (see
+/// `EnvironmentValues.itemCommentAttachOptions`). The action should only
+/// raise the host's flag for its picker: a picker presented from inside a
+/// menu row goes down with the menu.
+public struct ItemCommentAttachOption: Identifiable {
+    public let title: String
+    public let systemImage: String
+    public let action: () -> Void
+    public var id: String { title }
+
+    public init(title: String, systemImage: String, action: @escaping () -> Void) {
+        self.title = title; self.systemImage = systemImage; self.action = action
+    }
+}
+
 extension EnvironmentValues {
+    /// The ways to attach a file the host offers. Empty (the default), the
+    /// paperclip calls the composer's `onAttach`; otherwise it opens a menu
+    /// of these, anchored to the paperclip.
+    @Entry public var itemCommentAttachOptions: [ItemCommentAttachOption] = []
     /// The host-supplied reply field, or `nil` for `ItemCommentTextField`'s
     /// standard one (previews, snapshot tests).
     @Entry public var itemCommentField: ItemCommentFieldFactory? = nil
+    /// The voice note recording for this reply, set by the host that owns
+    /// it. An environment value rather than a `Model` field so a note
+    /// starting or stopping re-runs only the composer, not the thread.
+    @Entry public var itemCommentVoiceNote: ItemCommentVoiceNoteState = .none
 }
 
 /// The standard reply field: the same growing `TextField(axis: .vertical)`

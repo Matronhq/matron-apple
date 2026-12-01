@@ -18,6 +18,8 @@ struct ItemThreadCellItem: Equatable {
     /// same ids in the same order differ only in frames and content.
     let id: String
     let frame: CGRect
+    /// Grounds lie under their pieces (see `ItemThreadController.zIndex`).
+    var zIndex = 1
 }
 
 /// Exact frames, worked out by the controller: no estimates, no
@@ -34,7 +36,7 @@ final class ItemThreadLayout: UICollectionViewLayout {
         attributes = items.prefix(count).enumerated().map { index, item in
             let attribute = UICollectionViewLayoutAttributes(forCellWith: IndexPath(item: index, section: 0))
             attribute.frame = item.frame
-            attribute.zIndex = item.kind == .ground ? 0 : 1
+            attribute.zIndex = item.zIndex
             return attribute
         }
     }
@@ -58,9 +60,10 @@ final class ItemThreadLayout: UICollectionViewLayout {
 /// The item thread as a recycling list: only what is on screen exists as
 /// views, each card's text is measured once per width and cached, and
 /// every frame is exact from the first layout, so nothing moves as the
-/// thread scrolls. A card is a ground cell and one cell per piece (a run of
-/// paragraphs, a code block, a table, an attachment), so a card several
-/// screens tall costs what is on screen of it. The SwiftUI `ItemDetailView`
+/// thread scrolls. A card is a ground cell and one cell per piece: its
+/// caption, its body's text, which is one text view so a selection runs
+/// through all of it, and a cell for each code block, table and attachment
+/// on the body's lines. The SwiftUI `ItemDetailView`
 /// draws the rows that are not cards and every card's non-text pieces.
 @MainActor
 final class ItemThreadController: UIViewController, UICollectionViewDataSource, UICollectionViewDelegate {
@@ -93,6 +96,7 @@ final class ItemThreadController: UIViewController, UICollectionViewDataSource, 
     private let layout = ItemThreadLayout()
     private(set) lazy var collectionView = UICollectionView(frame: .zero, collectionViewLayout: layout)
     private let sizer = ItemPieceSizer()
+    private var selectionAutoscroller: TimelineSelectionAutoscroller?
     private var contents: [ItemThreadRowContent] = []
     private var measured: [Measured] = []
     private var cache: [String: CacheEntry] = [:]
@@ -105,9 +109,6 @@ final class ItemThreadController: UIViewController, UICollectionViewDataSource, 
     }
 
     private var screenHeights: [String: ScreenHeights] = [:]
-    /// Set while SwiftUI is updating the view: its state must not be
-    /// written until the update is over.
-    private var isInSwiftUIUpdate = false
     private var style = ItemThreadTextStyle(sizeCategory: .large)
     private(set) var geometry = Geometry()
     private var lastViewportHeight: CGFloat = 0
@@ -138,6 +139,13 @@ final class ItemThreadController: UIViewController, UICollectionViewDataSource, 
         collectionView.frame = view.bounds
         collectionView.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         view.addSubview(collectionView)
+        // A selection held at the top or bottom edge scrolls the thread on.
+        selectionAutoscroller = TimelineSelectionAutoscroller(
+            scrollView: collectionView,
+            selectingTextView: { [weak collectionView] in
+                collectionView?.visibleCells.lazy.compactMap { ($0 as? ItemTextCell)?.selectingTextView }.first
+            },
+            onScrollBegan: {}, onScrollEnded: {})
         style = ItemThreadTextStyle(sizeCategory: traitCollection.preferredContentSizeCategory)
         registerForTraitChanges([UITraitPreferredContentSizeCategory.self]) { (self: ItemThreadController, _) in
             self.style = ItemThreadTextStyle(sizeCategory: self.traitCollection.preferredContentSizeCategory)
@@ -160,23 +168,27 @@ final class ItemThreadController: UIViewController, UICollectionViewDataSource, 
         }
         lastViewportHeight = height
         placeInitiallyIfNeeded()
+        // A reader left up the thread does not scroll when the room changes,
+        // and the thread may only now overflow, or only now fit.
+        reportGeometry()
     }
 
     // MARK: Updates
 
     /// Takes the thread's new state. Rows whose content is unchanged keep
     /// their measurement; a reader at the tail follows a reply that lands.
-    func update(factory: ItemThreadPieceFactory, inSwiftUIUpdate: Bool = false) {
-        isInSwiftUIUpdate = inSwiftUIUpdate
-        defer { isInSwiftUIUpdate = false }
+    func update(factory: ItemThreadPieceFactory) {
         self.factory = factory
         let oldCount = rowCountForFollowing
         let showedWorking = contents.last?.row == .working
         let wasLoaded = threadWasLoaded
         let detail = factory.detail
         threadWasLoaded = detail.threadModel.loadedCommentCount != nil
+        let linkTitles = factory.environment.trackerNumberLinks?.titles
         contents = ItemThreadContentBuilder.contents(rows: detail.threadRows, model: detail.threadModel,
-                                                     answersCommentActions: detail.answersCommentActions)
+                                                     answersCommentActions: detail.answersCommentActions, now: detail.threadNow,
+                                                     expandedFences: expandedFences,
+                                                     trackerLinks: { linkTitles?.lookups(for: $0) })
         guard isViewLoaded, collectionView.bounds.width > 0 else { return }
         let follow = ItemDetailView.shouldFollowTail(
             loadedCount: detail.threadModel.loadedCommentCount, startsAtBottom: detail.threadStartsAtBottom,
@@ -190,6 +202,27 @@ final class ItemThreadController: UIViewController, UICollectionViewDataSource, 
             appeared: contents.last?.row == .working && !showedWorking, startsAtBottom: detail.threadStartsAtBottom,
             placed: geometry.placed, atBottom: geometry.atBottom, wasLoaded: wasLoaded)
         relayout(keeping: follow || pinned || followWorking ? .tail : .position)
+    }
+
+    /// The `collapsed` code blocks the reader has opened (`CollapsedFences`
+    /// ids). Kept while the item is shown; a toggle draws the thread again.
+    private var expandedFences = Set<String>()
+
+    /// The cards' link router, with this thread's fold toggles.
+    private var router: TimelineLinkRouter {
+        var router = factory.router
+        router.foldLink = { [weak self] link in self?.handleFoldLink(link) }
+        return router
+    }
+
+    func handleFoldLink(_ link: CollapsedFences.Link) {
+        switch link {
+        case .toggle(let id):
+            if expandedFences.remove(id) == nil { expandedFences.insert(id) }
+            update(factory: factory)
+        case .copy(let id):
+            if let code = ItemThreadContentBuilder.foldedCode(id, in: contents) { Pasteboard.copy(code) }
+        }
     }
 
     /// Whether the opening load had completed as of the last update.
@@ -269,19 +302,33 @@ final class ItemThreadController: UIViewController, UICollectionViewDataSource, 
             case .hosted:
                 items.append(.init(row: row, kind: .hostedRow, id: id, frame: frames.frame(at: row, width: width)))
             case .card(let render):
-                items.append(.init(row: row, kind: .ground, id: id + "|ground", frame: render.cardFrame.offsetBy(dx: 0, dy: y)))
+                items.append(.init(row: row, kind: .ground, id: id + "|ground", frame: render.cardFrame.offsetBy(dx: 0, dy: y),
+                                   zIndex: 0))
                 for (index, piece) in render.pieces.enumerated() {
                     items.append(.init(row: row, kind: .piece(index), id: "\(id)|\(index)|\(Self.reuseIdentifier(piece.kind))",
-                                       frame: piece.frame.offsetBy(dx: 0, dy: y)))
+                                       frame: piece.frame.offsetBy(dx: 0, dy: y), zIndex: Self.zIndex(piece.kind)))
                 }
             }
         }
         return items
     }
 
+    /// A card's text lies over its code blocks and tables, which it reads
+    /// out and copies itself, so a selection's highlight and handles pass
+    /// over them. Hosted pieces (an attachment on one of its lines) lie
+    /// over the text: a picture is a control of its own, to tap and for
+    /// VoiceOver to find.
+    private static func zIndex(_ kind: ItemCardRender.Kind) -> Int {
+        switch kind {
+        case .code, .table: return 1
+        case .body: return 2
+        case .hosted: return 3
+        }
+    }
+
     private static func reuseIdentifier(_ kind: ItemCardRender.Kind) -> String {
         switch kind {
-        case .text: return "text"
+        case .body: return "text"
         case .code: return "code"
         case .table: return "table"
         case .hosted: return "hosted"
@@ -367,18 +414,33 @@ final class ItemThreadController: UIViewController, UICollectionViewDataSource, 
         if !animated { reportGeometry() }
     }
 
+    func scrollToTop(animated: Bool) {
+        collectionView.setContentOffset(CGPoint(x: 0, y: -collectionView.adjustedContentInset.top), animated: animated)
+        if !animated { reportGeometry() }
+    }
+
     func scrollViewDidScroll(_ scrollView: UIScrollView) {
         reportGeometry()
     }
 
-    /// Tells SwiftUI: at once, or after the view update it is in the
-    /// middle of.
-    private func notify(_ report: @escaping @MainActor () -> Void) {
-        if isInSwiftUIUpdate {
-            DispatchQueue.main.async(execute: report)
+    func scrollViewDidChangeAdjustedContentInset(_ scrollView: UIScrollView) {
+        guard geometry.placed else { return }
+        if geometry.atBottom && geometry.scrollable {
+            scrollToBottom(animated: false)
         } else {
-            report()
+            reportGeometry()
         }
+    }
+
+    /// Tells SwiftUI on the next turn of the run loop, always, so reports
+    /// land in the order they were made. Some deferred and some sent at once
+    /// could land out of order: an older report undid a newer one, and as
+    /// `reportGeometry` only sends changes, nothing corrected it and the jump
+    /// button stayed hidden. A report made while SwiftUI creates this
+    /// controller would also be dropped, as SwiftUI ignores a state write
+    /// during its own update.
+    private func notify(_ report: @escaping @MainActor () -> Void) {
+        DispatchQueue.main.async(execute: report)
     }
 
     private func reportGeometry() {
@@ -436,12 +498,13 @@ final class ItemThreadController: UIViewController, UICollectionViewDataSource, 
             let piece = render.pieces[pieceIndex]
             dimmed = render.content.hasDelivery
             switch piece.kind {
-            case .text(let text):
-                (cell as? ItemTextCell)?.configure(text: text, router: factory.router)
+            case .body(let body):
+                (cell as? ItemTextCell)?.configure(body: body, router: router)
             case .code(let language, let code):
-                (cell as? ItemCodeCell)?.configure(language: language, code: code, style: render.style.code)
+                (cell as? ItemCodeCell)?.configure(language: language, code: code, style: render.style.code,
+                                                    cardText: render.content.copyText)
             case .table(let table):
-                (cell as? ItemTableCell)?.configure(layout: table, router: factory.router)
+                (cell as? ItemTableCell)?.configure(layout: table, router: router)
             case .hosted(let hosted):
                 guard let cell = cell as? HostedRowCell else { return }
                 // Leading in its frame, as in the card's stack.
@@ -462,6 +525,95 @@ final class ItemThreadController: UIViewController, UICollectionViewDataSource, 
         cell.contentView.alpha = dimmed ? 0.85 : 1
     }
 
+    /// Copy, for the whole card, on a long-press inside it that no piece
+    /// takes for itself: blank space in the card, beside or between its
+    /// text, and its caption. Presses on the text select it; code blocks,
+    /// tables and attachments keep their own menus. The whole card lifts.
+    func collectionView(_ collectionView: UICollectionView,
+                        contextMenuConfigurationForItemsAt indexPaths: [IndexPath],
+                        point: CGPoint) -> UIContextMenuConfiguration? {
+        guard let (row, text) = cardCopy(at: point) else { return nil }
+        return UIContextMenuConfiguration(identifier: NSNumber(value: row), previewProvider: nil) { _ in
+            UIMenu(children: [UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
+                Pasteboard.copy(text)
+            }])
+        }
+    }
+
+    func collectionView(_ collectionView: UICollectionView,
+                        contextMenuConfiguration configuration: UIContextMenuConfiguration,
+                        highlightPreviewForItemAt indexPath: IndexPath) -> UITargetedPreview? {
+        cardPreview(configuration)
+    }
+
+    func collectionView(_ collectionView: UICollectionView,
+                        contextMenuConfiguration configuration: UIContextMenuConfiguration,
+                        dismissalPreviewForItemAt indexPath: IndexPath) -> UITargetedPreview? {
+        cardPreview(configuration)
+    }
+
+    /// The card a menu is for, as it is drawn: its ground and every piece
+    /// on it are separate cells, so the preview is a snapshot of the part
+    /// of its frame on screen. Cells past the screen's edge aren't drawn: a
+    /// snapshot of a tall card's whole frame showed them as a black box.
+    private func cardPreview(_ configuration: UIContextMenuConfiguration) -> UITargetedPreview? {
+        guard let row = (configuration.identifier as? NSNumber)?.intValue,
+              let frame = cardPreviewFrame(row: row),
+              let snapshot = collectionView.resizableSnapshotView(from: frame, afterScreenUpdates: false,
+                                                                  withCapInsets: .zero) else { return nil }
+        let parameters = UIPreviewParameters()
+        parameters.visiblePath = UIBezierPath(roundedRect: snapshot.bounds, cornerRadius: 10)
+        let target = UIPreviewTarget(container: collectionView, center: CGPoint(x: frame.midX, y: frame.midY))
+        return UITargetedPreview(view: snapshot, parameters: parameters, target: target)
+    }
+
+    /// The part of row `row`'s card that is on screen, in the collection
+    /// view's content coordinates: under the bar and above the reply field.
+    func cardPreviewFrame(row: Int) -> CGRect? {
+        guard let ground = layout.items.first(where: { $0.row == row && $0.kind == .ground }) else { return nil }
+        let visible = collectionView.bounds.inset(by: collectionView.adjustedContentInset)
+        let frame = ground.frame.intersection(visible)
+        return frame.isNull || frame.isEmpty ? nil : frame
+    }
+
+    /// The card text a long-press at `point` (in the collection view)
+    /// copies, or `nil` when the press belongs to a piece or isn't on a card.
+    func cardCopyText(at point: CGPoint) -> String? { cardCopy(at: point)?.text }
+
+    private func cardCopy(at point: CGPoint) -> (row: Int, text: String)? {
+        var item: ItemThreadCellItem?
+        var view = collectionView.hitTest(point, with: nil)
+        while let current = view, current !== collectionView {
+            // On the text (it only takes presses there), or a code view.
+            if current is UITextView { return nil }
+            if let cell = current as? UICollectionViewCell {
+                if let index = collectionView.indexPath(for: cell)?.item, index < layout.items.count {
+                    item = layout.items[index]
+                }
+                break
+            }
+            view = current.superview
+        }
+        // A card's ground takes no touches: a press on its padding, or
+        // between its pieces, reaches the collection view itself.
+        if item == nil {
+            item = layout.items.first { $0.kind == .ground && $0.frame.contains(point) }
+        }
+        guard let item, case .card(let render) = measured[item.row] else { return nil }
+        switch item.kind {
+        case .ground:
+            break
+        case .piece(let pieceIndex):
+            switch render.pieces[pieceIndex].kind {
+            case .body, .hosted(.detail(.caption)): break
+            default: return nil
+            }
+        default:
+            return nil
+        }
+        return render.content.copyText.map { (item.row, $0) }
+    }
+
     // MARK: Test seams
 
     var framesForTesting: ItemThreadFrames { frames }
@@ -474,6 +626,10 @@ final class ItemThreadController: UIViewController, UICollectionViewDataSource, 
 struct ItemThreadRepresentable: UIViewControllerRepresentable {
     let detail: ItemDetailView
     let proxy: ItemThreadProxy
+    /// The session's tracker-link answers. Unused here, but a new answer
+    /// is a new value, so SwiftUI updates the controller and the cards
+    /// whose links it answers are built and measured again with their chip.
+    var linkAnswers: [TrackerLinkTarget: TrackerLinkLookup] = [:]
     let onGeometryChange: (ItemThreadController.Geometry) -> Void
 
     func makeUIViewController(context: Context) -> ItemThreadController {
@@ -488,7 +644,7 @@ struct ItemThreadRepresentable: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: ItemThreadController, context: Context) {
         controller.onGeometryChange = onGeometryChange
         proxy.controller = controller
-        controller.update(factory: factory(context), inSwiftUIUpdate: true)
+        controller.update(factory: factory(context))
     }
 
     private func factory(_ context: Context) -> ItemThreadPieceFactory {
@@ -496,7 +652,8 @@ struct ItemThreadRepresentable: UIViewControllerRepresentable {
     }
 }
 
-/// The jump-to-bottom button's way to the controller.
+/// The way to the controller for the jump-to-bottom button and the
+/// navigation bar's tap.
 @MainActor
 final class ItemThreadProxy {
     weak var controller: ItemThreadController?
@@ -504,14 +661,27 @@ final class ItemThreadProxy {
 
 /// The item's detail surface with the native thread: the recycling list,
 /// then the same rule, reply composer and ground as `ItemDetailView`.
-struct ItemNativeThreadView: View {
+/// `aboveComposer` sits between the rule and the composer (the host's
+/// voice-note bar).
+struct ItemNativeThreadView<AboveComposer: View>: View {
     let detail: ItemDetailView
+    @ViewBuilder let aboveComposer: () -> AboveComposer
     @State private var geometry = ItemThreadController.Geometry()
     @State private var proxy = ItemThreadProxy()
+    /// Ticks once a minute so the captions' relative dates move on while
+    /// the thread is open and nothing else changes.
+    @State private var clock = Date()
+    @Environment(\.trackerNumberLinks) private var trackerNumberLinks
+
+    init(detail: ItemDetailView, @ViewBuilder aboveComposer: @escaping () -> AboveComposer) {
+        self.detail = detail
+        self.aboveComposer = aboveComposer
+    }
 
     var body: some View {
         VStack(spacing: 0) {
-            ItemThreadRepresentable(detail: detail, proxy: proxy) { geometry = $0 }
+            ItemThreadRepresentable(detail: detail.captionsDrawn(at: clock), proxy: proxy,
+                                    linkAnswers: trackerNumberLinks?.titles?.answers ?? [:]) { geometry = $0 }
                 .ignoresSafeArea(.container, edges: .top)
                 .overlay(alignment: .bottomTrailing) {
                     if ItemDetailView.showsJumpToBottom(placed: geometry.placed, scrollable: geometry.scrollable,
@@ -522,8 +692,52 @@ struct ItemNativeThreadView: View {
                 .animation(.easeInOut(duration: 0.18), value: geometry.atBottom)
                 .animation(.easeInOut(duration: 0.18), value: geometry.scrollable)
             Divider()
+            aboveComposer()
             detail.replyComposer()
         }
         .background(MatronTimelineBackground())
+        // Restarted when a newer comment lands, so its "now" turns into
+        // "1 min ago" on time.
+        .task(id: detail.captionDates.max()) {
+            while !Task.isCancelled {
+                let now = Date()
+                clock = now
+                let wake = ItemDetailView.nextCaptionRefresh(dates: detail.captionDates, now: now)
+                try? await Task.sleep(for: .seconds(wake.timeIntervalSince(now) + 0.05))
+            }
+        }
+        // With a principal item and no title, the bar would otherwise keep
+        // an empty large-title row: 52 points taller, which pushes the
+        // thread down and knocks a reader at the bottom off it.
+        .navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            // A tap on the navigation bar goes to the top, as a tap on the
+            // status bar does: clear, and as wide as the bar's middle. The
+            // bar sizes the item to its ideal width, cut down to the room
+            // between the back button and the actions; with no ideal width
+            // it is 10 points wide.
+            // The item's kind, number, status and mission sit over it, so
+            // the thread can open on the title; only the mission line takes
+            // its own taps.
+            ToolbarItem(placement: .principal) {
+                ZStack {
+                    Color.clear
+                        .frame(idealWidth: 2000, maxWidth: .infinity, minHeight: 44)
+                        .contentShape(Rectangle())
+                        .onTapGesture { proxy.controller?.scrollToTop(animated: true) }
+                        .accessibilityElement()
+                        .accessibilityLabel("Scroll to top")
+                        .accessibilityAddTraits(.isButton)
+                        .accessibilityIdentifier("item.scrollToTop")
+                    detail.navigationSummary
+                }
+            }
+        }
+    }
+}
+
+extension ItemNativeThreadView where AboveComposer == EmptyView {
+    init(detail: ItemDetailView) {
+        self.init(detail: detail) { EmptyView() }
     }
 }

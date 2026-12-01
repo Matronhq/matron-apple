@@ -17,6 +17,9 @@ struct MacTimelineLinkRouting {
     /// at all — the table's hosting views don't inherit `MacChatView`'s
     /// environment, so it is handed over with the actions.
     var conversationLinkHost: ConversationLinkHost?
+    /// Opens, folds or copies a `collapsed` code block (`CollapsedFences`).
+    /// Only the item thread sets it.
+    var foldLink: ((CollapsedFences.Link) -> Void)?
 }
 
 /// The native text row of the table timeline: bubble chrome, the message body
@@ -94,7 +97,7 @@ final class MacTextRowView: NSTableCellView {
         pillsHost = Self.install(layout.pillsFrame == nil ? nil : pills(), in: pillsHost, on: self)
         sendStateHost = Self.install(layout.sendStateFrame == nil ? nil : sendState(), in: sendStateHost, on: self)
 
-        // `MacTimelineItemView` dims the whole rendered body (avatar, bubble,
+        // `TimelineItemView` dims the whole rendered body (avatar, bubble,
         // pills) while an own message is sending; the footer stays opaque.
         let alpha: CGFloat = content.isOwn && content.sendState == .sending ? 0.7 : 1
         for view in [bubble, body, timeLabel, avatarHost, pillsHost] as [NSView?] { view?.alphaValue = alpha }
@@ -185,6 +188,7 @@ final class MacTextRowView: NSTableCellView {
     // MARK: Testing
 
     var bubbleFrameForTesting: CGRect { bubble.frame }
+    var renderForTesting: MacTextRowRender? { render }
     var bubbleShadowPathForTesting: CGPath? { bubble.layer?.shadowPath }
     var bubbleShadowOpacityForTesting: Float? { bubble.layer?.shadowOpacity }
     var bubbleShadowColorForTesting: CGColor? { bubble.layer?.shadowColor }

@@ -7,7 +7,14 @@ import MatronModels
 // migration v10 (JournalStore.swift). Filled from GET /missions and
 // GET /missions/:id by `MissionsSync` — never from the event log.
 
-private let missionsEncoder = JSONEncoder()
+/// Sorted keys: the same value always encodes to the same text, so a
+/// record built from an unchanged mission equals its stored row and the
+/// write can be skipped (`saveChanged`).
+private let missionsEncoder: JSONEncoder = {
+    let encoder = JSONEncoder()
+    encoder.outputFormatting = .sortedKeys
+    return encoder
+}()
 private let missionsDecoder = JSONDecoder()
 
 private func ms(_ d: Date) -> Int64 { Int64(d.timeIntervalSince1970 * 1000) }
@@ -32,9 +39,13 @@ public struct MissionRecord: Codable, FetchableRecord, PersistableRecord, Equata
     public var lastActivityAt: Int64?
     /// See `Mission.name`. Nullable: rows cached before `mission_names`.
     public var name: String?
+    /// See `Mission.statusContributor`. Nullable: added by the
+    /// `contributors` migration.
+    public var statusContributor: String?
 
     enum CodingKeys: String, CodingKey {
         case id, num, state, title, body, status, activity, name
+        case statusContributor = "status_contributor"
         case closeSummary = "close_summary", closedBy = "closed_by", closedOverOpenItems = "closed_over_open_items"
         case originConvoId = "origin_convo_id", originDeviceId = "origin_device_id", createdBy = "created_by"
         case createdAt = "created_at", updatedAt = "updated_at", lastMilestoneAt = "last_milestone_at"
@@ -68,6 +79,7 @@ public struct MissionRecord: Codable, FetchableRecord, PersistableRecord, Equata
         status = m.status; statusBy = m.statusBy?.rawValue; statusUpdatedAt = ms(m.statusUpdatedAt)
         projectId = m.projectID; projectNum = m.projectNum; activity = m.activity?.rawValue
         lastActivityAt = ms(m.lastActivityAt); name = m.name
+        statusContributor = m.statusContributor
     }
 
     public var mission: Mission {
@@ -89,7 +101,7 @@ public struct MissionRecord: Codable, FetchableRecord, PersistableRecord, Equata
                        status: status, statusBy: statusBy.flatMap(ItemAuthor.init(rawValue:)),
                        statusUpdatedAt: date(statusUpdatedAt),
                        projectID: projectId, projectNum: projectNum, activity: activity.flatMap(MissionActivity.init(rawValue:)),
-                       lastActivityAt: date(lastActivityAt), name: name)
+                       lastActivityAt: date(lastActivityAt), name: name, statusContributor: statusContributor)
     }
 }
 
@@ -98,9 +110,13 @@ public struct MilestoneRecord: Codable, FetchableRecord, PersistableRecord, Equa
     public var id: String; public var missionId: String; public var num: Int; public var kind: String
     public var title: String; public var body: String; public var convoId: String; public var seq: Int64
     public var deviceId: Int64; public var createdBy: String; public var createdAt: Int64
+    /// The milestone's contributor as JSON; `nil` for the user's own side.
+    /// Nullable: added by the `contributors` migration.
+    public var contributorJson: String?
 
     enum CodingKeys: String, CodingKey {
         case id, num, kind, title, body, seq
+        case contributorJson = "contributor_json"
         case missionId = "mission_id", convoId = "convo_id", deviceId = "device_id"
         case createdBy = "created_by", createdAt = "created_at"
     }
@@ -109,12 +125,18 @@ public struct MilestoneRecord: Codable, FetchableRecord, PersistableRecord, Equa
         id = m.id; missionId = m.missionID; num = m.num; kind = m.kind.rawValue; title = m.title
         body = m.body; convoId = m.convoID; seq = m.seq; deviceId = m.deviceID
         createdBy = m.createdBy.rawValue; createdAt = ms(m.createdAt)
+        contributorJson = m.contributor
+            .flatMap { try? missionsEncoder.encode($0) }
+            .flatMap { String(data: $0, encoding: .utf8) }
     }
 
     public var milestone: Milestone {
         Milestone(id: id, missionID: missionId, num: num, kind: MilestoneKind(rawValue: kind) ?? .progress,
                   title: title, body: body, convoID: convoId, seq: seq, deviceID: deviceId,
-                  createdBy: ItemAuthor(rawValue: createdBy) ?? .agent, createdAt: date(createdAt))
+                  createdBy: ItemAuthor(rawValue: createdBy) ?? .agent, createdAt: date(createdAt),
+                  contributor: contributorJson
+                      .flatMap { $0.data(using: .utf8) }
+                      .flatMap { try? missionsDecoder.decode(Contributor.self, from: $0) })
     }
 }
 
@@ -189,7 +211,44 @@ extension JournalStore {
 
     public func upsertMissions(_ missions: [Mission]) throws {
         guard !missions.isEmpty else { return }
-        try db.write { db in for m in missions { try MissionRecord(m).save(db) } }
+        try metrics.measureWrite("upsertMissions", on: db) { db in try Self.saveChanged(missions.map(MissionRecord.init), db) }
+    }
+
+    /// Saves the records that differ from their stored rows, and only
+    /// those. The mission and project refreshes resend every row each
+    /// time, mostly unchanged, and an identical `save()` is still a write:
+    /// every observation of the table would re-read it (each of the
+    /// dashboard's mission streams is a full-table read) only to find
+    /// nothing new. Skipping them leaves a refresh that changed nothing
+    /// with no write at all.
+    static func saveChanged<R: FetchableRecord & PersistableRecord & Equatable>(
+        _ records: [R], db: Database, key: (R) -> String
+    ) throws {
+        guard !records.isEmpty else { return }
+        let stored = try R.fetchAll(db, keys: records.map(key))
+        let byKey = Dictionary(stored.map { (key($0), $0) }, uniquingKeysWith: { first, _ in first })
+        for record in records where byKey[key(record)] != record { try record.save(db) }
+    }
+
+    static func saveChanged(_ records: [MissionRecord], _ db: Database) throws {
+        try saveChanged(records, db: db, key: \.id)
+    }
+
+    /// The keys of `records` that differ from their stored rows, read on a
+    /// reader. A full-list refresh compares every row it was sent, and on a
+    /// cold page cache those reads take seconds; done inside the write they
+    /// held the writer, and every journal write queued behind them. The
+    /// write then passes only these to `saveChanged`, which compares them
+    /// again on the writer, so a row changed in between is still judged on
+    /// what is stored. A row that matched here and was changed in between
+    /// is left as the newer write made it.
+    static func changedKeys<R: FetchableRecord & TableRecord & Equatable>(
+        _ records: [R], in reader: any DatabaseReader, key: (R) -> String
+    ) throws -> Set<String> {
+        guard !records.isEmpty else { return [] }
+        let stored = try reader.read { db in try R.fetchAll(db, keys: records.map(key)) }
+        let byKey = Dictionary(stored.map { (key($0), $0) }, uniquingKeysWith: { first, _ in first })
+        return Set(records.filter { byKey[key($0)] != $0 }.map(key))
     }
 
     /// The full-list refresh's write (`MissionsSync.refreshOnce`) IS
@@ -215,7 +274,9 @@ extension JournalStore {
     /// they survive the stale-id sweep even though `missions` doesn't
     /// name them.
     public func replaceMissions(_ missions: [Mission], keeping protectedIDs: Set<String> = []) throws {
-        try db.write { db in
+        let records = missions.filter { !protectedIDs.contains($0.id) }.map(MissionRecord.init)
+        let changed = try Self.changedKeys(records, in: db, key: \.id)
+        try metrics.measureWrite("replaceMissions", on: db) { db in
             let ids = Set(missions.map(\.id)).union(protectedIDs)
             // Fix round 3, N3: `protectedIDs` keeps a protected id from
             // being DELETED, but a stale list row for it was still
@@ -224,7 +285,7 @@ extension JournalStore {
             // older snapshot until the next refresh. Skip the upsert for
             // any id this call is protecting; its already-cached row is
             // the newer one.
-            for m in missions where !protectedIDs.contains(m.id) { try MissionRecord(m).save(db) }
+            try Self.saveChanged(records.filter { changed.contains($0.id) }, db)
             let staleIDs = try String.fetchAll(
                 db, MissionRecord.filter(!ids.contains(Column("id"))).select(Column("id"), as: String.self))
             guard !staleIDs.isEmpty else { return }
@@ -255,7 +316,7 @@ extension JournalStore {
     /// to one arriving), so a suppressed no-op emission changes nothing
     /// there either.
     public func missionsStream(state: MissionState?) -> AsyncStream<[Mission]> {
-        Self.stream(ValueObservation.measuredTracking("missionsStream.state", in: metrics) { db in try Self.missionsRequest(state).fetchAll(db).map(\.mission) }
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("missionsStream.state", in: metrics) { db in try Self.missionsRequest(state).fetchAll(db).map(\.mission) }
             .removeDuplicates(), in: db)
     }
 
@@ -270,7 +331,7 @@ extension JournalStore {
     }
 
     public func missionStream(id: String) -> AsyncStream<Mission?> {
-        Self.stream(ValueObservation.measuredTracking("missionStream", in: metrics) { db in try MissionRecord.fetchOne(db, key: id)?.mission }, in: db)
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("missionStream", in: metrics) { db in try MissionRecord.fetchOne(db, key: id)?.mission }, in: db)
     }
 
     // MARK: Milestones
@@ -279,9 +340,10 @@ extension JournalStore {
     /// detail fetch is the authority, so a milestone the server no longer
     /// returns (sieved, or the mission repointed) must not linger.
     public func replaceMilestones(missionID: String, _ milestones: [Milestone]) throws {
-        try db.write { db in
-            try MilestoneRecord.filter(Column("mission_id") == missionID).deleteAll(db)
-            for m in milestones { try MilestoneRecord(m).insert(db) }
+        try metrics.measureWrite("replaceMilestones", on: db) { db in
+            let keep = milestones.map(\.id)
+            try MilestoneRecord.filter(Column("mission_id") == missionID && !keep.contains(Column("id"))).deleteAll(db)
+            try Self.saveChanged(milestones.map(MilestoneRecord.init), db: db, key: \.id)
         }
     }
 
@@ -289,7 +351,7 @@ extension JournalStore {
     /// missions, so it cannot replace any one mission's list.
     public func upsertMilestones(_ milestones: [Milestone]) throws {
         guard !milestones.isEmpty else { return }
-        try db.write { db in for m in milestones { try MilestoneRecord(m).save(db) } }
+        try metrics.measureWrite("upsertMilestones", on: db) { db in try Self.saveChanged(milestones.map(MilestoneRecord.init), db: db, key: \.id) }
     }
 
     private static func milestonesForMission(_ missionID: String) -> QueryInterfaceRequest<MilestoneRecord> {
@@ -302,7 +364,7 @@ extension JournalStore {
     }
 
     public func milestonesStream(missionID: String) -> AsyncStream<[Milestone]> {
-        Self.stream(ValueObservation.measuredTracking("milestonesStream", in: metrics) { db in try Self.milestonesForMission(missionID).fetchAll(db).map(\.milestone) }, in: db)
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("milestonesStream", in: metrics) { db in try Self.milestonesForMission(missionID).fetchAll(db).map(\.milestone) }, in: db)
     }
 
     /// The per-conversation view (`GET /milestones?convo=`), newest first.
@@ -322,13 +384,22 @@ extension JournalStore {
     /// without this the old mission's cached row would still claim to be
     /// current too, and the title tap could open it (PR 278 review).
     public func replaceMissionConversations(missionID: String, _ conversations: [MissionConversation]) throws {
-        try db.write { db in
-            try MissionConversationRecord.filter(Column("mission_id") == missionID).deleteAll(db)
-            for c in conversations { try MissionConversationRecord(missionID: missionID, c).insert(db) }
+        try metrics.measureWrite("replaceMissionConversations", on: db) { db in
+            let keep = conversations.map(\.id)
+            try MissionConversationRecord
+                .filter(Column("mission_id") == missionID && !keep.contains(Column("convo_id")))
+                .deleteAll(db)
+            let stored = try MissionConversationRecord.filter(Column("mission_id") == missionID).fetchAll(db)
+            let byConvo = Dictionary(stored.map { ($0.convoId, $0) }, uniquingKeysWith: { first, _ in first })
+            for c in conversations {
+                let record = MissionConversationRecord(missionID: missionID, c)
+                if byConvo[c.id] != record { try record.save(db) }
+            }
             let current = conversations.filter(\.isCurrent).map(\.id)
             if !current.isEmpty {
                 try MissionConversationRecord
-                    .filter(current.contains(Column("convo_id")) && Column("mission_id") != missionID)
+                    .filter(current.contains(Column("convo_id")) && Column("mission_id") != missionID
+                            && Column("is_current") == true)
                     .updateAll(db, Column("is_current").set(to: false))
             }
         }
@@ -343,7 +414,7 @@ extension JournalStore {
     }
 
     public func missionConversationsStream(missionID: String) -> AsyncStream<[MissionConversation]> {
-        Self.stream(ValueObservation.measuredTracking("missionConversationsStream", in: metrics) { db in
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("missionConversationsStream", in: metrics) { db in
             try Self.missionConversationsRequest(missionID).fetchAll(db).map(\.conversation)
         }, in: db)
     }
@@ -387,7 +458,7 @@ extension JournalStore {
     /// has never cached is inserted from the link row; a cached one is left
     /// alone (the list/detail refresh owns it, with its counts).
     public func replaceConversationMissionLinks(convoID: String, _ links: [ConversationMissionLink]) throws {
-        try db.write { db in
+        try metrics.measureWrite("replaceConversationMissionLinks", on: db) { db in
             for link in links { try MissionRecord(link.mission).insert(db, onConflict: .ignore) }
             let keep = Array(Set(links.map(\.id)))
             try MissionConversationRecord
@@ -447,6 +518,13 @@ extension JournalStore {
 
     /// Every mission the conversation touched, for the header chip.
     /// Replaces `missionIDStream(convoID:)` (spec §6).
+    ///
+    /// The one store observation left on plain `tracking`: its region is
+    /// not constant. It reads missions by the ids its link rows name, and
+    /// only falls back to `missionIDQuery`'s tables when no link is
+    /// current, so a commit can move it onto rows it never read. GRDB
+    /// therefore re-fetches it on the writer, which is what keeps it from
+    /// missing that commit.
     public func missionsStream(convoID: String) -> AsyncStream<ConversationMissions> {
         Self.stream(ValueObservation.measuredTracking("missionsStream.convo", in: metrics) { db in try Self.conversationMissionsQuery(db, convoID) }
             .removeDuplicates(), in: db)
@@ -463,12 +541,8 @@ extension JournalStore {
         return Dictionary(grouping: rows, by: \.missionId).mapValues { $0.map(\.conversation) }
     }
 
-    public func allMissionConversations() throws -> [String: [MissionConversation]] {
-        try db.read(Self.allMissionConversationsQuery)
-    }
-
     public func allMissionConversationsStream() -> AsyncStream<[String: [MissionConversation]]> {
-        Self.stream(ValueObservation.measuredTracking("allMissionConversationsStream", in: metrics, Self.allMissionConversationsQuery).removeDuplicates(), in: db)
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("allMissionConversationsStream", in: metrics, Self.allMissionConversationsQuery).removeDuplicates(), in: db)
     }
 
     /// Newest milestone per mission — the card's "latest step" with its
@@ -493,7 +567,7 @@ extension JournalStore {
     public func latestMilestones() throws -> [String: Milestone] { try db.read(Self.latestMilestonesQuery) }
 
     public func latestMilestonesStream() -> AsyncStream<[String: Milestone]> {
-        Self.stream(ValueObservation.measuredTracking("latestMilestonesStream", in: metrics, Self.latestMilestonesQuery).removeDuplicates(), in: db)
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("latestMilestonesStream", in: metrics, Self.latestMilestonesQuery).removeDuplicates(), in: db)
     }
 
     /// Open items awaiting the user (questions and consent asks alike), per
@@ -517,7 +591,7 @@ extension JournalStore {
     }
 
     public func needsYouItemsByMissionStream() -> AsyncStream<[String: [TrackerItem]]> {
-        Self.stream(ValueObservation.measuredTracking("needsYouItemsByMissionStream", in: metrics, Self.needsYouItemsByMissionQuery).removeDuplicates(), in: db)
+        itemsIndex.needsYouByMissionStream()
     }
 
     /// Newest TOC heading per conversation — the session summary's second
@@ -537,10 +611,8 @@ extension JournalStore {
         return Dictionary(rows.map { ($0["c"] as String, $0["toc"] as String) }, uniquingKeysWith: { first, _ in first })
     }
 
-    public func latestSummaryTOCs() throws -> [String: String] { try db.read(Self.latestSummaryTOCsQuery) }
-
     public func latestSummaryTOCsStream() -> AsyncStream<[String: String]> {
-        Self.stream(ValueObservation.measuredTracking("latestSummaryTOCsStream", in: metrics, Self.latestSummaryTOCsQuery).removeDuplicates(), in: db)
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("latestSummaryTOCsStream", in: metrics, Self.latestSummaryTOCsQuery).removeDuplicates(), in: db)
     }
 
     // MARK: Wipe
@@ -549,7 +621,7 @@ extension JournalStore {
     /// tables inline (it cannot nest another `db.write`) — both go
     /// through `wipeMissionTables`, so "the mission cache" is defined once.
     public func wipeMissions() throws {
-        try db.write { db in try Self.wipeMissionTables(db) }
+        try metrics.measureWrite("wipeMissions", on: db) { db in try Self.wipeMissionTables(db) }
     }
 
     /// The mission cache's four tables, cleared inside a transaction the

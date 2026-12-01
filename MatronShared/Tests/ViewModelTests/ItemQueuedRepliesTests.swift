@@ -32,6 +32,26 @@ final class ItemQueuedRepliesTests: XCTestCase {
 
     // MARK: - Derivation
 
+    func testOnlyALiveResendCardMakesItsReplyEditable() {
+        func editableCard(_ seq: Int64, prompt: String, comment: String, mode: String?) -> JournalEvent {
+            var payload: [String: Any] = [
+                "kind": "queued_release", "prompt_id": prompt, "items": [["id": "\(prompt)::0", "text": "t"]],
+                "actions": [["id": "send"], ["id": "cancel"]], "item": ["item_id": "it_1", "comment_id": comment],
+            ]
+            if let mode { payload["edit"] = ["mode": mode, "hold_seconds": 600] }
+            return Self.event(seq, type: JournalEventType.prompt, payload: payload)
+        }
+        let rows = [
+            editableCard(10, prompt: "pr_a", comment: "ic_live", mode: "resend"),
+            editableCard(11, prompt: "pr_b", comment: "ic_gone", mode: "resend"),
+            editableCard(12, prompt: "pr_c", comment: "ic_old", mode: nil),
+            Self.release(20, prompt: "pr_b", action: "send"),
+        ]
+        XCTAssertEqual(ItemQueuedReplies.editable(rows: rows, itemID: "it_1"), ["ic_live"])
+        XCTAssertEqual(ItemQueuedReplies.editable(rows: rows, itemID: "it_2"), [])
+    }
+
+
     func testALiveCardMarksItsReplyQueuedWithTheCardsSeq() {
         let rows = [Self.card(10, prompt: "pr_a", comment: "ic_1", sendOne: true)]
         XCTAssertEqual(ItemQueuedReplies.derive(rows: rows, itemID: "it_1"),
@@ -89,7 +109,7 @@ final class ItemQueuedRepliesTests: XCTestCase {
         func comments(itemID: String) throws -> [TrackerComment] { thread }
         func item(id: String) throws -> TrackerItem? { nil }
         func itemOutboxRows(itemID: String) throws -> [ItemOutboxRecord] { outbox }
-        func itemsStream(scope: ItemsScope) -> AsyncStream<[TrackerItem]> { AsyncStream { _ in } }
+        func itemSectionsStream(scope: ItemsScope) -> AsyncStream<ItemsIndexSections> { AsyncStream { _ in } }
         func itemStream(id: String) -> AsyncStream<TrackerItem?> { AsyncStream { self.itemCont = $0 } }
         func commentsStream(itemID: String) -> AsyncStream<[TrackerComment]> { AsyncStream { $0.yield(self.thread) } }
         func itemOutboxStream(itemID: String) -> AsyncStream<[ItemOutboxRecord]> { AsyncStream { $0.yield(self.outbox) } }
@@ -112,6 +132,14 @@ final class ItemQueuedRepliesTests: XCTestCase {
         func refreshItem(id: String) async { lock.withLock { _refetched.append(id) } }
         func enqueueComment(itemID: String, localID: String, body: String, attachments: [TrackerAttachment], action: String?, replyTo: String?) async {}
         func queueComment(itemID: String, localID: String, body: String, attachments: [TrackerAttachment]) async -> Bool { true }
+        private var _queued: [(body: String, replaces: String?, files: [String])] = []
+        /// The typed replies queued, each with the reply it stands in for
+        /// and its attachments' names.
+        var queued: [(body: String, replaces: String?, files: [String])] { lock.withLock { _queued } }
+        func queueComment(itemID: String, localID: String, body: String, attachments: [TrackerAttachment], replaces: String?) async -> Bool {
+            lock.withLock { _queued.append((body, replaces, attachments.map(\.name))) }
+            return true
+        }
         func enqueueCreate(localID: String, _ new: NewItem) async -> Bool { true }
         func supportedStream() async -> AsyncStream<Bool> { AsyncStream { $0.yield(true) } }
         func drainOutbox() async { lock.withLock { _drains += 1 } }
@@ -120,14 +148,14 @@ final class ItemQueuedRepliesTests: XCTestCase {
         }
     }
     private final class API: ItemsProviding, @unchecked Sendable {
-        func uploadMedia(_ data: Data, contentType: String) async throws -> String { fatalError() }
+        func uploadMedia(_ data: Data, contentType: String) async throws -> String { "blob-1" }
         func closeItem(id: String, resolution: ItemResolution, comment: String?) async throws -> TrackerItem { fatalError() }
         func reopenItem(id: String, comment: String?) async throws -> TrackerItem { fatalError() }
         func listItems(_ query: ItemsListQuery) async throws -> ItemsPage { fatalError() }
         func item(id: String) async throws -> (item: TrackerItem, comments: [TrackerComment]) { fatalError() }
         func createItem(_ new: NewItem, idempotencyKey: String?) async throws -> TrackerItem { fatalError() }
         func updateItem(id: String, _ patch: ItemPatch) async throws -> TrackerItem { fatalError() }
-        func commentItem(id: String, body: String, attachments: [TrackerAttachment], action: String?, replyTo: String?, idempotencyKey: String?) async throws -> (item: TrackerItem, comment: TrackerComment) { fatalError() }
+        func commentItem(id: String, body: String, attachments: [TrackerAttachment], action: String?, replyTo: String?, idempotencyKey: String?) async throws -> (item: TrackerItem, comment: TrackerComment?) { fatalError() }
         func rankItem(id: String, _ change: ItemRankChange) async throws -> TrackerItem { fatalError() }
     }
     private final class Cards: QueuedRepliesReading, @unchecked Sendable {
@@ -156,9 +184,12 @@ final class ItemQueuedRepliesTests: XCTestCase {
         var sent: [(String, Int64, String)] { lock.withLock { _sent } }
         var fail: Bool { get { lock.withLock { _fail } } set { lock.withLock { _fail = newValue } } }
         struct Offline: Error {}
+        /// Runs while a release is on its way, before it returns.
+        var onSend: (@Sendable () async -> Void)?
         func sendQueuedRelease(convoID: String, targetSeq: Int64, choice: String) async throws {
             let f = lock.withLock { () -> Bool in _sent.append((convoID, targetSeq, choice)); return _fail }
             if f { throw Offline() }
+            await onSend?()
         }
     }
 
@@ -166,8 +197,9 @@ final class ItemQueuedRepliesTests: XCTestCase {
                                           title: "Which auth?", body: "", labels: [], links: [], originConvoID: "c1")
 
     private func make(cards: Cards = Cards(), release: Release? = Release(), store: Store = Store(),
-                      sync: Sync = Sync()) async throws -> (ItemDetailViewModel, Store, Sync) {
-        let vm = ItemDetailViewModel(itemID: "it_1", store: store, api: API(), sync: sync, queuedCards: cards, queuedRelease: release)
+                      sync: Sync = Sync(), unsentReplies: UnsentReplyStore? = nil) async throws -> (ItemDetailViewModel, Store, Sync) {
+        let vm = ItemDetailViewModel(itemID: "it_1", store: store, api: API(), sync: sync, queuedCards: cards, queuedRelease: release,
+                                     unsentReplies: unsentReplies)
         vm.start()
         try await waitUntil { sync.refetched == ["it_1"] && store.itemCont != nil }
         store.itemCont?.yield(Self.item)
@@ -349,6 +381,406 @@ final class ItemQueuedRepliesTests: XCTestCase {
         XCTAssertEqual(vm.draft, "Actually\n\nUse OAuth", "never over what's already typed")
         vm.editAndResend(commentID: "ic_1")
         XCTAssertEqual(vm.draft, "Actually\n\nUse OAuth", "a second tap doesn't paste it twice")
+    }
+
+    private static func resendCard(_ seq: Int64, prompt: String, comment: String) -> JournalEvent {
+        event(seq, type: JournalEventType.prompt, payload: [
+            "kind": "queued_release", "prompt_id": prompt, "items": [["id": "\(prompt)::0", "text": "📌 Item #12"]],
+            "actions": [["id": "send"], ["id": "cancel"]], "item": ["item_id": "it_1", "comment_id": comment],
+            "edit": ["mode": "resend", "hold_seconds": 600],
+        ])
+    }
+
+    func testEditHoldsTheQueuedReplyAndPutsItsTextInTheReplyBox_sendingCancelsTheOriginalFirst() async throws {
+        let cards = Cards(); let release = Release(); let store = Store()
+        store.thread = [Self.reply("ic_1", body: "Use OAuth")]
+        let (vm, _, _) = try await make(cards: cards, release: release, store: store)
+        try await waitUntil { vm.comments.count == 1 }
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1")])
+        try await waitUntil { vm.editableQueuedReplies == ["ic_1"] }
+        vm.draft = "half a thought"
+        await vm.editQueuedReply(commentID: "ic_1")
+        XCTAssertEqual(release.sent.map(\.2), ["edit"])
+        XCTAssertEqual(release.sent.map(\.1), [10])
+        XCTAssertEqual(vm.editingQueuedReplyID, "ic_1")
+        XCTAssertEqual(vm.draft, "Use OAuth")
+        vm.draft = "Use OAuth with PKCE"
+        let send = Task { await vm.submitComment() }
+        try await waitUntil { release.sent.count == 2 }
+        XCTAssertEqual(release.sent.map(\.2), ["edit", "cancel"], "the original is withdrawn before the edit goes")
+        try await Task.sleep(nanoseconds: 300_000_000)
+        XCTAssertEqual(vm.draft, "Use OAuth with PKCE", "nothing is posted until the bridge confirms the cancel")
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1"), Self.release(11, prompt: "pr_a", action: "cancel")])
+        await send.value
+        XCTAssertNil(vm.editingQueuedReplyID)
+        XCTAssertEqual(vm.draft, "")
+        XCTAssertEqual(vm.queuedReplies["ic_1"], .cancelled)
+        XCTAssertNil(vm.error)
+    }
+
+    /// A reply that comes back while Edit is open (an earlier page's send
+    /// failed) is held aside: it isn't sent with the edit, it is saved
+    /// meanwhile, and it is in the box once the edit has gone.
+    func testAReplyComingBackDuringAnEditIsKeptOutOfTheEdit() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("unsent-\(UUID())")
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let replies = UnsentReplyStore(directory: directory)
+        let cards = Cards(); let release = Release(); let store = Store(); let sync = Sync()
+        store.thread = [Self.reply("ic_1", body: "Use OAuth")]
+        let (vm, _, _) = try await make(cards: cards, release: release, store: store, sync: sync, unsentReplies: replies)
+        try await waitUntil { vm.comments.count == 1 }
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1")])
+        try await waitUntil { vm.editableQueuedReplies == ["ic_1"] }
+        vm.draft = "typed before"
+        await vm.editQueuedReply(commentID: "ic_1")
+        vm.draft = "Use OAuth with PKCE"
+
+        vm.takeBack(UnsentReply(text: "came back"))
+        XCTAssertEqual(vm.draft, "Use OAuth with PKCE")
+        XCTAssertEqual(UnsentReplyStore(directory: directory).reply(for: .item("it_1")).text, "typed before\n\ncame back")
+
+        let send = Task { await vm.submitComment() }
+        try await waitUntil { release.sent.count == 2 }
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1"), Self.release(11, prompt: "pr_a", action: "cancel")])
+        await send.value
+        XCTAssertEqual(sync.queued.map(\.body), ["Use OAuth with PKCE"])
+        XCTAssertEqual(vm.draft, "came back")
+        XCTAssertEqual(UnsentReplyStore(directory: directory).reply(for: .item("it_1")).text, "came back")
+    }
+
+    /// Leaving the item mid-edit ends the edit on that page: a voice note
+    /// it still sends goes as a reply of its own, and never withdraws or
+    /// stands in for the queued reply.
+    func testAVoiceNoteFromAPageClosedMidEditDoesNotReplaceTheQueuedReply() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("unsent-\(UUID())")
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let cards = Cards(); let release = Release(); let store = Store(); let sync = Sync()
+        store.thread = [Self.reply("ic_1", body: "Use OAuth")]
+        let (vm, _, _) = try await make(cards: cards, release: release, store: store, sync: sync,
+                                        unsentReplies: UnsentReplyStore(directory: directory))
+        try await waitUntil { vm.comments.count == 1 }
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1")])
+        try await waitUntil { vm.editableQueuedReplies == ["ic_1"] }
+        await vm.editQueuedReply(commentID: "ic_1")
+        vm.stop()
+        XCTAssertNil(vm.editingQueuedReplyID)
+
+        let recording = FileManager.default.temporaryDirectory.appendingPathComponent("v-\(UUID()).m4a")
+        try Data("AUDIO".utf8).write(to: recording)
+        let message = await vm.sendVoiceNote(url: recording)
+        XCTAssertNil(message)
+        XCTAssertEqual(release.sent.map(\.2), ["edit"], "nothing withdrew the queued reply")
+        XCTAssertEqual(sync.queued.map(\.replaces), [nil])
+        XCTAssertEqual(sync.queued.map(\.body), [""])
+    }
+
+    // MARK: - An edit takes the cancelled reply's place
+
+    func testAnEditedReplyIsQueuedNamingTheCancelledReplyItReplaces() async throws {
+        let cards = Cards(); let release = Release(); let store = Store(); let sync = Sync()
+        store.thread = [Self.reply("ic_1", body: "Use OAuth")]
+        let (vm, _, _) = try await make(cards: cards, release: release, store: store, sync: sync)
+        try await waitUntil { vm.comments.count == 1 }
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1")])
+        try await waitUntil { vm.editableQueuedReplies == ["ic_1"] }
+        await vm.editQueuedReply(commentID: "ic_1")
+        vm.draft = "Use OAuth with PKCE"
+        let send = Task { await vm.submitComment() }
+        try await waitUntil { release.sent.count == 2 }
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1"), Self.release(11, prompt: "pr_a", action: "cancel")])
+        await send.value
+        XCTAssertEqual(sync.queued.map(\.body), ["Use OAuth with PKCE"])
+        XCTAssertEqual(sync.queued.map(\.replaces), ["ic_1"])
+        XCTAssertNil(vm.replacingCommentID, "the next reply is a reply of its own")
+        vm.draft = "And another thing"
+        await vm.submitComment()
+        XCTAssertEqual(sync.queued.map(\.replaces), ["ic_1", nil])
+    }
+
+    func testEditAndResendOnACancelledReplyReplacesIt_oneWhoseSessionEndedDoesNot() async throws {
+        let cards = Cards(); let store = Store(); let sync = Sync()
+        store.thread = [Self.reply("ic_1", body: "Use OAuth"), Self.reply("ic_2", body: "Use SAML")]
+        let (vm, _, _) = try await make(cards: cards, store: store, sync: sync)
+        try await waitUntil { vm.comments.count == 2 }
+        cards.land([Self.card(10, prompt: "pr_a", comment: "ic_1"), Self.release(11, prompt: "pr_a", action: "cancel"),
+                    Self.card(12, prompt: "pr_b", comment: "ic_2"), Self.release(13, prompt: "pr_b", action: "expired")])
+        try await waitUntil { vm.queuedReplies.count == 2 }
+        vm.editAndResend(commentID: "ic_2")
+        XCTAssertNil(vm.replacingCommentID, "a reply that was never withdrawn stays in the thread")
+        await vm.submitComment()
+        vm.editAndResend(commentID: "ic_1")
+        XCTAssertEqual(vm.replacingCommentID, "ic_1")
+        await vm.submitComment()
+        XCTAssertEqual(sync.queued.map(\.replaces), [nil, "ic_1"])
+    }
+
+    func testTheThreadLeavesOutACancelledReplyItsEditReplaced() async throws {
+        let store = Store()
+        store.thread = [Self.reply("ic_1", body: "Use OAuth"),
+                        TrackerComment(id: "ic_2", itemID: "it_1", author: .user, body: "Use OAuth with PKCE", replaces: "ic_1")]
+        let (vm, _, _) = try await make(store: store)
+        try await waitUntil { vm.comments.count == 2 }
+        XCTAssertEqual(vm.threadComments.map(\.id), ["ic_2"])
+        XCTAssertEqual(vm.threadLoadedCommentCount, 1)
+    }
+
+    func testAnEditStillWaitingInTheOutboxAlreadyHidesTheReplyItReplaces() async throws {
+        let store = Store()
+        store.thread = [Self.reply("ic_1", body: "Use OAuth")]
+        store.outbox = [ItemOutboxRecord(localID: "L1", itemID: "it_1", op: "comment",
+                                         payloadJSON: #"{"body":"Use OAuth with PKCE","attachments":[],"replaces":"ic_1"}"#,
+                                         createdAt: 1, attempts: 1, lastError: "Server error (HTTP 502).")]
+        let (vm, _, sync) = try await make(store: store)
+        try await waitUntil { vm.comments.count == 1 && vm.pendingComments.count == 1 }
+        XCTAssertEqual(vm.threadComments, [], "one reply on screen: the edit, waiting to send")
+        // Cancelling the waiting edit brings the original back, and the
+        // text is still an edit of it.
+        store.outbox = []
+        await vm.cancelPendingReply(localID: "L1")
+        XCTAssertEqual(sync.cancelled, ["L1"])
+        XCTAssertEqual(vm.threadComments.map(\.id), ["ic_1"])
+        XCTAssertEqual(vm.draft, "Use OAuth with PKCE")
+        XCTAssertEqual(vm.replacingCommentID, "ic_1")
+    }
+
+    func testAnEditCancelledFromElsewhereStillTakesTheCancelledReplysPlace() async throws {
+        let cards = Cards(); let release = Release(); let store = Store(); let sync = Sync()
+        store.thread = [Self.reply("ic_1", body: "Use OAuth")]
+        let (vm, _, _) = try await make(cards: cards, release: release, store: store, sync: sync)
+        try await waitUntil { vm.comments.count == 1 }
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1")])
+        try await waitUntil { vm.editableQueuedReplies == ["ic_1"] }
+        await vm.editQueuedReply(commentID: "ic_1")
+        vm.draft = "Use OAuth with PKCE"
+        // Cancelled on the card in the conversation, not by Send here.
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1"), Self.release(11, prompt: "pr_a", action: "cancel")])
+        try await waitUntil { vm.editingQueuedReplyID == nil }
+        XCTAssertEqual(vm.replacingCommentID, "ic_1")
+        await vm.submitComment()
+        XCTAssertEqual(sync.queued.map(\.replaces), ["ic_1"])
+        XCTAssertEqual(release.sent.map(\.2), ["edit"], "nothing left to cancel")
+    }
+
+    func testACancelWhileTheHoldIsOnItsWayStillPutsTheTextInTheBox() async throws {
+        let cards = Cards(); let release = Release(); let store = Store(); let sync = Sync()
+        store.thread = [Self.reply("ic_1", body: "Use OAuth")]
+        let (vm, _, _) = try await make(cards: cards, release: release, store: store, sync: sync)
+        try await waitUntil { vm.comments.count == 1 }
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1")])
+        try await waitUntil { vm.editableQueuedReplies == ["ic_1"] }
+        vm.draft = "By the way"
+        let cancelled = [Self.resendCard(10, prompt: "pr_a", comment: "ic_1"), Self.release(11, prompt: "pr_a", action: "cancel")]
+        release.onSend = {
+            cards.land(cancelled)
+            // Long enough for the view model to take the release in.
+            try? await Task.sleep(nanoseconds: 300_000_000)
+        }
+        let edit = Task { await vm.editQueuedReply(commentID: "ic_1") }
+        try await waitUntil { vm.replacingCommentID == "ic_1" }
+        XCTAssertEqual(vm.draft, "By the way\n\nUse OAuth", "in the box as soon as it is the reply being replaced, before the hold returns")
+        await edit.value
+        XCTAssertEqual(vm.draft, "By the way\n\nUse OAuth", "and not pasted twice")
+    }
+
+    func testAnEditCarriesTheFilesOfTheReplyItReplaces() async throws {
+        let cards = Cards(); let store = Store(); let sync = Sync()
+        let file = TrackerAttachment(blobRef: "blob_1", mime: "application/pdf", name: "plan.pdf", size: 10)
+        store.thread = [TrackerComment(id: "ic_1", itemID: "it_1", author: .user, body: "See the plan", attachments: [file])]
+        let (vm, _, _) = try await make(cards: cards, store: store, sync: sync)
+        try await waitUntil { vm.comments.count == 1 }
+        cards.land([Self.card(10, prompt: "pr_a", comment: "ic_1"), Self.release(11, prompt: "pr_a", action: "cancel")])
+        try await waitUntil { vm.queuedReplies["ic_1"] == .cancelled }
+        vm.editAndResend(commentID: "ic_1")
+        vm.draft = "See the plan, page 2"
+        await vm.submitComment()
+        XCTAssertEqual(sync.queued.map(\.files), [["plan.pdf"]], "the hidden original's file is not lost")
+        XCTAssertEqual(sync.queued.map(\.replaces), ["ic_1"])
+    }
+
+    func testACancelledReplyOfFilesAloneIsNotReplacedByTheNextReply() async throws {
+        let cards = Cards(); let store = Store(); let sync = Sync()
+        let file = TrackerAttachment(blobRef: "blob_1", mime: "application/pdf", name: "plan.pdf", size: 10)
+        store.thread = [TrackerComment(id: "ic_1", itemID: "it_1", author: .user, body: "", attachments: [file])]
+        let (vm, _, _) = try await make(cards: cards, store: store, sync: sync)
+        try await waitUntil { vm.comments.count == 1 }
+        cards.land([Self.card(10, prompt: "pr_a", comment: "ic_1"), Self.release(11, prompt: "pr_a", action: "cancel")])
+        try await waitUntil { vm.queuedReplies["ic_1"] == .cancelled }
+        vm.editAndResend(commentID: "ic_1")
+        XCTAssertNil(vm.replacingCommentID, "nothing went into the box, so nothing is an edit of it")
+        vm.draft = "Something else entirely"
+        await vm.submitComment()
+        XCTAssertEqual(sync.queued.map(\.replaces), [nil])
+        XCTAssertEqual(sync.queued.map(\.files), [[]])
+    }
+
+    func testOnlyTheUsersOwnRepliesAreEverLeftOut() {
+        let mine = Self.reply("ic_1", body: "Use OAuth")
+        let agents = TrackerComment(id: "ic_2", itemID: "it_1", author: .agent, body: "Noted")
+        XCTAssertEqual(ItemQueuedReplies.hidingReplaced([mine, agents], replaced: ["ic_1", "ic_2"]).map(\.id), ["ic_2"])
+        XCTAssertEqual(ItemQueuedReplies.hidingReplaced([mine, agents], replaced: []).map(\.id), ["ic_1", "ic_2"])
+    }
+
+    func testACommentDecodesTheReplyItReplaces() {
+        let json: [String: Any] = ["id": "ic_2", "item_id": "it_1", "author": "user", "kind": "comment", "body": "x",
+                                   "created_at": 1_000, "replaces": "ic_1"]
+        XCTAssertEqual(TrackerComment(json: json)?.replaces, "ic_1")
+        var plain = json; plain["replaces"] = nil
+        XCTAssertNil(TrackerComment(json: plain)?.replaces)
+        let cached = ItemCommentRecord(TrackerComment(json: json)!).comment
+        XCTAssertEqual(cached.replaces, "ic_1", "kept in the local cache")
+    }
+
+    func testAnUnconfirmedCancelKeepsTheEditInTheBoxAndTheReplyBeingEdited() async throws {
+        let cards = Cards(); let release = Release(); let store = Store()
+        store.thread = [Self.reply("ic_1", body: "Use OAuth")]
+        let (vm, _, _) = try await make(cards: cards, release: release, store: store)
+        vm.sendNowConfirmTimeout = .milliseconds(300)
+        try await waitUntil { vm.comments.count == 1 }
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1")])
+        try await waitUntil { vm.editableQueuedReplies == ["ic_1"] }
+        await vm.editQueuedReply(commentID: "ic_1")
+        vm.draft = "Use OAuth with PKCE"
+        await vm.submitComment()
+        XCTAssertEqual(vm.draft, "Use OAuth with PKCE")
+        XCTAssertEqual(vm.editingQueuedReplyID, "ic_1")
+        XCTAssertNotNil(vm.error)
+    }
+
+    func testCancelEditReleasesTheHoldAndGivesTheReplyBoxBack() async throws {
+        let cards = Cards(); let release = Release(); let store = Store()
+        store.thread = [Self.reply("ic_1", body: "Use OAuth")]
+        let (vm, _, _) = try await make(cards: cards, release: release, store: store)
+        try await waitUntil { vm.comments.count == 1 }
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1")])
+        try await waitUntil { vm.editableQueuedReplies == ["ic_1"] }
+        vm.draft = "half a thought"
+        await vm.editQueuedReply(commentID: "ic_1")
+        await vm.cancelQueuedReplyEdit()
+        XCTAssertEqual(release.sent.map(\.2), ["edit", "edit_cancel"])
+        XCTAssertNil(vm.editingQueuedReplyID)
+        XCTAssertEqual(vm.draft, "half a thought")
+    }
+
+    func testAReplyThatLeavesTheQueueMidEditEndsTheEdit() async throws {
+        let cards = Cards(); let release = Release(); let store = Store()
+        store.thread = [Self.reply("ic_1", body: "Use OAuth")]
+        let (vm, _, _) = try await make(cards: cards, release: release, store: store)
+        try await waitUntil { vm.comments.count == 1 }
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1")])
+        try await waitUntil { vm.editableQueuedReplies == ["ic_1"] }
+        await vm.editQueuedReply(commentID: "ic_1")
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1"), Self.release(11, prompt: "pr_a", action: "send")])
+        try await waitUntil { vm.editingQueuedReplyID == nil }
+        XCTAssertNotNil(vm.error)
+        XCTAssertEqual(vm.draft, "Use OAuth", "the edit stays in the box to send or clear")
+    }
+
+    /// A reply held aside during an edit joins the box however the edit
+    /// ends: here its queued reply left the queue.
+    func testAHeldReplyJoinsTheBoxWhenTheQueuedReplyLeavesMidEdit() async throws {
+        let cards = Cards(); let release = Release(); let store = Store()
+        store.thread = [Self.reply("ic_1", body: "Use OAuth")]
+        let (vm, _, _) = try await make(cards: cards, release: release, store: store,
+                                        unsentReplies: UnsentReplyStore(directory: unsentDirectory()))
+        try await waitUntil { vm.comments.count == 1 }
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1")])
+        try await waitUntil { vm.editableQueuedReplies == ["ic_1"] }
+        await vm.editQueuedReply(commentID: "ic_1")
+        vm.takeBack(UnsentReply(text: "came back"))
+        XCTAssertEqual(vm.draft, "Use OAuth")
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1"), Self.release(11, prompt: "pr_a", action: "send")])
+        try await waitUntil { vm.editingQueuedReplyID == nil }
+        XCTAssertEqual(vm.draft, "Use OAuth\n\ncame back")
+    }
+
+    /// The queued reply is cancelled from elsewhere mid-edit: the edit
+    /// takes its place, and a reply held aside stays apart from it.
+    func testAHeldReplyStaysApartWhenTheQueuedReplyIsCancelledElsewhere() async throws {
+        let cards = Cards(); let release = Release(); let store = Store(); let sync = Sync()
+        let directory = unsentDirectory()
+        store.thread = [Self.reply("ic_1", body: "Use OAuth")]
+        let (vm, _, _) = try await make(cards: cards, release: release, store: store, sync: sync,
+                                        unsentReplies: UnsentReplyStore(directory: directory))
+        try await waitUntil { vm.comments.count == 1 }
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1")])
+        try await waitUntil { vm.editableQueuedReplies == ["ic_1"] }
+        await vm.editQueuedReply(commentID: "ic_1")
+        vm.draft = "Use OAuth with PKCE"
+        let source = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID())-note.png")
+        try Data([1]).write(to: source)
+        let file = try StagedAttachment.stage(moving: source, filename: "note.png")
+        vm.takeBack(UnsentReply(text: "came back", attachments: [file]))
+        XCTAssertTrue(vm.stagedAttachments.isEmpty, "the returned file is held aside")
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1"), Self.release(11, prompt: "pr_a", action: "cancel")])
+        try await waitUntil { vm.editingQueuedReplyID == nil }
+        XCTAssertEqual(vm.replacingCommentID, "ic_1")
+        XCTAssertEqual(vm.draft, "Use OAuth with PKCE", "the held reply is not in the edit")
+        XCTAssertTrue(vm.stagedAttachments.isEmpty)
+        await vm.submitComment()
+        XCTAssertEqual(sync.queued.map(\.body), ["Use OAuth with PKCE"])
+        XCTAssertEqual(sync.queued.map(\.replaces), ["ic_1"])
+        XCTAssertEqual(sync.queued.first?.files ?? ["?"], [], "the file didn't go with the edit")
+        XCTAssertEqual(vm.draft, "came back")
+        XCTAssertEqual(vm.stagedAttachments.map(\.filename), ["note.png"])
+        let saved = UnsentReplyStore(directory: directory).reply(for: .item("it_1"))
+        XCTAssertEqual(saved.text, "came back")
+        XCTAssertEqual(saved.attachments.map(\.filename), ["note.png"])
+        file.deleteStagedCopy()
+    }
+
+    /// Cancel edit: a held reply joins what was typed before Edit.
+    func testAHeldReplyJoinsWhatWasTypedBeforeEditOnCancel() async throws {
+        let cards = Cards(); let release = Release(); let store = Store()
+        store.thread = [Self.reply("ic_1", body: "Use OAuth")]
+        let (vm, _, _) = try await make(cards: cards, release: release, store: store,
+                                        unsentReplies: UnsentReplyStore(directory: unsentDirectory()))
+        try await waitUntil { vm.comments.count == 1 }
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1")])
+        try await waitUntil { vm.editableQueuedReplies == ["ic_1"] }
+        vm.draft = "typed before"
+        await vm.editQueuedReply(commentID: "ic_1")
+        vm.takeBack(UnsentReply(text: "came back"))
+        await vm.cancelQueuedReplyEdit()
+        XCTAssertEqual(vm.draft, "typed before\n\ncame back")
+    }
+
+    /// A reply that comes back while the edit's original is being withdrawn
+    /// is held too: it isn't sent with the edit.
+    func testAReplyComingBackWhileTheOriginalIsWithdrawnIsNotSentWithTheEdit() async throws {
+        let cards = Cards(); let release = Release(); let store = Store(); let sync = Sync()
+        store.thread = [Self.reply("ic_1", body: "Use OAuth")]
+        let (vm, _, _) = try await make(cards: cards, release: release, store: store, sync: sync,
+                                        unsentReplies: UnsentReplyStore(directory: unsentDirectory()))
+        try await waitUntil { vm.comments.count == 1 }
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1")])
+        try await waitUntil { vm.editableQueuedReplies == ["ic_1"] }
+        await vm.editQueuedReply(commentID: "ic_1")
+        vm.draft = "Use OAuth with PKCE"
+        let send = Task { await vm.submitComment() }
+        try await waitUntil { release.sent.count == 2 }
+        vm.takeBack(UnsentReply(text: "came back"))
+        cards.land([Self.resendCard(10, prompt: "pr_a", comment: "ic_1"), Self.release(11, prompt: "pr_a", action: "cancel")])
+        await send.value
+        XCTAssertEqual(sync.queued.map(\.body), ["Use OAuth with PKCE"])
+        XCTAssertEqual(vm.draft, "came back")
+    }
+
+    private func unsentDirectory() -> URL {
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("unsent-\(UUID())")
+        addTeardownBlock { try? FileManager.default.removeItem(at: url) }
+        return url
+    }
+
+    func testACardWithoutResendEditOffersNoEdit() async throws {
+        let cards = Cards(); let release = Release(); let store = Store()
+        store.thread = [Self.reply("ic_1", body: "Use OAuth")]
+        let (vm, _, _) = try await make(cards: cards, release: release, store: store)
+        try await waitUntil { vm.comments.count == 1 }
+        cards.land([Self.card(10, prompt: "pr_a", comment: "ic_1")])
+        try await waitUntil { vm.queuedReplies["ic_1"] != nil }
+        await vm.editQueuedReply(commentID: "ic_1")
+        XCTAssertTrue(release.sent.isEmpty)
+        XCTAssertNil(vm.editingQueuedReplyID)
     }
 
     private static func outboxRow(_ localID: String, body: String, action: String? = nil) -> ItemOutboxRecord {

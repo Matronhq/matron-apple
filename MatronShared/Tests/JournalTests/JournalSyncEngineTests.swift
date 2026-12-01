@@ -45,6 +45,65 @@ class JournalSyncEngineTests: XCTestCase {
         return store
     }
 
+    // MARK: verifyConnection
+
+    /// The process was suspended with the socket open and the network dropped
+    /// it: no frames, no pong, and the state still reads `.running`.
+    func testVerifyConnectionReplacesASilentSocketAndLeavesTheStateConnecting() async throws {
+        let dead = FakeWebSocketConnection()
+        dead.serve(helloOK(1))
+        dead.serve(journalLine(1))
+        let replacement = FakeWebSocketConnection()
+        replacement.serve(helloOK(2))
+        replacement.serve(journalLine(2))
+        let connector = FakeConnector([dead, replacement])
+        let store = try seededStore()
+        let engine = makeEngine(store: store, connector: connector)
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+
+        dead.pingHangs = true
+        await engine.verifyConnection(timeout: .milliseconds(20), frameProofWindow: .zero)
+
+        // Immediately, without waiting on the run loop's teardown: a caller
+        // going on to wait for `.running` must wait for the new socket.
+        try await engine.waitUntilReady()
+        XCTAssertEqual(store.cursor, 2, "caught up on the replacement socket")
+        await engine.endSync()
+    }
+
+    func testVerifyConnectionKeepsASocketThatAnswersThePing() async throws {
+        let socket = FakeWebSocketConnection()
+        socket.serve(helloOK(1))
+        socket.serve(journalLine(1))
+        let connector = FakeConnector([socket])
+        let engine = makeEngine(store: try seededStore(), connector: connector)
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+
+        await engine.verifyConnection(timeout: .seconds(5), frameProofWindow: .zero)
+
+        let running = await engine.isConnectedAndCaughtUp
+        XCTAssertTrue(running)
+        await engine.endSync()
+    }
+
+    func testVerifyConnectionTakesARecentFrameAsProof() async throws {
+        let socket = FakeWebSocketConnection()
+        socket.serve(helloOK(1))
+        socket.serve(journalLine(1))
+        let engine = makeEngine(store: try seededStore(), connector: FakeConnector([socket]))
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+
+        socket.pingHangs = true
+        await engine.verifyConnection(timeout: .milliseconds(20), frameProofWindow: .seconds(60))
+
+        let running = await engine.isConnectedAndCaughtUp
+        XCTAssertTrue(running, "no ping and no reconnect within the proof window")
+        await engine.endSync()
+    }
+
     func testReplayAppliesToStoreAndReachesRunning() async throws {
         let socket = FakeWebSocketConnection()
         socket.serve(helloOK(3))
@@ -136,6 +195,119 @@ class JournalSyncEngineTests: XCTestCase {
         XCTAssertEqual(update?.deviceID, 9)
         XCTAssertEqual(update?.status.reportedAt, Date(timeIntervalSince1970: 1_754_900_000))
         XCTAssertEqual(update?.status.capacity.liveSessions, 3)
+        await engine.endSync()
+    }
+
+    /// A `device_meta` frame carries the box's lock state: it reaches
+    /// every subscriber, and the name still lands in the store.
+    func testBoxLockFanOut_fromDeviceMeta() async throws {
+        let socket = FakeWebSocketConnection()
+        socket.serve(helloOK(0))
+        let store = try seededStore()
+        let engine = makeEngine(store: store, connector: FakeConnector([socket]))
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        var iterator = engine.boxLockUpdates().makeAsyncIterator()
+        try await Task.sleep(for: .milliseconds(50))
+        socket.serve(#"{"kind":"device_meta","device_id":9,"name":"box-a","tag_char":null,"locked":{"on":false,"until":1790000600000,"lockdown_until":null}}"#)
+        let update = await iterator.next()
+        XCTAssertEqual(update?.deviceID, 9)
+        XCTAssertEqual(update?.lock, BoxLock(on: false, until: Date(timeIntervalSince1970: 1_790_000_600)))
+        XCTAssertEqual(try store.agentNames()[9], "box-a")
+        await engine.endSync()
+    }
+
+    /// The journal says the account is locked two ways on the socket: a
+    /// `panic` frame before it closes a live one, and a hello refused with
+    /// `account_locked`. Neither is a sign-out.
+    func testAccountLock_isSignalledFromThePanicFrameAndTheHello() async throws {
+        let signals = SignalLog()
+        let live = FakeWebSocketConnection()
+        live.serve(helloOK(0))
+        let refused = FakeWebSocketConnection()
+        refused.serve(#"{"kind":"control","op":"error","code":"account_locked","since":1790000000000,"unlock":true}"#)
+        let store = try seededStore()
+        let engine = JournalSyncEngine(api: JournalAPI(serverURL: URL(string: "https://x")!), store: store,
+                                       connector: FakeConnector([live, refused]), token: "t", ownSender: "user:alice",
+                                       search: nil, backoffBaseSeconds: 0.01,
+                                       credentialSignals: { signals.add($0) })
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        live.serve(#"{"kind":"panic","on":true,"since":1790000000000}"#)
+        for _ in 0..<200 where signals.locks.count < 1 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(signals.all, [.accepted, .accountLocked(AccountLock(since: 1_790_000_000_000, canUnlock: false))])
+        live.serve(#"{"kind":"control","op":"error","code":"revoked"}"#)
+        live.close()
+        for _ in 0..<200 where signals.locks.count < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(signals.locks.count, 2)
+        // The refused hello says this device was frozen: it can unlock.
+        XCTAssertEqual(signals.locks.last, AccountLock(since: 1_790_000_000_000, canUnlock: true))
+        XCTAssertFalse(signals.all.contains(.rejected))
+        await engine.endSync()
+    }
+
+    /// An unlock gives this device a new token: the engine drops the
+    /// socket it had and says hello again on a new one, with the new token.
+    func testReplaceToken_reconnectsWithTheNewToken() async throws {
+        let first = FakeWebSocketConnection()
+        first.serve(helloOK(0))
+        let second = FakeWebSocketConnection()
+        second.serve(helloOK(0))
+        let store = try seededStore()
+        let engine = makeEngine(store: store, connector: FakeConnector([first, second]))
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        XCTAssertTrue(first.sent.first?.contains(#""token":"t""#) ?? false)
+        await engine.replaceToken("fresh")
+        for _ in 0..<300 where second.sent.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        XCTAssertTrue(first.isClosed)
+        XCTAssertTrue(second.sent.first?.contains(#""token":"fresh""#) ?? false, "\(second.sent)")
+        await engine.endSync()
+    }
+
+    /// A hello that went out with the old token and is refused after an
+    /// unlock replaced it is not a sign-out: the engine says hello again
+    /// with the new token.
+    func testAnOldTokensRefusedHello_afterReplaceToken_isNotASignOut() async throws {
+        let signals = SignalLog()
+        let first = FakeWebSocketConnection()
+        let second = FakeWebSocketConnection()
+        second.serve(helloOK(0))
+        let store = try seededStore()
+        let engine = JournalSyncEngine(api: JournalAPI(serverURL: URL(string: "https://x")!), store: store,
+                                       connector: FakeConnector([first, second]), token: "old", ownSender: "user:alice",
+                                       search: nil, backoffBaseSeconds: 0.01,
+                                       credentialSignals: { signals.add($0) })
+        await engine.beginSync()
+        for _ in 0..<300 where first.sent.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        await engine.replaceToken("fresh")
+        first.serve(#"{"kind":"control","op":"error","code":"auth"}"#)
+        try await engine.waitUntilReady()
+        XCTAssertTrue(second.sent.first?.contains(#""token":"fresh""#) ?? false)
+        XCTAssertFalse(signals.all.contains(.rejected))
+        XCTAssertEqual(signals.all, [.accepted])
+        await engine.endSync()
+    }
+
+    /// The old token was refused (the unlock committed before its answer
+    /// arrived) and sync stopped; the new token starts it again.
+    func testReplaceToken_afterARefusalStoppedSync_startsItAgain() async throws {
+        let first = FakeWebSocketConnection()
+        first.serve(#"{"kind":"control","op":"error","code":"auth"}"#)
+        let second = FakeWebSocketConnection()
+        second.serve(helloOK(0))
+        let store = try seededStore()
+        let engine = makeEngine(store: store, connector: FakeConnector([first, second]))
+        await engine.beginSync()
+        for _ in 0..<300 where first.sent.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(100))
+        await engine.replaceToken("fresh")
+        try await engine.waitUntilReady()
+        XCTAssertTrue(second.sent.first?.contains(#""token":"fresh""#) ?? false)
         await engine.endSync()
     }
 
@@ -679,7 +851,7 @@ class JournalSyncEngineTests: XCTestCase {
         try await Task.sleep(for: .milliseconds(50))
 
         socket.serve(journalLine(2, convo: "cTop", type: "session_status")) // first frame, title unknown
-        let topMeta = #"{"kind":"journal","seq":3,"convo_id":"cTop","ts":3000,"sender":"agent:a","type":"convo_meta","payload":{"title":"yearly-app","parent_convo_id":null,"agent_device_id":8}}"#
+        let topMeta = #"{"kind":"journal","seq":3,"convo_id":"cTop","ts":3000,"sender":"agent:a","type":"convo_meta","payload":{"title":"acme-app","parent_convo_id":null,"agent_device_id":8}}"#
         socket.serve(topMeta)                                                // plain title → emit now
 
         let emitted = await iterator.next()
@@ -1260,12 +1432,9 @@ class JournalSyncEngineTests: XCTestCase {
         let socket1 = FakeWebSocketConnection()
         socket1.serve(helloOK(500))
         socket1.serve(#"{"kind":"control","op":"snapshot_required"}"#)
-        // Mirror the real server: it closes right after snapshot_required,
-        // deferred so it doesn't race the hello send during establish().
-        Task {
-            try? await Task.sleep(for: .milliseconds(50))
-            socket1.closeFromServer()
-        }
+        // snapshot_required makes the engine close and reconnect itself.
+        // A separate timed close can fire before beginSync() while the
+        // external refresh below is still reaching its gate.
         let socket2 = FakeWebSocketConnection()
         socket2.serve(helloOK(400))
         let connector = FakeConnector([socket1, socket2])
@@ -1305,8 +1474,8 @@ class JournalSyncEngineTests: XCTestCase {
 
     // MARK: - Late search attachment
     //
-    // On iOS the FTS index is NSFileProtectionComplete, so a background launch
-    // while the device is locked cannot open it. The engine is built once per
+    // On iOS the FTS index is only opened while protected data is available,
+    // so a background launch while the device is locked does not open it. The engine is built once per
     // session and cached for the life of the process, so one such launch used
     // to leave it with `search: nil` forever — indexing nothing, while the
     // search UI reappeared the moment the user unlocked.
@@ -1605,12 +1774,7 @@ actor RecordingSearchService: SearchService {
     func remove(eventID: String) async throws {}
     func query(_ text: String, limit: Int) async throws -> [SearchHit] { [] }
     func wipe() async throws {}
-    func recordBackfillProgress(roomID: String, indexedCount: Int, oldestEventID: String?, complete: Bool) async throws {}
-    func backfillComplete(roomID: String) async throws -> Bool { false }
-    func backfillOldestEventID(roomID: String) async throws -> String? { nil }
     func resetBackfill() async throws { resetBackfillCalls += 1 }
-    func eventCount(roomID: String) async throws -> Int { entries.count }
-    func contains(eventID: String) async throws -> Bool { entries.contains { $0.eventID == eventID } }
 }
 
 /// Local stub for the snapshot_required engine tests — deliberately separate
@@ -1872,5 +2036,15 @@ extension JournalSyncEngineTests {
         XCTAssertEqual(viewing["convo_ids"] as? [String], ["c1", "coord"])
         XCTAssertEqual(viewing["convo_id"] as? String, "coord")
         await engine.endSync()
+    }
+}
+
+private final class SignalLog: @unchecked Sendable {
+    private let lock = NSLock()
+    private var signals: [CredentialSignal] = []
+    func add(_ signal: CredentialSignal) { lock.withLock { signals.append(signal) } }
+    var all: [CredentialSignal] { lock.withLock { signals } }
+    var locks: [AccountLock] {
+        all.compactMap { if case .accountLocked(let lock) = $0 { return lock } else { return nil } }
     }
 }

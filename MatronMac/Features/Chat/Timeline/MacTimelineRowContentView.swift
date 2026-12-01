@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 import MatronChat
 import MatronModels
@@ -82,14 +83,28 @@ struct MacTimelineRowView: View, Equatable {
             && lhs.viewModel === rhs.viewModel
     }
 
-    /// Downloads a file and opens it the way a tap always has: audio and
-    /// video in the app's player, anything else in the default app.
-    private func openFile(_ mxc: URL, filename: String) {
-        Task {
-            if let url = await viewModel.writeTempFile(mxcURL: mxc, filename: filename) {
-                await MainActor.run {
-                    MacAttachmentOpener.open(url, filename: filename, preview: onPreviewMedia)
-                }
+    /// Opens a file the way a tap always has: audio and video in the
+    /// app's player at once (it fetches behind its own spinner), anything
+    /// else in the default app once downloaded.
+    private func openFile(_ mxc: URL, filename: String, mime: String?) {
+        let viewModel = viewModel
+        MacAttachmentOpener.open(
+            filename: filename, mime: mime,
+            load: { await MacAttachmentOpener.tempFile(mxc, filename: filename, in: viewModel) },
+            preview: onPreviewMedia)
+    }
+
+    /// A file chip's Download: fetched as a tap would, then the Save panel.
+    private func saveFile(_ mxc: URL, filename: String, mime: String?) {
+        Task { @MainActor in
+            guard let url = await MacAttachmentOpener.tempFile(mxc, filename: filename, in: viewModel) else { return }
+            if let failure = await MacAttachmentSaver.save(
+                url, filename: filename, contentType: MacAttachmentSaver.contentType(mime: mime, filename: filename)) {
+                // The chat's error line belongs to the view model, so a
+                // failed save says so in its own alert.
+                let alert = NSAlert()
+                alert.messageText = failure
+                alert.runModal()
             }
         }
     }
@@ -110,14 +125,22 @@ struct MacTimelineRowView: View, Equatable {
                 .buttonStyle(.plain)
                 .padding(.horizontal)
             } else {
-                MacTimelineItemView(
+                TimelineItemView(
                     item: item,
                     resolveImage: { viewModel.image(for: $0) },
+                    resolveAnimation: { viewModel.imageAnimation(for: $0) },
                     onRetry: { id in viewModel.retrySend(itemID: id) },
+                    onDiscard: { id in viewModel.discardSend(itemID: id) },
                     onTapImage: { url, img in
                         onPreviewImage(url, img)
                     },
-                    onTapFile: { mxc, filename in openFile(mxc, filename: filename) },
+                    onTapFile: { mxc, filename, mime in openFile(mxc, filename: filename, mime: mime) },
+                    videoPoster: { mxc, filename, mime, size in
+                        let media = viewModel.mediaService
+                        return MacVideoThumbnails.shared.poster(
+                            name: filename, blobRef: mxc.absoluteString, mime: mime, size: size,
+                            fetch: { await media.fetchBytes(mxcURL: mxc) })
+                    },
                     // A markdown file opens in the window's side panel,
                     // beside the chat; its Download is the old path.
                     onTapMarkdown: markdownPreview.map { panel -> (URL, String, Int64?) -> Void in
@@ -125,8 +148,14 @@ struct MacTimelineRowView: View, Equatable {
                             let media = viewModel.mediaService
                             panel.open(MarkdownPreviewRequest(mediaURL: mxc, name: filename, size: size),
                                        fetch: { await media.fetchOutcome(mxcURL: $0) },
-                                       download: { openFile(mxc, filename: filename) })
+                                       download: { openFile(mxc, filename: filename, mime: nil) })
                         }
+                    },
+                    onSaveFile: { mxc, filename, mime in saveFile(mxc, filename: filename, mime: mime) },
+                    dragFile: { mxc, filename, mime in
+                        MacAttachmentSaver.dragProvider(
+                            filename: filename, contentType: MacAttachmentSaver.contentType(mime: mime, filename: filename),
+                            load: { await MacAttachmentOpener.tempFile(mxc, filename: filename, in: viewModel) })
                     },
                     isDownloadingFile: { viewModel.isDownloadingFile($0) },
                     isMediaUnavailable: { viewModel.isMediaUnavailable($0) },
@@ -152,10 +181,20 @@ struct MacTimelineRowView: View, Equatable {
                                 decision: approve ? .approve : .deny)
                         }
                     },
-                    coordinatorBadge: { viewModel.coordinatorBadge($0, spawnRequest: $1) },
-                    onStopSession: { convoID in
-                        Task { await viewModel.stopSpawnedSession(convoID: convoID) }
+                    personHandoverState: { viewModel.handoverState($0, card: $1) },
+                    onAnswerHandover: { eventID, card, approve, exclude, keep in
+                        Task {
+                            await viewModel.answerHandover(eventID: eventID, card: card, approve: approve,
+                                                           excludeMedia: exclude, keepContributing: keep)
+                        }
                     },
+                    personHandoverExcludedMedia: { viewModel.handoverExcludedMedia($0) },
+                    onHandoverExcludedMediaChange: { viewModel.setHandoverExcludedMedia($0, $1) },
+                    personHandoverKeepContributing: { viewModel.handoverKeepContributing($0) },
+                    onHandoverKeepContributingChange: { viewModel.setHandoverKeepContributing($0, $1) },
+                    coordinatorBadge: { viewModel.coordinatorBadge($0, spawnRequest: $1) },
+                    // Only asks: the chat screen's confirmation sends it.
+                    onStopSession: { viewModel.requestStopSpawnedSession(convoID: $0) },
                     onOpenSpawnRoom: onOpenSpawnRoom,
                     onOpenItem: onOpenItem,
                     onOpenMission: onOpenMission,

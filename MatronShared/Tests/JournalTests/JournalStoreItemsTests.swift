@@ -25,7 +25,7 @@ final class JournalStoreItemsTests: XCTestCase {
         XCTAssertEqual(try store.items(scope: .all).count, 2)
         try store.upsertItems([item("it_1", num: 1, state: .closed, updated: 5)])
         XCTAssertEqual(try store.item(id: "it_1")?.state, .closed)
-        XCTAssertEqual(try store.itemsMaxUpdatedAt(), Date(timeIntervalSince1970: 5))
+        XCTAssertEqual(try store.item(id: "it_1")?.updatedAt, Date(timeIntervalSince1970: 5))
         XCTAssertEqual(try store.needsUserCounts(), ["c2": 1])
     }
 
@@ -101,15 +101,15 @@ final class JournalStoreItemsTests: XCTestCase {
         XCTAssertEqual(afterCreate?.map(\.localID), ["L2"], "only the create row is yielded")
     }
 
-    func testItemsStreamFiresOnUpsert() async throws {
+    func testItemSectionsStreamFiresOnUpsert() async throws {
         let store = try makeStore()
-        let stream = store.itemsStream(scope: .convo("c1"))
+        let stream = store.itemSectionsStream(scope: .convo("c1"))
         var it = stream.makeAsyncIterator()
         let first = await it.next()
-        XCTAssertEqual(first?.count, 0)
+        XCTAssertEqual(first, ItemsIndexSections())
         try store.upsertItems([item("it_1", num: 1)])
         let second = await it.next()
-        XCTAssertEqual(second?.map(\.id), ["it_1"])
+        XCTAssertEqual(second?.tasks.map(\.id), ["it_1"])
     }
 
     func testCommitOutboxResultIsOneWrite() throws {
@@ -247,10 +247,15 @@ final class JournalStoreItemsTests: XCTestCase {
         XCTAssertNil(labels["c3"], "an empty title is omitted from the map, box or not")
         XCTAssertEqual(labels["c4"], "Empty agent name", "an agent row with an empty name falls back to the title alone")
 
-        XCTAssertEqual(try store.conversationOriginLabel(id: "c1"), "dev-mac \u{00B7} Missions plan")
-        XCTAssertEqual(try store.conversationOriginLabel(id: "c2"), "No box")
-        XCTAssertNil(try store.conversationOriginLabel(id: "c3"), "empty title is nil from the single-id lookup too")
-        XCTAssertNil(try store.conversationOriginLabel(id: "c4-does-not-exist"), "unknown id is nil")
+        func origin(_ id: String) async -> JournalStore.ConversationOrigin? {
+            var iterator = store.conversationOriginStream(id: id).makeAsyncIterator()
+            return await iterator.next()
+        }
+        let c1 = await origin("c1"), c2 = await origin("c2"), c3 = await origin("c3"), unknown = await origin("c4-does-not-exist")
+        XCTAssertEqual(c1, .init(exists: true, label: "dev-mac \u{00B7} Missions plan"))
+        XCTAssertEqual(c2, .init(exists: true, label: "No box"))
+        XCTAssertEqual(c3, .init(exists: true, label: nil), "empty title is nil from the single-id stream too")
+        XCTAssertEqual(unknown, .unknown, "unknown id is nil")
     }
 
     /// For you rows show an item's mission chip, so an item on the mission
@@ -307,4 +312,55 @@ final class JournalStoreItemsTests: XCTestCase {
         XCTAssertEqual(untitled, "")
         XCTAssertNil(unknown)
     }
+}
+
+/// `upsertItems` with a page the store already holds: no row is written.
+class ItemUpsertUnchangedPageTests: XCTestCase {
+    /// `ItemUpsertUnchangedPagePoolTests` runs it again on a pool.
+    class var writerKind: StoreWriterKind { .queue }
+
+    /// The poll re-sends every item. An upsert page whose items are all as
+    /// stored writes no row: the feed publishes nothing, so no index
+    /// projection is recomputed, and no item observation re-fetches.
+    func testAnUnchangedUpsertPageCommitsNothing() throws {
+        let metrics = StoreMetrics()
+        let store = try makeTestStore(Self.writerKind, metrics: metrics)
+        let page = (1...20).map { n in
+            TrackerItem(id: "i\(n)", num: n, kind: n % 2 == 0 ? .question : .task, awaiting: .user, rank: Double(n),
+                        title: "Item \(n)", body: "Body", labels: ["a", "b"],
+                        links: [TrackerLink(url: "https://example.com/\(n)", title: "Link")],
+                        attachments: [TrackerAttachment(blobRef: "blob\(n)", mime: "image/png", name: "shot.png", size: 10)],
+                        originConvoID: "c1", createdAt: Date(timeIntervalSince1970: 1_900_000_000),
+                        updatedAt: Date(timeIntervalSince1970: 1_900_000_000 + Double(n)), commentCount: 2,
+                        missionID: "m1", missionNum: 1, actions: ["Go", "Stop"], chosenAction: "Go",
+                        originConvoTitle: "Chat", lastUserInputAt: Date(timeIntervalSince1970: 1_900_000_000),
+                        working: ItemWorking(state: .running),
+                        handover: ItemHandover(state: .offered, toConvoID: "c2", expiresAt: Date(timeIntervalSince1970: 1_900_100_000)),
+                        contributor: Contributor(name: "carol"))
+        }
+        try store.upsertItems(page)
+        let raw = FeedRecorder()
+        let rawSubscription = store.changeFeed.subscribe(tables: .item, raw.handle)
+        defer { rawSubscription.cancel() }
+        _ = metrics.drain()
+
+        try store.upsertItems(page)
+        try store.upsertItems(Array(page.reversed()))
+
+        XCTAssertEqual(raw.sets.count, 0, "an unchanged page changed no row")
+        XCTAssertNil(metrics.drain().observations.first { $0.name == "storeChangeFeed" })
+        XCTAssertEqual(try store.items(scope: .all), page)
+
+        // One changed item in the page is one row.
+        var changed = page
+        changed[3] = TrackerItem(id: "i4", num: 4, kind: .task, title: "Renamed", originConvoID: "c1",
+                                 updatedAt: Date(timeIntervalSince1970: 1_900_000_010))
+        try store.upsertItems(changed)
+        XCTAssertEqual(raw.sets.count, 1)
+        XCTAssertEqual(raw.sets.first?.items.upserted.values.map(\.id), ["i4"])
+    }
+}
+
+final class ItemUpsertUnchangedPagePoolTests: ItemUpsertUnchangedPageTests {
+    override class var writerKind: StoreWriterKind { .pool }
 }

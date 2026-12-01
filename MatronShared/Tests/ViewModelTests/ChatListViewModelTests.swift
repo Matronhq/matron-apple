@@ -1,4 +1,5 @@
 import XCTest
+import Observation
 import MatronChat
 import MatronModels
 @testable import MatronViewModels
@@ -65,10 +66,6 @@ final class FakeStreamingChatService: ChatService, @unchecked Sendable {
         activeContinuation = nil
     }
 
-    func createChat(with botID: String) async throws -> String { "!stub:server" }
-    func refresh() async throws {}
-    func mute(roomID: String) async throws {}
-    func leave(roomID: String) async throws {}
     func children(of parentConvoID: String) -> AsyncStream<[SubChatSummary]> {
         AsyncStream { $0.finish() }
     }
@@ -102,8 +99,7 @@ final class ChatListViewModelTests: XCTestCase {
 
     @MainActor
     func test_upstreamStreamError_populates_errorField() async throws {
-        // QA finding #10: when sliding-sync readiness fails (timeout /
-        // errored / terminated), `chatSummaries()` previously
+        // When the summaries stream fails, `chatSummaries()` previously
         // `continuation.finish()`'d silently → "infinite spinner then
         // empty list." The View needs a meaningful error to surface.
         // Now the live stream rethrows, the VM catches, and `error` is
@@ -125,16 +121,14 @@ final class ChatListViewModelTests: XCTestCase {
 
     /// Phase 2.5 multi-yield contract: the long-lived broadcaster yields
     /// every snapshot through ONE stream, so the VM iterates the stream
-    /// without re-subscribing. Pre-Phase-2.5 the VM masked an empty
-    /// first yield with a 30×1s retry loop that re-called
-    /// `chatSummaries()`; that's now dead code — an empty first yield
-    /// just means the next yield will arrive when sliding sync warms up.
+    /// without re-subscribing — an empty first yield just means the next
+    /// yield will arrive when the first sync lands.
     @MainActor
     func test_consumesMultipleYieldsThroughSingleStream() async throws {
         let bot = BotIdentity(matrixID: "@b:s", displayName: "Bot", avatarURL: nil)
         let fake = FakeStreamingChatService()
         fake.snapshotsToEmit = [
-            [],  // 1st yield: empty (sliding sync still warming up)
+            [],  // 1st yield: empty (first sync still running)
             [ChatSummary(id: "!1:s", title: "ok", bot: bot, lastActivity: .now, unreadCount: 0)],
         ]
         let vm = ChatListViewModel(chat: fake)
@@ -413,6 +407,30 @@ final class ChatListViewModelTests: XCTestCase {
         XCTAssertTrue(vm.pinnedSummaries.isEmpty)
     }
 
+    /// The link-title feed reads `allTitles`: every chat, the Coordinator
+    /// and desks too, and no notification when a publish moved rows
+    /// without renaming any.
+    @MainActor
+    func test_allTitles_coverEveryChat_andStayQuietWhenNoTitleChanges() async {
+        let bot = BotIdentity(matrixID: "@b:s", displayName: "Bot", avatarURL: nil)
+        let fake = FakeStreamingChatService()
+        fake.snapshotsToEmit = [[
+            ChatSummary(id: "!a:s", title: "A", bot: bot, lastActivity: .now, unreadCount: 1),
+            ChatSummary(id: "!b:s", title: "B", bot: bot, lastActivity: .now, unreadCount: 2),
+        ]]
+        let vm = ChatListViewModel(chat: fake, coalesceInterval: .zero)
+        vm.start()
+        await waitForGroups(vm)
+        vm.hiddenConversationID = "!a:s"
+        XCTAssertEqual(vm.allTitles, [.init(id: "!a:s", title: "A"), .init(id: "!b:s", title: "B")])
+
+        let notified = TitleChangeFlag()
+        withObservationTracking { _ = vm.allTitles } onChange: { notified.set() }
+        vm.pinnedConversationIDs = ["!b:s"]
+        XCTAssertEqual(vm.pinnedSummaries["!b:s"]?.title, "B", "the publish ran")
+        XCTAssertFalse(notified.value)
+    }
+
     func test_partition_splitsThePinnedOut_andTheCoordinatorWins() {
         let bot = BotIdentity(matrixID: "@b:s", displayName: "Bot", avatarURL: nil)
         let a = ChatSummary(id: "!a:s", title: "A", bot: bot, lastActivity: nil, unreadCount: 1)
@@ -442,63 +460,6 @@ final class ChatListViewModelTests: XCTestCase {
 
         vm.markOpened("!never-new:s")
         XCTAssertEqual(vm.newConversationIDs, ["!other:s"], "opening an ordinary chat changes nothing")
-    }
-
-    // MARK: Sidebar row window
-
-    private func windowGroups() -> [ChatListViewModel.GroupedSummaries] {
-        let bot = BotIdentity(matrixID: "@b:s", displayName: "Bot", avatarURL: nil)
-        func rows(_ prefix: String, _ n: Int) -> [ChatSummary] {
-            (0..<n).map { ChatSummary(id: "\(prefix)\($0)", title: "", bot: bot, lastActivity: nil, unreadCount: 0) }
-        }
-        return [.init(group: .today, summaries: rows("t", 3)),
-                .init(group: .lastSevenDays, summaries: rows("w", 4)),
-                .init(group: .earlier, summaries: rows("e", 5))]
-    }
-
-    /// The sidebar `List` diffs every row it holds on each snapshot, so it
-    /// holds the newest `limit` rows; the rest wait behind "Show more".
-    func test_sidebarWindow_keepsTheNewestRowsInGroupOrder() {
-        let window = ChatListViewModel.sidebarWindow(windowGroups(), limit: 5)
-        XCTAssertEqual(window.groups.map(\.group), [.today, .lastSevenDays])
-        XCTAssertEqual(window.groups.map { $0.summaries.map(\.id) }, [["t0", "t1", "t2"], ["w0", "w1"]])
-        XCTAssertEqual(window.hiddenCount, 7)
-    }
-
-    func test_sidebarWindow_atOrAboveTheTotal_isTheWholeList() {
-        let groups = windowGroups()
-        let window = ChatListViewModel.sidebarWindow(groups, limit: 12)
-        XCTAssertEqual(window.groups, groups)
-        XCTAssertEqual(window.hiddenCount, 0)
-    }
-
-    /// A chat opened from search, a link or a notification is selected in
-    /// the list even when it is older than the window.
-    /// It is added on its own: widening the window to reach chat 1,909
-    /// would bring back every row the window exists to leave out.
-    func test_sidebarWindow_keepsAnOlderSelectedRowWithoutWideningTheWindow() {
-        let window = ChatListViewModel.sidebarWindow(windowGroups(), limit: 2, keeping: "e3")
-        XCTAssertEqual(window.groups.map(\.group), [.today, .earlier])
-        XCTAssertEqual(window.groups.map { $0.summaries.map(\.id) }, [["t0", "t1"], ["e3"]])
-        XCTAssertEqual(window.hiddenCount, 9)
-    }
-
-    func test_sidebarWindow_selectedRowInsideThePartlyShownGroupFollowsItsWindow() {
-        let window = ChatListViewModel.sidebarWindow(windowGroups(), limit: 4, keeping: "w3")
-        XCTAssertEqual(window.groups.map { $0.summaries.map(\.id) }, [["t0", "t1", "t2"], ["w0", "w3"]])
-        XCTAssertEqual(window.hiddenCount, 7)
-    }
-
-    func test_sidebarWindow_selectedRowAlreadyInTheWindowIsNotRepeated() {
-        let window = ChatListViewModel.sidebarWindow(windowGroups(), limit: 5, keeping: "t1")
-        XCTAssertEqual(window.groups.map { $0.summaries.map(\.id) }, [["t0", "t1", "t2"], ["w0", "w1"]])
-        XCTAssertEqual(window.hiddenCount, 7)
-    }
-
-    func test_sidebarWindow_ignoresASelectionOutsideTheList() {
-        let window = ChatListViewModel.sidebarWindow(windowGroups(), limit: 2, keeping: "!pinned:s")
-        XCTAssertEqual(window.groups.flatMap(\.summaries).map(\.id), ["t0", "t1"])
-        XCTAssertEqual(window.hiddenCount, 10)
     }
 }
 
@@ -597,4 +558,12 @@ final class ChatListNavCountsTests: XCTestCase {
         gate.endHold()
         XCTAssertEqual(vm.groups.flatMap(\.summaries).map(\.id), ["b"], "the parked publish is superseded")
     }
+}
+
+/// Set from a `withObservationTracking` change callback (called off-actor).
+private final class TitleChangeFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var flag = false
+    var value: Bool { lock.withLock { flag } }
+    func set() { lock.withLock { flag = true } }
 }

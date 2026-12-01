@@ -46,11 +46,7 @@ private final class NoMedia: MediaService, @unchecked Sendable {
 private final class NoChat: ChatService, @unchecked Sendable {
     func chatSummaries() -> AsyncThrowingStream<[ChatSummary], Error> { AsyncThrowingStream { $0.finish() } }
     func children(of parentConvoID: String) -> AsyncStream<[SubChatSummary]> { AsyncStream { $0.finish() } }
-    func createChat(with botID: String) async throws -> String { "!x:s" }
-    func refresh() async throws {}
     func forceSnapshot() async throws {}
-    func mute(roomID: String) async throws {}
-    func leave(roomID: String) async throws {}
 }
 
 /// With the tasks pane open the chat column sits in an
@@ -92,6 +88,16 @@ final class MacPaneSplitMeasureTests: XCTestCase {
     func test_chatColumnIdealWidth_leavesTheSidePaneItsMinimum() {
         XCTAssertEqual(MacChatView.chatColumnIdealWidth(in: 1000), 1000 - MacChatView.sidePaneMinWidth)
         XCTAssertEqual(MacChatView.chatColumnIdealWidth(in: 600), MacChatView.chatColumnMinWidth)
+    }
+
+    /// The tasks pane sits beside the chat from a detail area just over
+    /// the two minimums, and never grows past its maximum.
+    func test_sideBySideFloor_isTheTwoMinimumsWithAMargin() {
+        XCTAssertEqual(MacChatView.sideBySideMinWidth,
+                       MacChatView.chatColumnMinWidth + MacChatView.sidePaneMinWidth + 20)
+        XCTAssertLessThanOrEqual(MacChatView.sideBySideMinWidth, 760)
+        XCTAssertEqual(MacChatView.sidePaneMaxWidth, 520)
+        XCTAssertGreaterThan(MacChatView.sidePaneMaxWidth, MacChatView.sidePaneMinWidth)
     }
 
     private func widthlessMeasurementsOnAppend(paneOpen: Bool) async throws -> Int {
