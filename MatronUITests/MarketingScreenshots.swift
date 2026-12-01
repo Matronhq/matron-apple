@@ -137,10 +137,9 @@ final class MarketingScreenshots: XCTestCase {
     /// question, the Coordinator's routines, memories).
     func testCaptureFleet() throws {
         let app = try launchAgainstRig()
+        try requireFleetSeed(app)
 
         // Projects — this week's page, the Coordinator's card for each project.
-        XCTAssertTrue(app.tabBars.buttons["Coordinator"].waitForExistence(timeout: 20),
-                      "no Coordinator tab (rig seeded without RIG_FLEET=1?)")
         tab(app, "Projects")
         let checkout = app.staticTexts["New checkout"].firstMatch
         XCTAssertTrue(checkout.waitForExistence(timeout: 15), "projects never listed")
@@ -206,14 +205,26 @@ final class MarketingScreenshots: XCTestCase {
     /// with RIG_FLEET=1 RIG_FLEET_COORDINATOR=dispatch.
     func testCaptureFleetDispatch() throws {
         let app = try launchAgainstRig()
-        let coordinator = app.tabBars.buttons["Coordinator"]
-        XCTAssertTrue(coordinator.waitForExistence(timeout: 20), "no Coordinator tab (rig seeded without RIG_FLEET=1?)")
-        coordinator.tap()
+        try requireFleetSeed(app)
+        tab(app, "Coordinator")
         let running = app.textViews.matching(
             NSPredicate(format: "value CONTAINS %@", "wiring up the payment sheet")).firstMatch
-        XCTAssertTrue(running.waitForExistence(timeout: 10), "Coordinator chat never showed the hand-off")
+        guard running.waitForExistence(timeout: 10) else {
+            throw XCTSkip("no hand-off in the Coordinator chat: rebuild the rig with RIG_FLEET_COORDINATOR=dispatch")
+        }
         sleep(3)
         try save("fleet-dispatch")
+    }
+
+    /// The fleet tests need the rig rebuilt with RIG_FLEET=1; against the
+    /// default seed they skip rather than fail. The fleet's checkout chat is
+    /// the sign it ran.
+    private func requireFleetSeed(_ app: XCUIApplication) throws {
+        XCTAssertTrue(app.tabBars.buttons["Conversations"].waitForExistence(timeout: 20), "the app never showed its tabs")
+        tab(app, "Conversations")
+        guard row(app, "Ship the one-page checkout").waitForExistence(timeout: 10) else {
+            throw XCTSkip("fleet seed not loaded: rebuild the rig with RIG_FLEET=1")
+        }
     }
 
     /// Opens a tab, or a page of the More tab (Projects, Settings). Pushed
