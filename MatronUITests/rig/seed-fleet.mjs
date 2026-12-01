@@ -108,7 +108,7 @@ const briefing = [
 ].join('\n');
 
 // ---- Coordinator chat: the user's question, the round (published as the
-// latest briefing, so it is also the Projects card) and an approval.
+// latest briefing) and an approval.
 // RIG_FLEET_COORDINATOR=dispatch swaps all of it for a hand-off: the user
 // asks for work and the Coordinator starts a session for it. No briefing is
 // published then (it would land in this chat), so only take the Coordinator
@@ -123,6 +123,21 @@ if (process.env.RIG_FLEET_COORDINATOR === 'dispatch') {
   await pub(macWs, 'fleet-coordinator', 'Approved a spawn on homelab for the Docs refresh mission: it follows your box rules.');
 }
 await read('fleet-coordinator');
+
+// ---- This week on Projects: the Coordinator's card for each project ----
+// Weeks are the user's: Monday in Europe/London, keyed by its date.
+const londonDay = (ms) => Object.fromEntries(new Intl.DateTimeFormat('en-GB', {
+  timeZone: 'Europe/London', weekday: 'short', year: 'numeric', month: '2-digit', day: '2-digit',
+}).formatToParts(ms).map((p) => [p.type, p.value]));
+const today = londonDay(Date.now());
+const weekday = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'].indexOf(today.weekday);
+const thisWeek = new Date(Date.parse(`${today.year}-${today.month}-${today.day}T12:00:00Z`) - weekday * 86_400_000)
+  .toISOString().slice(0, 10);
+await mac('POST', `/timeline/weeks/${thisWeek}/entries`, { convo_id: 'fleet-coordinator', entries: [
+  { project: pCheckout.id, sentence: 'The address form is finished and tested, and the checkout API holds 180 ms under load.', next: 'Merge the form to staging, then build the payment step.' },
+  { project: pCI.id, sentence: 'Test dependencies are cached, so the median CI run fell from 14 to 6 minutes.', next: 'Split the slowest test shard.' },
+  { project: pDocs.id, sentence: 'The new five-minute quick start is drafted.', next: 'Add the screenshots.' },
+] });
 
 // ---- Memories ----
 const mem = (name, description, body, type = 'feedback', scope) => user('PUT', `/memories/${name}`, { description, body, type, ...(scope ? { scope } : {}) });

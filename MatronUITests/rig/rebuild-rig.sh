@@ -24,7 +24,13 @@ TOKEN_KEY=""
 if [[ "${RIG_TWO_FACTOR:-0}" == "1" ]]; then
   TOKEN_KEY=$(openssl rand -hex 32)
 fi
-(MATRON_DB="$DEMO/matron.db" MATRON_TOKEN_KEY="$TOKEN_KEY" nohup node src/server.js > "$DEMO/journal.log" 2>&1 &)
+# Fleet shots: the Coordinator's starter routines would fire on their real
+# schedule and fail (no bridge answers them), so the sweep stays off.
+ROUTINES=1
+if [[ "${RIG_FLEET:-0}" == "1" ]]; then
+  ROUTINES=0
+fi
+(MATRON_DB="$DEMO/matron.db" MATRON_TOKEN_KEY="$TOKEN_KEY" MATRON_ROUTINES="$ROUTINES" nohup node src/server.js > "$DEMO/journal.log" 2>&1 &)
 sleep 2
 grep -q listening "$DEMO/journal.log"
 
