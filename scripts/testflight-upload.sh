@@ -38,6 +38,24 @@ if [[ -n "$(git status --porcelain | grep -v 'App/Info\.plist$' || true)" ]]; th
   echo "committed history and won't reflect uncommitted changes." >&2
 fi
 
+# From April 2027 App Store Connect refuses uploads built with an SDK
+# older than iOS 27 / macOS 27 (ITMS-90725), so check the SDK before
+# spending 15 minutes on an archive. An older Xcode can be kept installed;
+# point DEVELOPER_DIR at Xcode 27 or later to use it for this script.
+MIN_SDK_MAJOR=27
+require_sdk() { # sdk: iphoneos | macosx
+  local version
+  version="$(xcrun --sdk "$1" --show-sdk-version)"
+  if (( ${version%%.*} < MIN_SDK_MAJOR )); then
+    echo "error: the $1 SDK is $version; App Store uploads need $MIN_SDK_MAJOR or later (Xcode $MIN_SDK_MAJOR+)." >&2
+    echo "       Install Xcode $MIN_SDK_MAJOR, or run with DEVELOPER_DIR=/Applications/<Xcode $MIN_SDK_MAJOR>.app/Contents/Developer" >&2
+    exit 1
+  fi
+  echo "==> $1 SDK $version ($(xcodebuild -version | head -1))"
+}
+[[ "$TARGETS" == "ios" || "$TARGETS" == "all" ]] && require_sdk iphoneos
+[[ "$TARGETS" == "mac" || "$TARGETS" == "all" ]] && require_sdk macosx
+
 BUILD_OFFSET=2000
 BUILD_NUM="$(( $(git rev-list --count HEAD) + BUILD_OFFSET ))"
 echo "==> build number: $BUILD_NUM ($(git rev-parse --short HEAD))"
