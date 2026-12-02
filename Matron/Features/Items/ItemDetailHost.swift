@@ -407,32 +407,37 @@ struct ItemDetailHost: View {
         let media = deps.mediaService(for: session)
         var seen: Set<String> = []
         let blobRefs = attachments
-            .filter { $0.isImage && !$0.isExpired && imageCache[$0.blobRef] == nil && !imageCache.isUnavailable($0.blobRef)
+            .filter { $0.isImage && (!$0.isExpired || $0.hasKeptPreview) && imageCache[$0.blobRef] == nil && !imageCache.isUnavailable($0.blobRef)
                 && seen.insert($0.blobRef).inserted }
             .map(\.blobRef)
         let urls = Dictionary(uniqueKeysWithValues: blobRefs.map { ($0, mediaURL(for: $0)) })
         let store = imageCache
-        await MissionsDashboardViewModel.forEach(blobRefs, maxConcurrent: Self.maxConcurrentImageLoads) { blobRef in
+        // A picture that fails (offline for a moment, the journal
+        // restarting) is tried again a few times, not left a grey box.
+        await RetryingLoads.run(blobRefs, maxConcurrent: Self.maxConcurrentImageLoads) { blobRef in
             // The journal's small copy, at the size the thread draws it, not
             // the file: a full-size screenshot is megabytes to download,
             // tens of megabytes decoded, and a main-thread decode as it
             // scrolls in. A tap fetches the original for the viewer.
-            guard let url = urls[blobRef] else { return }
+            guard let url = urls[blobRef] else { return true }
             switch await media.thumbnailOutcome(for: url, maxPixel: Self.threadImageMaxPixel) {
             case .data(let thumbnail):
                 await MainActor.run { store.store(blobRef, image: thumbnail.image, animation: thumbnail.animation) }
+                return true
             case .notFound:
                 // Deleted to free space since this thread synced.
                 await MainActor.run { store.markUnavailable(blobRef) }
+                return true
             case .failure:
-                break
+                return false
             }
         }
     }
 
-    /// The journal deleted the file: marked expired, or a 404 seen here.
+    /// Nothing of the file is left: marked expired with no preview kept,
+    /// or a 404 seen here.
     private func isGone(_ attachment: TrackerAttachment) -> Bool {
-        attachment.isExpired || imageCache.isUnavailable(attachment.blobRef)
+        (attachment.isExpired && !attachment.hasKeptPreview) || imageCache.isUnavailable(attachment.blobRef)
     }
 
     private func open(_ attachment: TrackerAttachment) {
@@ -458,7 +463,11 @@ struct ItemDetailHost: View {
             // and the viewer swaps in the original when it arrives.
             if let shown = imageCache[blobRef] {
                 attachmentPreview = .image(ImageGalleries.urls(
-                    all.map { mediaURL(for: $0.blobRef) }, names: all.map(\.name), expired: all.map(isGone), tapped: url,
+                    all.map { mediaURL(for: $0.blobRef) }, names: all.map(\.name), expired: all.map(isGone),
+                    previewOnly: all.map(\.hasKeptPreview), tapped: url,
+                    // A stand-in either way: the viewer swaps in the
+                    // original, or for a kept preview the preview decoded
+                    // at its own size rather than the thread's.
                     initial: ViewerImage(image: shown, pixelSize: attachment.pixelSize,
                                          animation: imageCache.animation(blobRef), isPreview: true),
                     deps: deps, session: session))
@@ -467,14 +476,22 @@ struct ItemDetailHost: View {
             fetchingBlobRefs.insert(blobRef)
             Task {
                 defer { fetchingBlobRefs.remove(blobRef) }
-                guard let sized = await media.sizedImage(for: url) else { return }
+                let sized: SizedImage
+                if attachment.hasKeptPreview {
+                    guard case .data(let small) = await media.thumbnailOutcome(for: url, maxPixel: ImageGalleries.previewMaxPixel) else { return }
+                    sized = small
+                } else {
+                    guard let original = await media.sizedImage(for: url) else { return }
+                    sized = original
+                }
                 // A thread image that never loaded shows once it has been
                 // fetched for the viewer.
                 if imageCache[blobRef] == nil {
                     imageCache.store(blobRef, image: sized.image, animation: sized.animation)
                 }
                 attachmentPreview = .image(ImageGalleries.urls(
-                    all.map { mediaURL(for: $0.blobRef) }, names: all.map(\.name), expired: all.map(isGone), tapped: url,
+                    all.map { mediaURL(for: $0.blobRef) }, names: all.map(\.name), expired: all.map(isGone),
+                    previewOnly: all.map(\.hasKeptPreview), tapped: url,
                     initial: ViewerImage(image: sized.image, pixelSize: sized.pixelSize, animation: sized.animation),
                     deps: deps, session: session))
             }

@@ -310,7 +310,7 @@ public struct ItemDetailView: View {
     /// subscribes that body to the draft, so hosts pass an `ItemReplyDraft`.
     public init(model: Model, draft: Binding<String>, image: @escaping (TrackerAttachment) -> Image?,
                 animation: @escaping (TrackerAttachment) -> AnimatedImageSource? = { _ in nil },
-                expired: @escaping (TrackerAttachment) -> Bool = { $0.isExpired },
+                expired: @escaping (TrackerAttachment) -> Bool = { $0.isExpired && !$0.hasKeptPreview },
                 onOpenAttachment: @escaping (TrackerAttachment) -> Void, onOpenLink: @escaping (URL) -> Void,
                 onOpenConversation: @escaping (String) -> Void, onSubmit: @escaping () -> Void, onAttach: @escaping () -> Void,
                 onVoiceNote: @escaping () -> Void, onClose: @escaping (ItemResolution) -> Void, onReopen: @escaping () -> Void,
@@ -336,7 +336,7 @@ public struct ItemDetailView: View {
 
     public init(model: Model, draft: ItemReplyDraft, image: @escaping (TrackerAttachment) -> Image?,
                 animation: @escaping (TrackerAttachment) -> AnimatedImageSource? = { _ in nil },
-                expired: @escaping (TrackerAttachment) -> Bool = { $0.isExpired },
+                expired: @escaping (TrackerAttachment) -> Bool = { $0.isExpired && !$0.hasKeptPreview },
                 onOpenAttachment: @escaping (TrackerAttachment) -> Void, onOpenLink: @escaping (URL) -> Void,
                 onOpenConversation: @escaping (String) -> Void, onSubmit: @escaping () -> Void, onAttach: @escaping () -> Void,
                 onVoiceNote: @escaping () -> Void, onClose: @escaping (ItemResolution) -> Void, onReopen: @escaping () -> Void,
@@ -1765,9 +1765,12 @@ private struct ThreadImage: View {
         #if DEBUG
         let _ = ItemDetailViewProbe.imageBuilds += 1
         #endif
+        let size = ByteCountFormatter.string(fromByteCount: attachment.size, countStyle: .file)
         AttachmentImage(image: image(attachment), animation: animation(attachment),
                         filename: attachment.name,
-                        meta: ByteCountFormatter.string(fromByteCount: attachment.size, countStyle: .file),
+                        // A kept preview: the picture shows, small; say why
+                        // opening it shows no more.
+                        meta: attachment.hasKeptPreview && !expired(attachment) ? "\(size) · original deleted" : size,
                         pixelSize: attachment.pixelSize, isExpired: expired(attachment), onTap: onTap)
     }
 }

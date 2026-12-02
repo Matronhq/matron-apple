@@ -101,6 +101,52 @@ public protocol QueuedRepliesReading: Sendable {
 
 extension JournalStore: QueuedRepliesReading {}
 
+/// Keeps the origin conversation's events reaching this device while an
+/// item thread is open (`JournalSyncEngine.followConversation`). On "For
+/// you only" the socket carries a conversation's queued cards only while
+/// it is viewed; without this the thread never sees the card, so it can't
+/// offer Send now.
+public protocol QueuedRepliesFollowing: Sendable {
+    /// Returns whether `token` now holds `convoID`; only then is it let go.
+    func followConversation(_ token: UUID, convoID: String) async -> Bool
+    func unfollowConversation(_ token: UUID) async
+}
+
+extension JournalSyncEngine: QueuedRepliesFollowing {}
+
+/// One item thread's hold on its origin conversation. Follows and leaves
+/// run one after another, so a leave never overtakes the follow it undoes,
+/// and only a token the engine took is let go. Following the conversation
+/// already held changes nothing, so the thread can ask again whenever it
+/// re-reads the item: a hold refused earlier (on "Everything", or while
+/// the conversation was the Coordinator's) is taken once it is needed.
+@MainActor
+final class OriginConversationFollow {
+    private let follower: any QueuedRepliesFollowing
+    private var chain: Task<Void, Never>?
+    private var held: (token: UUID, convoID: String)?
+
+    init(_ follower: any QueuedRepliesFollowing) { self.follower = follower }
+
+    /// Follows `convoID` in place of whatever was followed before; `nil`
+    /// or an empty id (an item with no origin here) lets go.
+    func follow(_ convoID: String?) {
+        let previous = chain
+        chain = Task { @MainActor in
+            await previous?.value
+            let wanted = convoID.flatMap { $0.isEmpty ? nil : $0 }
+            if let held = self.held, held.convoID == wanted { return }
+            if let held = self.held {
+                self.held = nil
+                await self.follower.unfollowConversation(held.token)
+            }
+            guard let wanted else { return }
+            let token = UUID()
+            if await self.follower.followConversation(token, convoID: wanted) { self.held = (token, wanted) }
+        }
+    }
+}
+
 /// Answers a queued card — the same `prompt_reply` a tap on the card in the
 /// conversation sends, so the bridge's router (and its provenance checks by
 /// the card's seq) handles it exactly as it does there.

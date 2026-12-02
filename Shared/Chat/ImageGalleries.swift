@@ -91,12 +91,15 @@ enum ImageGalleries {
     /// unavailable without asking for them. `initial` is the tapped image when the caller
     /// has already resolved it (iOS fetches it before presenting, so the
     /// viewer opens on it at once); without one the viewer fetches on open
-    /// like any non-tapped neighbour.
+    /// like any non-tapped neighbour. `previewOnly` (by position) marks
+    /// the ones of which only the journal's small preview is left: the
+    /// viewer loads that and offers no Download.
     @MainActor
     static func urls(
         _ urls: [URL],
         names: [String?] = [],
         expired: [Bool] = [],
+        previewOnly: [Bool] = [],
         tapped: URL,
         initial: ViewerImage? = nil,
         deps: AppDependencies?,
@@ -105,8 +108,10 @@ enum ImageGalleries {
         let entries = urls.enumerated().map { i, url in
             ImageGallery.Entry(id: url.absoluteString, url: url,
                                expired: expired.indices.contains(i) && expired[i],
-                               name: names.indices.contains(i) ? names[i] : nil)
+                               name: names.indices.contains(i) ? names[i] : nil,
+                               previewOnly: previewOnly.indices.contains(i) && previewOnly[i])
         }
+        let small = Set(entries.filter(\.previewOnly).compactMap(\.url))
         let start = entries.firstIndex(where: { $0.url == tapped }) ?? 0
         guard let deps, let session else {
             return ImageGallery(entries: entries, startIndex: start, initial: initial, load: { _ in nil })
@@ -114,10 +119,18 @@ enum ImageGalleries {
         let media = deps.mediaService(for: session)
         return ImageGallery(entries: entries, startIndex: start, initial: initial,
                             fetchOriginal: originalFetcher(media)) { url in
+            if small.contains(url) {
+                guard case .data(let sized) = await media.thumbnailOutcome(for: url, maxPixel: previewMaxPixel) else { return nil }
+                return ViewerImage(image: sized.image, pixelSize: sized.pixelSize, animation: sized.animation)
+            }
             guard let sized = await media.sizedImage(for: url) else { return nil }
             return ViewerImage(image: sized.image, pixelSize: sized.pixelSize, animation: sized.animation)
         }
     }
+
+    /// Larger than any preview the journal makes (1024 px), so a kept
+    /// preview decodes at its own size.
+    static let previewMaxPixel: CGFloat = 2048
 
     /// The viewer's Download path: the stored file's bytes, as uploaded.
     static func originalFetcher(_ media: any MediaService) -> @MainActor (URL) async -> Data? {

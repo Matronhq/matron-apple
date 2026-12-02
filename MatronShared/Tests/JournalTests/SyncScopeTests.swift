@@ -500,6 +500,59 @@ final class SyncScopeEngineTests: XCTestCase {
         XCTAssertTrue(live)
     }
 
+    /// An item thread follows the conversation its replies queue in. On
+    /// "For you only" that views the conversation, so its queued cards are
+    /// fetched and then carried, and letting go stops viewing it. The
+    /// Coordinator's conversation, already carried, takes no hold.
+    func testFollowingAConversationViewsItOnlyWhereItIsNotCarried() async throws {
+        let socket = FakeWebSocketConnection()
+        let store = try seededStore(cursor: 10)
+        try store.markForYouStart()
+        MessagesStubURLProtocol.events = [frame(30, "c1")]
+        let engine = JournalSyncEngine(api: stubbedAPI(), store: store, connector: FakeConnector([socket]), token: "t",
+                                       ownSender: "user:alice", search: nil, backoffBaseSeconds: 0.01,
+                                       syncScope: .forYou)
+        socket.serve(#"{"kind":"control","op":"hello_ok","seq":40,"sync":"for_you","coordinator_convo_id":"c-coord"}"#)
+        socket.serve(#"{"kind":"control","op":"cursor","seq":40}"#)
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        func viewing() -> [String]? {
+            sentJSON(socket).last(where: { $0["op"] as? String == "viewing" })?["convo_ids"] as? [String]
+        }
+
+        let coordinator = await engine.followConversation(UUID(), convoID: "c-coord")
+        XCTAssertFalse(coordinator, "the socket already carries the Coordinator's conversation")
+        XCTAssertNil(viewing())
+
+        let token = UUID()
+        let took = await engine.followConversation(token, convoID: "c1")
+        XCTAssertTrue(took)
+        try await until("the fetch") { try store.events(convoID: "c1").map(\.seq) == [30] }
+        XCTAssertEqual(viewing(), ["c1"])
+
+        // Chats on screen come first under the journal's cap of four: the
+        // followed conversation is the one left out, not a chat.
+        let chats = (1...4).map { _ in UUID() }
+        for (chat, id) in zip(chats, ["a", "b", "c", "d"]) { await engine.registerViewer(chat, convoID: id) }
+        XCTAssertEqual(viewing(), ["a", "b", "c", "d"])
+        XCTAssertEqual(sentJSON(socket).last(where: { $0["op"] as? String == "viewing" })?["convo_id"] as? String, "d")
+        await engine.unregisterViewer(chats[0])
+        XCTAssertEqual(viewing(), ["c1", "b", "c", "d"])
+        for chat in chats.dropFirst() { await engine.unregisterViewer(chat) }
+
+        await engine.unfollowConversation(token)
+        XCTAssertEqual(viewing(), [])
+        let empty = await engine.followConversation(UUID(), convoID: "")
+        XCTAssertFalse(empty, "an item with no origin conversation here")
+        await engine.endSync()
+
+        let everything = JournalSyncEngine(api: stubbedAPI(), store: try seededStore(cursor: 10),
+                                           connector: FakeConnector([]), token: "t", ownSender: "user:alice",
+                                           search: nil, syncScope: .everything)
+        let onEverything = await everything.followConversation(UUID(), convoID: "c1")
+        XCTAssertFalse(onEverything)
+    }
+
     func testSwitchingBackToEverythingRebuildsTheMirror() async throws {
         let first = FakeWebSocketConnection()
         let second = FakeWebSocketConnection()

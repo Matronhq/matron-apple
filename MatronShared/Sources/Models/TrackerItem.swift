@@ -48,15 +48,23 @@ public struct TrackerAttachment: Equatable, Hashable, Sendable, Codable {
     /// Optional only so attachments stored before the field existed still
     /// decode; read `isExpired`.
     public var expired: Bool?
+    /// The journal kept the small preview of an expired image
+    /// (`GET /media/<ref>/preview` still answers it): the thread shows it
+    /// in place of "Expired", and there is no larger copy to open. Optional
+    /// for the same reason as `expired`; read `hasKeptPreview`.
+    public var previewKept: Bool?
     public init(blobRef: String, mime: String, name: String, size: Int64, transcript: String? = nil, transcriptStatus: String? = nil,
-                width: Int? = nil, height: Int? = nil, expired: Bool = false) {
+                width: Int? = nil, height: Int? = nil, expired: Bool = false, previewKept: Bool = false) {
         self.blobRef = blobRef; self.mime = mime; self.name = name; self.size = size; self.transcript = transcript
         self.transcriptStatus = transcriptStatus
         self.width = width; self.height = height
         self.expired = expired ? true : nil
+        self.previewKept = previewKept ? true : nil
     }
     /// Whether the file is gone from the journal (see `expired`).
     public var isExpired: Bool { expired == true }
+    /// The file is gone but its small preview is not (see `previewKept`).
+    public var hasKeptPreview: Bool { isExpired && previewKept == true && isImage }
     /// `width × height` when both are known and positive.
     public var pixelSize: CGSize? {
         guard let width, let height, width > 0, height > 0 else { return nil }
@@ -72,7 +80,8 @@ public struct TrackerAttachment: Equatable, Hashable, Sendable, Codable {
                   size: (json["size"] as? NSNumber)?.int64Value ?? 0, transcript: json["transcript"] as? String,
                   transcriptStatus: json["transcript_status"] as? String,
                   width: (json["width"] as? NSNumber)?.intValue, height: (json["height"] as? NSNumber)?.intValue,
-                  expired: json["expired"] as? Bool ?? false)
+                  expired: json["expired"] as? Bool ?? false,
+                  previewKept: json["preview_kept"] as? Bool ?? false)
     }
     public var isImage: Bool { mime.hasPrefix("image/") }
     public var isAudio: Bool { mime.hasPrefix("audio/") }
@@ -83,6 +92,7 @@ public struct TrackerAttachment: Equatable, Hashable, Sendable, Codable {
         if let width { o["width"] = width }
         if let height { o["height"] = height }
         if isExpired { o["expired"] = true }
+        if previewKept == true { o["preview_kept"] = true }
         return o
     }
 }
