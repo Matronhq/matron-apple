@@ -193,13 +193,31 @@ final class ItemQueuedRepliesTests: XCTestCase {
         }
     }
 
+    private final class Follower: QueuedRepliesFollowing, @unchecked Sendable {
+        private let lock = NSLock()
+        private var _followed: [(UUID, String)] = []
+        private var _unfollowed: [UUID] = []
+        /// Whether the device needs the hold: `true` on "For you only".
+        private var _takes: Bool
+        var takes: Bool { get { lock.withLock { _takes } } set { lock.withLock { _takes = newValue } } }
+        init(takes: Bool) { _takes = takes }
+        var followed: [(UUID, String)] { lock.withLock { _followed } }
+        var unfollowed: [UUID] { lock.withLock { _unfollowed } }
+        func followConversation(_ token: UUID, convoID: String) async -> Bool {
+            lock.withLock { _followed.append((token, convoID)) }
+            return takes
+        }
+        func unfollowConversation(_ token: UUID) async { lock.withLock { _unfollowed.append(token) } }
+    }
+
     private static let item = TrackerItem(id: "it_1", num: 12, kind: .question, state: .open, resolution: nil, awaiting: .agent,
                                           title: "Which auth?", body: "", labels: [], links: [], originConvoID: "c1")
 
     private func make(cards: Cards = Cards(), release: Release? = Release(), store: Store = Store(),
-                      sync: Sync = Sync(), unsentReplies: UnsentReplyStore? = nil) async throws -> (ItemDetailViewModel, Store, Sync) {
+                      sync: Sync = Sync(), unsentReplies: UnsentReplyStore? = nil,
+                      follower: Follower? = nil) async throws -> (ItemDetailViewModel, Store, Sync) {
         let vm = ItemDetailViewModel(itemID: "it_1", store: store, api: API(), sync: sync, queuedCards: cards, queuedRelease: release,
-                                     unsentReplies: unsentReplies)
+                                     queuedFollow: follower, unsentReplies: unsentReplies)
         vm.start()
         try await waitUntil { sync.refetched == ["it_1"] && store.itemCont != nil }
         store.itemCont?.yield(Self.item)
@@ -227,6 +245,51 @@ final class ItemQueuedRepliesTests: XCTestCase {
         XCTAssertEqual(vm.queuedReplies["ic_1"], .queued(convoID: "c1", targetSeq: 10, offersSendOne: true))
         cards.land([Self.card(10, prompt: "pr_a", comment: "ic_1", sendOne: true), Self.release(11, prompt: "pr_a", action: "send")])
         try await waitUntil { vm.queuedReplies.isEmpty }
+    }
+
+    /// "For you only": the journal sends the origin conversation's cards
+    /// only while this device views it, so the open thread holds it, and
+    /// lets go of the same hold when it closes.
+    func testTheOpenThreadHoldsItsOriginConversationAndLetsGoOnLeaving() async throws {
+        let follower = Follower(takes: true)
+        let (vm, _, _) = try await make(follower: follower)
+        try await waitUntil { follower.followed.count == 1 }
+        XCTAssertEqual(follower.followed.map(\.1), ["c1"])
+        XCTAssertEqual(follower.unfollowed, [])
+        vm.stop()
+        try await waitUntil { follower.unfollowed.count == 1 }
+        XCTAssertEqual(follower.unfollowed, follower.followed.map(\.0), "the hold it took, and only that one")
+    }
+
+    /// "Everything" (or the Coordinator's conversation): the device already
+    /// gets the cards, so the engine takes no hold and none is let go.
+    func testAConversationAlreadyCarriedIsNeverLetGo() async throws {
+        let follower = Follower(takes: false)
+        let (vm, _, _) = try await make(follower: follower)
+        try await waitUntil { follower.followed.count == 1 }
+        vm.stop()
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(follower.unfollowed, [])
+    }
+
+    /// Asking again for the conversation already held takes no second
+    /// hold; a hold refused earlier is asked for again; an empty origin (an
+    /// item with no owner conversation here) is never followed.
+    func testTheOriginFollowAsksAgainOnlyWhenItHoldsNothing() async throws {
+        let follower = Follower(takes: false)
+        let follow = OriginConversationFollow(follower)
+        follow.follow("")
+        follow.follow("c1")
+        try await waitUntil { follower.followed.count == 1 }
+        follower.takes = true
+        follow.follow("c1")
+        try await waitUntil { follower.followed.count == 2 }
+        follow.follow("c1")
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(follower.followed.map(\.1), ["c1", "c1"], "held now, so not asked a third time")
+        follow.follow(nil)
+        try await waitUntil { follower.unfollowed.count == 1 }
+        XCTAssertEqual(follower.unfollowed, [follower.followed[1].0])
     }
 
     func testSendNowAnswersTheCardAndShowsSendingUntilTheReleaseLands() async throws {
