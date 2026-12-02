@@ -411,20 +411,24 @@ struct ItemDetailHost: View {
             .map(\.blobRef)
         let urls = Dictionary(uniqueKeysWithValues: blobRefs.map { ($0, mediaURL(for: $0)) })
         let store = imageCache
-        await MissionsDashboardViewModel.forEach(blobRefs, maxConcurrent: Self.maxConcurrentImageLoads) { blobRef in
+        // A picture that fails (offline for a moment, the journal
+        // restarting) is tried again a few times, not left a grey box.
+        await RetryingLoads.run(blobRefs, maxConcurrent: Self.maxConcurrentImageLoads) { blobRef in
             // The journal's small copy, at the size the thread draws it, not
             // the file: a full-size screenshot is megabytes to download,
             // tens of megabytes decoded, and a main-thread decode as it
             // scrolls in. A tap fetches the original for the viewer.
-            guard let url = urls[blobRef] else { return }
+            guard let url = urls[blobRef] else { return true }
             switch await media.thumbnailOutcome(for: url, maxPixel: Self.threadImageMaxPixel) {
             case .data(let thumbnail):
                 await MainActor.run { store.store(blobRef, image: thumbnail.image, animation: thumbnail.animation) }
+                return true
             case .notFound:
                 // Deleted to free space since this thread synced.
                 await MainActor.run { store.markUnavailable(blobRef) }
+                return true
             case .failure:
-                break
+                return false
             }
         }
     }

@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
+import MatronChat
 import MatronModels
 import MatronJournal
 import MatronViewModels
@@ -721,21 +722,25 @@ struct MacItemDetailHost: View {
             }
             let urls = Dictionary(uniqueKeysWithValues: wanted.map { ($0.blobRef, mediaURL($0)) })
             let target = slot
-            await MissionsDashboardViewModel.forEach(wanted.map(\.blobRef), maxConcurrent: 4) { blobRef in
+            // A picture that fails (offline for a moment, the journal
+            // restarting) is tried again a few times, not left a grey box.
+            await RetryingLoads.run(wanted.map(\.blobRef), maxConcurrent: 4) { blobRef in
                 // The journal's small copy, decoded at the size the thread
                 // draws it; a click opens the original in the viewer.
-                guard let url = urls[blobRef] else { return }
+                guard let url = urls[blobRef] else { return true }
                 switch await media.thumbnailOutcome(for: url, maxPixel: Self.threadImageMaxPixel) {
                 case .data(let sized):
                     await MainActor.run {
                         target?.animations[blobRef] = sized.animation
                         target?.images[blobRef] = sized.image
                     }
+                    return true
                 case .notFound:
                     // Deleted to free space since this thread synced.
                     await MainActor.run { _ = target?.unavailableImages.insert(blobRef) }
+                    return true
                 case .failure:
-                    break
+                    return false
                 }
             }
         }
