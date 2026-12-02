@@ -66,6 +66,77 @@ final class JournalMediaServiceTests: XCTestCase {
         XCTAssertEqual(MediaStubURLProtocol.requestCount, 0)
     }
 
+    // MARK: - Previews
+
+    private func tempCache() -> (MediaDiskCache, URL) {
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("JournalMediaServiceTests-\(UUID().uuidString)", isDirectory: true)
+        return (MediaDiskCache(directory: directory), directory)
+    }
+
+    func testPreviewFetchesTheSmallCopyAndCachesItApartFromTheOriginal() async throws {
+        MediaStubURLProtocol.reset()
+        MediaStubURLProtocol.responses = ["/media/b1/preview": (200, "SMALL"), "/media/b1": (200, "ORIGINAL")]
+        MediaStubURLProtocol.headers = ["/media/b1/preview": ["X-Matron-Preview": "downscaled"]]
+        let (cache, directory) = tempCache()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = URL(string: "https://chat.example.com/media/b1")!
+        let service = makeService(cache: cache)
+
+        guard case .data(let preview) = await service.previewOutcome(mxcURL: url) else { return XCTFail("expected the preview") }
+        XCTAssertEqual(String(decoding: preview, as: UTF8.self), "SMALL")
+        // The viewer still gets the original, not the cached preview.
+        guard case .data(let original) = await service.fetchOutcome(mxcURL: url) else { return XCTFail("expected the original") }
+        XCTAssertEqual(String(decoding: original, as: UTF8.self), "ORIGINAL")
+        // A second preview read is the disk cache's.
+        _ = await makeService(cache: MediaDiskCache(directory: directory)).previewOutcome(mxcURL: url)
+        XCTAssertEqual(MediaStubURLProtocol.requestedPaths, ["/media/b1/preview", "/media/b1"])
+    }
+
+    func testAPreviewThatIsTheFileItselfIsCachedAsTheOriginal() async throws {
+        MediaStubURLProtocol.reset()
+        MediaStubURLProtocol.responses = ["/media/b1/preview": (200, "TINY")]
+        MediaStubURLProtocol.headers = ["/media/b1/preview": ["X-Matron-Preview": "original"]]
+        let (cache, directory) = tempCache()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = URL(string: "https://chat.example.com/media/b1")!
+        let service = makeService(cache: cache)
+        _ = await service.previewOutcome(mxcURL: url)
+        // Opening it costs no second download.
+        guard case .data(let original) = await service.fetchOutcome(mxcURL: url) else { return XCTFail("expected cached bytes") }
+        XCTAssertEqual(String(decoding: original, as: UTF8.self), "TINY")
+        XCTAssertEqual(MediaStubURLProtocol.requestedPaths, ["/media/b1/preview"])
+    }
+
+    func testAnOriginalAlreadyOnDiskIsUsedForThePreviewWithNoRequest() async throws {
+        MediaStubURLProtocol.reset()
+        MediaStubURLProtocol.responses = ["/media/b1": (200, "ORIGINAL")]
+        let (cache, directory) = tempCache()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = URL(string: "https://chat.example.com/media/b1")!
+        let service = makeService(cache: cache)
+        _ = await service.fetchOutcome(mxcURL: url)
+        guard case .data(let data) = await service.previewOutcome(mxcURL: url) else { return XCTFail("expected bytes") }
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), "ORIGINAL")
+        XCTAssertEqual(MediaStubURLProtocol.requestedPaths, ["/media/b1"])
+    }
+
+    func testAJournalWithoutPreviewsFallsBackToTheOriginal() async throws {
+        MediaStubURLProtocol.reset()
+        // An older journal: the route is unknown, so 404.
+        MediaStubURLProtocol.responses = ["/media/b1": (200, "ORIGINAL")]
+        let url = URL(string: "https://chat.example.com/media/b1")!
+        guard case .data(let data) = await makeService().previewOutcome(mxcURL: url) else { return XCTFail("expected the original") }
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), "ORIGINAL")
+        XCTAssertEqual(MediaStubURLProtocol.requestedPaths, ["/media/b1/preview", "/media/b1"])
+    }
+
+    func testAPreviewOfADeletedBlobIsNotFound() async throws {
+        MediaStubURLProtocol.reset()
+        let url = URL(string: "https://chat.example.com/media/b1")!
+        guard case .notFound = await makeService().previewOutcome(mxcURL: url) else { return XCTFail("expected notFound") }
+    }
+
     // MARK: - Which URLs are this journal's media
 
     private func ref(_ url: String, server: String) -> String? {
@@ -119,16 +190,25 @@ final class JournalMediaServiceTests: XCTestCase {
 /// importable here).
 private final class MediaStubURLProtocol: URLProtocol {
     nonisolated(unsafe) static var responses: [String: (Int, String)] = [:]
+    /// Extra response headers, by path.
+    nonisolated(unsafe) static var headers: [String: [String: String]] = [:]
     nonisolated(unsafe) static var requestCount = 0
+    nonisolated(unsafe) static var requestedPaths: [String] = []
+
+    static func reset() {
+        responses = [:]; headers = [:]; requestCount = 0; requestedPaths = []
+    }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
     override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
     override func startLoading() {
         Self.requestCount += 1
         let path = request.url!.path
+        Self.requestedPaths.append(path)
         let (status, body) = Self.responses[path] ?? (404, #"{"error":"not_found"}"#)
+        let fields = ["Content-Type": "application/json"].merging(Self.headers[path] ?? [:]) { $1 }
         let response = HTTPURLResponse(url: request.url!, statusCode: status,
-                                       httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
+                                       httpVersion: nil, headerFields: fields)!
         client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
         client?.urlProtocol(self, didLoad: Data(body.utf8))
         client?.urlProtocolDidFinishLoading(self)

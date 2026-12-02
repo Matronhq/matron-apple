@@ -27,8 +27,10 @@ enum ImageGalleries {
         deps: AppDependencies?,
         session: UserSession?
     ) -> ImageGallery {
+        // The timeline holds the journal's small copy: shown at once,
+        // replaced by the original as soon as it loads.
         let initial = ViewerImage(image: image, pixelSize: chatViewModel.imagePixelSize(for: url),
-                                  animation: chatViewModel.imageAnimation(for: url))
+                                  animation: chatViewModel.imageAnimation(for: url), isPreview: true)
         guard let deps, let session else {
             return .single(image, pixelSize: initial.pixelSize, animation: initial.animation)
         }
@@ -49,11 +51,8 @@ enum ImageGalleries {
         }
         return ImageGallery(entries: entries, startIndex: start, initial: initial,
                             fetchOriginal: fetchOriginal) { url in
-            // The timeline may already hold this neighbour's bytes.
-            if let cached = chatViewModel.resolvedImage(for: url) {
-                return ViewerImage(image: cached, pixelSize: chatViewModel.imagePixelSize(for: url),
-                                   animation: chatViewModel.imageAnimation(for: url))
-            }
+            // The timeline's copies are the small previews: a neighbour
+            // loads its original like any other.
             guard let sized = await media.sizedImage(for: url) else { return nil }
             return ViewerImage(image: sized.image, pixelSize: sized.pixelSize, animation: sized.animation)
         }

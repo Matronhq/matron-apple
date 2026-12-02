@@ -47,6 +47,31 @@ public final class JournalMediaService: MediaService, @unchecked Sendable {
         }
     }
 
+    /// The journal's small copy of an image (`GET /media/<ref>/preview`),
+    /// cached under its own key. When the original is already on disk it
+    /// is used as it is, with no request. When the journal answers the
+    /// file itself (a small image, no preview), it is cached as the
+    /// original, so opening it later costs nothing. A 404 is either a
+    /// missing blob or an older journal without the route: the original
+    /// fetch then tells which.
+    public func previewOutcome(mxcURL: URL) async -> MediaFetchOutcome {
+        guard let blobRef = Self.blobRef(for: mxcURL, serverURL: api.serverURL) else { return .failure }
+        let previewKey = Self.previewCacheKey(blobRef)
+        if let cached = await cache?.data(for: previewKey) { return .data(cached) }
+        if let cached = await cache?.data(for: blobRef) { return .data(cached) }
+        do {
+            let (data, isOriginal) = try await api.mediaPreviewData(blobRef: blobRef)
+            await cache?.store(data, for: isOriginal ? blobRef : previewKey)
+            return .data(data)
+        } catch JournalAPIError.notFound {
+            return await fetchOutcome(mxcURL: mxcURL)
+        } catch {
+            return .failure
+        }
+    }
+
+    static func previewCacheKey(_ blobRef: String) -> String { "\(blobRef)#preview" }
+
     /// Extracts the blob reference from a URL of the form
     /// `serverURL/media/<ref>`: the same scheme, host and port as the
     /// server, under the server's own path. A journal served under a path

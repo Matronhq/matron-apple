@@ -18,6 +18,7 @@ public final class ItemImageStore {
     final class Slot {
         var image: Image?
         var animation: AnimatedImageSource?
+        var unavailable = false
     }
 
     private var slots: [String: Slot] = [:]
@@ -40,6 +41,17 @@ public final class ItemImageStore {
         let slot = slot(blobRef)
         slot.animation = animation
         slot.image = image
+    }
+
+    /// Whether the journal answered 404 for the blob: deleted to free
+    /// space. Learned from the fetch when the attachment synced before the
+    /// journal marked it `expired`.
+    public func isUnavailable(_ blobRef: String) -> Bool {
+        slot(blobRef).unavailable
+    }
+
+    public func markUnavailable(_ blobRef: String) {
+        slot(blobRef).unavailable = true
     }
 
     /// Made on first read as well as first write: a view that read "not
