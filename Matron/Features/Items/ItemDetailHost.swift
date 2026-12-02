@@ -243,6 +243,7 @@ struct ItemDetailHost: View {
                     .toolbar {
                         ToolbarItem(placement: .primaryAction) {
                             ItemResolveControl(isOpen: item.state == .open, resolutions: vm.availableResolutions, isBusy: vm.isBusy, canReopen: !item.isConsentAsk,
+                                               copyLink: trackerNumberLinks?.origin.url(for: item.num),
                                                onClose: { resolution in Task { await vm.close(resolution: resolution, comment: nil) } },
                                                onReopen: { Task { await vm.reopen() } })
                         }

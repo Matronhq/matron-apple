@@ -298,6 +298,7 @@ public struct ItemDetailView: View {
     /// the host draws the resolve/reopen menu there instead of the pinned
     /// ⋯ row.
     @Environment(\.itemDetailFillsTitleBar) private var fillsTitleBar
+    @Environment(\.trackerNumberLinks) private var trackerNumberLinks
     /// How far the header's top row stays clear of the trailing edge, so
     /// its status chip never sits under the title-bar menu: zero while the
     /// centred measure leaves a wide enough margin, more as the pane
@@ -365,6 +366,8 @@ public struct ItemDetailView: View {
     }
 
     private var item: TrackerItem { model.item }
+    /// The item's number, for a host that builds its shareable link.
+    public var itemNum: Int { model.item.num }
 
     /// One piece of the thread for a host that lays the thread out itself
     /// (a recycling list whose text is not SwiftUI's): a whole row, or one
@@ -422,11 +425,11 @@ public struct ItemDetailView: View {
     /// The pinned resolve/reopen row over the thread, for a host that draws
     /// the thread itself. The Decisions page draws the control in its
     /// title bar instead (`itemDetailFillsTitleBar`).
-    public func resolveControlRow() -> some View {
+    public func resolveControlRow(copyLink: URL? = nil) -> some View {
         HStack {
             Spacer()
             ItemResolveControl(isOpen: item.state == .open, resolutions: model.availableResolutions, isBusy: model.isBusy, canReopen: !item.isConsentAsk,
-                               onClose: onClose, onReopen: onReopen)
+                               copyLink: copyLink, onClose: onClose, onReopen: onReopen)
                 .menuStyle(.borderlessButton).fixedSize()
         }
         .padding(.horizontal, 12).padding(.top, 8)
@@ -513,7 +516,7 @@ public struct ItemDetailView: View {
             // reading to the tail (Bugbot). The iOS host puts the same
             // control in the navigation bar, and the Mac's Decisions page
             // in the window's title bar (`itemDetailFillsTitleBar`).
-            if !fillsTitleBar { resolveControlRow() }
+            if !fillsTitleBar { resolveControlRow(copyLink: trackerNumberLinks?.origin.url(for: item.num)) }
             #endif
             ScrollViewReader { proxy in
                 ScrollView {
@@ -838,7 +841,12 @@ public struct ItemDetailView: View {
                 Image(systemName: ItemGlyph.symbol(item.kind)).foregroundStyle(ItemGlyph.tint(item.kind))
                 // Verbatim: an interpolated number is formatted for the
                 // locale, which put a comma in a five-digit number.
-                Text(verbatim: "#\(item.num) · \(ItemGlyph.label(item.kind))").font(.caption).foregroundStyle(.secondary)
+                // The number on its own, selectable, so it can be copied.
+                HStack(spacing: 0) {
+                    Text(verbatim: "#\(item.num)").textSelection(.enabled)
+                    Text(verbatim: " · \(ItemGlyph.label(item.kind))")
+                }
+                .font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 statusPill
             }
