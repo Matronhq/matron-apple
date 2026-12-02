@@ -137,6 +137,60 @@ final class JournalMediaServiceTests: XCTestCase {
         guard case .notFound = await makeService().previewOutcome(mxcURL: url) else { return XCTFail("expected notFound") }
     }
 
+    // MARK: - Prefetch
+
+    func testPrefetchStoresThePreviewSoTheThreadReadsItWithNoRequest() async throws {
+        MediaStubURLProtocol.reset()
+        MediaStubURLProtocol.responses = ["/media/b1/preview": (200, "SMALL"), "/media/b1": (200, "ORIGINAL")]
+        MediaStubURLProtocol.headers = ["/media/b1/preview": ["X-Matron-Preview": "downscaled"]]
+        let (cache, directory) = tempCache()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = URL(string: "https://chat.example.com/media/b1")!
+        let settled = await makeService(cache: cache).prefetchPreview(mxcURL: url)
+        XCTAssertTrue(settled)
+        // A later launch: the thread's preview read is the disk cache's.
+        guard case .data(let data) = await makeService(cache: MediaDiskCache(directory: directory)).previewOutcome(mxcURL: url)
+        else { return XCTFail("expected the cached preview") }
+        XCTAssertEqual(String(decoding: data, as: UTF8.self), "SMALL")
+        // A second prefetch asks for nothing.
+        _ = await makeService(cache: MediaDiskCache(directory: directory)).prefetchPreview(mxcURL: url)
+        XCTAssertEqual(MediaStubURLProtocol.requestedPaths, ["/media/b1/preview"])
+    }
+
+    func testPrefetchNeverFallsBackToTheOriginal() async throws {
+        MediaStubURLProtocol.reset()
+        // An older journal without the route, or a deleted blob: 404.
+        MediaStubURLProtocol.responses = ["/media/b1": (200, "ORIGINAL")]
+        let (cache, directory) = tempCache()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let settled = await makeService(cache: cache).prefetchPreview(mxcURL: URL(string: "https://chat.example.com/media/b1")!)
+        XCTAssertTrue(settled, "a 404 is settled, not retried")
+        XCTAssertEqual(MediaStubURLProtocol.requestedPaths, ["/media/b1/preview"])
+        let cached = await cache.data(for: "b1")
+        XCTAssertNil(cached)
+    }
+
+    func testAFileTooLargeForTheCacheIsSettledNotRefetched() async throws {
+        MediaStubURLProtocol.reset()
+        MediaStubURLProtocol.responses = ["/media/b1/preview": (200, String(repeating: "x", count: 64))]
+        MediaStubURLProtocol.headers = ["/media/b1/preview": ["X-Matron-Preview": "original"]]
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("JournalMediaServiceTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = MediaDiskCache(directory: directory, maxEntryBytes: 16)
+        let settled = await makeService(cache: cache).prefetchPreview(mxcURL: URL(string: "https://chat.example.com/media/b1")!)
+        XCTAssertTrue(settled, "it can never be cached, so asking again would only download it again")
+    }
+
+    func testAFailedPrefetchIsWorthTryingAgain() async throws {
+        MediaStubURLProtocol.reset()
+        MediaStubURLProtocol.responses = ["/media/b1/preview": (502, "bad gateway")]
+        let (cache, directory) = tempCache()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let settled = await makeService(cache: cache).prefetchPreview(mxcURL: URL(string: "https://chat.example.com/media/b1")!)
+        XCTAssertFalse(settled)
+    }
+
     // MARK: - Which URLs are this journal's media
 
     private func ref(_ url: String, server: String) -> String? {

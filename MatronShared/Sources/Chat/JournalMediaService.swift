@@ -70,6 +70,29 @@ public final class JournalMediaService: MediaService, @unchecked Sendable {
         }
     }
 
+    /// `previewOutcome`'s first half, for the background prefetch: a 404
+    /// (no blob, or a journal without the route) settles it without
+    /// fetching the original, and nothing is decoded.
+    public func prefetchPreview(mxcURL: URL) async -> Bool {
+        guard let blobRef = Self.blobRef(for: mxcURL, serverURL: api.serverURL), let cache else { return true }
+        let previewKey = Self.previewCacheKey(blobRef)
+        if await cache.contains(previewKey) { return true }
+        if await cache.contains(blobRef) { return true }
+        do {
+            let (data, isOriginal) = try await api.mediaPreviewData(blobRef: blobRef)
+            // Too large for the cache (a big original served as its own
+            // preview): it can never be kept, so fetching it again would
+            // only repeat the download. Settled.
+            guard cache.accepts(byteCount: data.count) else { return true }
+            // Not kept otherwise (a failed write, say): worth trying again.
+            return await cache.store(data, for: isOriginal ? blobRef : previewKey)
+        } catch JournalAPIError.notFound {
+            return true
+        } catch {
+            return false
+        }
+    }
+
     static func previewCacheKey(_ blobRef: String) -> String { "\(blobRef)#preview" }
 
     /// Extracts the blob reference from a URL of the form

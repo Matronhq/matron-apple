@@ -106,21 +106,41 @@ public actor MediaDiskCache {
         return data
     }
 
+    /// Whether `byteCount` bytes are small enough to be kept at all. Bytes
+    /// over the limit are never stored, so asking again cannot help.
+    public nonisolated func accepts(byteCount: Int) -> Bool {
+        byteCount > 0 && byteCount <= maxEntryBytes && byteCount <= byteLimit
+    }
+
+    /// Whether an unexpired entry is on disk for `blobRef`, without reading
+    /// it. A hit renews the entry's age, as a read does.
+    public func contains(_ blobRef: String) -> Bool {
+        guard !isClosed else { return false }
+        let url = fileURL(for: blobRef)
+        guard let modified = modificationDate(of: url), now().timeIntervalSince(modified) <= maxAge else { return false }
+        try? fileManager.setAttributes([.modificationDate: now()], ofItemAtPath: url.path)
+        return true
+    }
+
     /// Stores `data` under `blobRef`, then evicts the oldest entries if the
-    /// cache has grown past its limit.
-    public func store(_ data: Data, for blobRef: String) {
-        guard !isClosed, !data.isEmpty, data.count <= maxEntryBytes, data.count <= byteLimit else { return }
-        guard prepareDirectory() else { return }
+    /// cache has grown past its limit. True when the bytes are on disk;
+    /// false when they were not kept (too large, signed out, or the write
+    /// failed).
+    @discardableResult
+    public func store(_ data: Data, for blobRef: String) -> Bool {
+        guard !isClosed, !data.isEmpty, data.count <= maxEntryBytes, data.count <= byteLimit else { return false }
+        guard prepareDirectory() else { return false }
         var total = totalBytes ?? scan()
         let url = fileURL(for: blobRef)
         let existing = size(of: url) ?? 0
         // A failed atomic write leaves the old file in place, so the total
         // changes only once the write has landed.
-        guard (try? data.write(to: url, options: .atomic)) != nil else { return }
+        guard (try? data.write(to: url, options: .atomic)) != nil else { return false }
         try? fileManager.setAttributes([.modificationDate: now()], ofItemAtPath: url.path)
         total += data.count - existing
         totalBytes = total
         if total > byteLimit { evict() }
+        return true
     }
 
     /// Deletes this cache's files and stops it writing again. Sign-out.
