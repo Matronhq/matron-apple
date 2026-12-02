@@ -5,6 +5,16 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+    # The default three, plus ready_for_review: release-build skips draft
+    # PRs (below), so marking a PR ready must start a run that builds it.
+    types: [opened, synchronize, reopened, ready_for_review]
+
+# A new push to a PR cancels that PR's run still in progress: its result
+# would be stale. Runs on main each get their own group and are never
+# cancelled, so every merge commit keeps a complete result.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # All four jobs only build and test a checkout — none comments on a PR,
 # uploads a release, or otherwise writes back. Declaring read-only here
@@ -42,7 +52,6 @@ jobs:
 
   ios-build-and-test:
     runs-on: macos-26
-    needs: shared-package-tests
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -91,7 +100,6 @@ jobs:
 
   mac-build-and-test:
     runs-on: macos-26
-    needs: shared-package-tests
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -157,9 +165,14 @@ jobs:
   # limit in Debug and exceeds it in Release. This job compiles both apps in
   # Release, unsigned, for a generic device, so that can't reach main green.
   # Build only: no tests, no simulator boot, one checkout for both apps.
+  #
+  # It skips draft PRs, the longest job spent on pushes nobody will merge yet.
+  # A skipped job reports as passed, but GitHub refuses to merge a draft, and
+  # marking the PR ready starts a new run (ready_for_review, above) whose
+  # release-build replaces the skipped result for the same commit.
   release-build:
+    if: github.event_name != 'pull_request' || !github.event.pull_request.draft
     runs-on: macos-26
-    needs: shared-package-tests
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
