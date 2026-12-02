@@ -146,3 +146,16 @@ final class OriginConversationFollow {
         }
     }
 }
+
+/// Answers a queued card — the same `prompt_reply` a tap on the card in the
+/// conversation sends, so the bridge's router (and its provenance checks by
+/// the card's seq) handles it exactly as it does there.
+public protocol QueuedReplySending: Sendable {
+    func sendQueuedRelease(convoID: String, targetSeq: Int64, choice: String) async throws
+}
+
+extension JournalSyncEngine: QueuedReplySending {
+    public func sendQueuedRelease(convoID: String, targetSeq: Int64, choice: String) async throws {
+        try await sendOp(.promptReply(convoID: convoID, targetSeq: targetSeq, choice: choice, text: nil))
+    }
+}
