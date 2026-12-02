@@ -106,6 +106,12 @@ public actor MediaDiskCache {
         return data
     }
 
+    /// Whether `byteCount` bytes are small enough to be kept at all. Bytes
+    /// over the limit are never stored, so asking again cannot help.
+    public nonisolated func accepts(byteCount: Int) -> Bool {
+        byteCount > 0 && byteCount <= maxEntryBytes && byteCount <= byteLimit
+    }
+
     /// Whether an unexpired entry is on disk for `blobRef`, without reading
     /// it. A hit renews the entry's age, as a read does.
     public func contains(_ blobRef: String) -> Bool {

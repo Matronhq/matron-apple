@@ -80,7 +80,11 @@ public final class JournalMediaService: MediaService, @unchecked Sendable {
         if await cache.contains(blobRef) { return true }
         do {
             let (data, isOriginal) = try await api.mediaPreviewData(blobRef: blobRef)
-            // Not kept (a failed write, say): worth trying again.
+            // Too large for the cache (a big original served as its own
+            // preview): it can never be kept, so fetching it again would
+            // only repeat the download. Settled.
+            guard cache.accepts(byteCount: data.count) else { return true }
+            // Not kept otherwise (a failed write, say): worth trying again.
             return await cache.store(data, for: isOriginal ? blobRef : previewKey)
         } catch JournalAPIError.notFound {
             return true

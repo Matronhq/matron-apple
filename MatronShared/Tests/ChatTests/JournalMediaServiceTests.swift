@@ -170,6 +170,18 @@ final class JournalMediaServiceTests: XCTestCase {
         XCTAssertNil(cached)
     }
 
+    func testAFileTooLargeForTheCacheIsSettledNotRefetched() async throws {
+        MediaStubURLProtocol.reset()
+        MediaStubURLProtocol.responses = ["/media/b1/preview": (200, String(repeating: "x", count: 64))]
+        MediaStubURLProtocol.headers = ["/media/b1/preview": ["X-Matron-Preview": "original"]]
+        let directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("JournalMediaServiceTests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let cache = MediaDiskCache(directory: directory, maxEntryBytes: 16)
+        let settled = await makeService(cache: cache).prefetchPreview(mxcURL: URL(string: "https://chat.example.com/media/b1")!)
+        XCTAssertTrue(settled, "it can never be cached, so asking again would only download it again")
+    }
+
     func testAFailedPrefetchIsWorthTryingAgain() async throws {
         MediaStubURLProtocol.reset()
         MediaStubURLProtocol.responses = ["/media/b1/preview": (502, "bad gateway")]
