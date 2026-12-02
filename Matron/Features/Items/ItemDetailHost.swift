@@ -185,7 +185,7 @@ struct ItemDetailHost: View {
                     draft: ItemReplyDraft(get: { vm.draft }, set: { vm.draft = $0 }),
                     image: { imageCache[$0.blobRef] },
                     animation: { imageCache.animation($0.blobRef) },
-                    expired: { $0.isExpired || imageCache.isUnavailable($0.blobRef) },
+                    expired: { isGone($0) },
                     onOpenAttachment: { open($0) },
                     onOpenLink: { openLink($0) },
                     onOpenConversation: onOpenConversation,
@@ -429,6 +429,11 @@ struct ItemDetailHost: View {
         }
     }
 
+    /// The journal deleted the file: marked expired, or a 404 seen here.
+    private func isGone(_ attachment: TrackerAttachment) -> Bool {
+        attachment.isExpired || imageCache.isUnavailable(attachment.blobRef)
+    }
+
     private func open(_ attachment: TrackerAttachment) {
         guard let deps else { return }
         let blobRef = attachment.blobRef
@@ -442,7 +447,7 @@ struct ItemDetailHost: View {
                 mediaURL: url, name: attachment.name, size: attachment.size > 0 ? attachment.size : nil,
                 blobRef: blobRef))
         } else if attachment.isImage {
-            guard !attachment.isExpired, !imageCache.isUnavailable(blobRef) else { return }
+            guard !isGone(attachment) else { return }
             // Every image in the thread, so a sideways swipe steps to the
             // next one — the same list and order the Mac viewer's ←/→ keys
             // walk.
@@ -452,7 +457,7 @@ struct ItemDetailHost: View {
             // and the viewer swaps in the original when it arrives.
             if let shown = imageCache[blobRef] {
                 attachmentPreview = .image(ImageGalleries.urls(
-                    all.map { mediaURL(for: $0.blobRef) }, names: all.map(\.name), tapped: url,
+                    all.map { mediaURL(for: $0.blobRef) }, names: all.map(\.name), expired: all.map(isGone), tapped: url,
                     initial: ViewerImage(image: shown, pixelSize: attachment.pixelSize,
                                          animation: imageCache.animation(blobRef), isPreview: true),
                     deps: deps, session: session))
@@ -468,7 +473,7 @@ struct ItemDetailHost: View {
                     imageCache.store(blobRef, image: sized.image, animation: sized.animation)
                 }
                 attachmentPreview = .image(ImageGalleries.urls(
-                    all.map { mediaURL(for: $0.blobRef) }, names: all.map(\.name), tapped: url,
+                    all.map { mediaURL(for: $0.blobRef) }, names: all.map(\.name), expired: all.map(isGone), tapped: url,
                     initial: ViewerImage(image: sized.image, pixelSize: sized.pixelSize, animation: sized.animation),
                     deps: deps, session: session))
             }

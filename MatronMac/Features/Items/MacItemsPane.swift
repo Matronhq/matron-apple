@@ -848,8 +848,10 @@ struct MacItemDetailHost: View {
             let initial = slot?.images[a.blobRef].map {
                 ViewerImage(image: $0, pixelSize: a.pixelSize, animation: slot?.animations[a.blobRef], isPreview: true)
             }
+            let gone = all.map { $0.isExpired || slot?.unavailableImages.contains($0.blobRef) == true }
             slot?.galleryPreview = GalleryPreview(gallery: ImageGalleries.urls(
-                urls, names: all.map(\.name), tapped: mediaURL(a), initial: initial, deps: deps, session: session))
+                urls, names: all.map(\.name), expired: gone, tapped: mediaURL(a), initial: initial,
+                deps: deps, session: session))
             return
         }
         // A markdown file opens in the window's side panel, beside this
