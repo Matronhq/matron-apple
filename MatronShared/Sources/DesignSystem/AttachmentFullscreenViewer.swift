@@ -124,7 +124,7 @@ public struct AttachmentFullscreenViewer: View {
     /// Download is offered once the image is showing, for any entry the
     /// gallery can fetch the original of.
     private var canDownload: Bool {
-        guard gallery.fetchOriginal != nil, current.url != nil, !current.expired else { return false }
+        guard gallery.fetchOriginal != nil, current.url != nil, !current.expired, !current.previewOnly else { return false }
         if case .image = slot { return true }
         return false
     }

@@ -46,12 +46,17 @@ public struct ImageGallery {
         /// The file's own name, when the source knows one (tracker
         /// attachments do) — the suggested name for Download.
         public let name: String?
+        /// Only a small copy is left (the journal deleted the original and
+        /// kept its preview): what loads is final, and there is nothing to
+        /// download.
+        public let previewOnly: Bool
 
-        public init(id: String, url: URL?, expired: Bool, name: String? = nil) {
+        public init(id: String, url: URL?, expired: Bool, name: String? = nil, previewOnly: Bool = false) {
             self.id = id
             self.url = url
             self.expired = expired
             self.name = name
+            self.previewOnly = previewOnly
         }
     }
 
