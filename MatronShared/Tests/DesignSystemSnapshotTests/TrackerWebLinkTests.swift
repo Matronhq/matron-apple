@@ -32,6 +32,10 @@ final class TrackerWebLinkTests: XCTestCase {
         let link = nested.url(for: 7)!
         XCTAssertEqual(link.absoluteString, "http://box-a.example.com:8080/journal/u/carol%20d/7")
         XCTAssertEqual(nested.number(in: link), 7)
+
+        // A name the reader refuses gets no link, rather than one that
+        // would not read back.
+        XCTAssertNil(TrackerLinkOrigin(serverURL: URL(string: "https://journal.example.com")!, user: "a/b")!.url(for: 1))
     }
 
     func test_everythingElse_isNotANumber() {

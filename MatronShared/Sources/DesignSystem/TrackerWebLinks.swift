@@ -59,9 +59,10 @@ public struct TrackerLinkOrigin: Equatable, Hashable, Sendable {
 
     /// This user's shareable link to `num`, `<journal>/u/<user>/<n>`: the
     /// form agents write and the journal hands out. `link(in:)` reads it
-    /// back as the same number. `nil` for a number below 1.
+    /// back as the same number. `nil` for a number below 1, or a user name
+    /// `link(in:)` would refuse (a slash, a control character).
     public func url(for num: Int) -> URL? {
-        guard num > 0 else { return nil }
+        guard num > 0, !user.unicodeScalars.contains(where: Self.isUnsafeInName) else { return nil }
         var parts = URLComponents()
         parts.scheme = scheme
         parts.host = host
