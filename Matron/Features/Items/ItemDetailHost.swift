@@ -460,9 +460,11 @@ struct ItemDetailHost: View {
                 attachmentPreview = .image(ImageGalleries.urls(
                     all.map { mediaURL(for: $0.blobRef) }, names: all.map(\.name), expired: all.map(isGone),
                     previewOnly: all.map(\.hasKeptPreview), tapped: url,
-                    // A kept preview is all there is: final, not a stand-in.
+                    // A stand-in either way: the viewer swaps in the
+                    // original, or for a kept preview the preview decoded
+                    // at its own size rather than the thread's.
                     initial: ViewerImage(image: shown, pixelSize: attachment.pixelSize,
-                                         animation: imageCache.animation(blobRef), isPreview: !attachment.hasKeptPreview),
+                                         animation: imageCache.animation(blobRef), isPreview: true),
                     deps: deps, session: session))
                 return
             }

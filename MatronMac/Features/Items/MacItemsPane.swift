@@ -709,7 +709,9 @@ struct MacItemDetailHost: View {
             state.readMemory.store(itemID: itemID, atBottom: slot.isAtBottom)
             slot.viewModel?.setOnScreen(false, host: seenHost)
         }
-        .task(id: imageAttachments.map(\.blobRef)) {
+        // Restarts when an entry becomes expired or gains a kept preview,
+        // not only when the list of pictures changes.
+        .task(id: imageAttachments.map { "\($0.blobRef)\u{1}\($0.isExpired)\u{1}\($0.hasKeptPreview)" }) {
             guard let deps else { return }
             let media = deps.mediaService(for: session)
             var seen: Set<String> = []
@@ -844,9 +846,10 @@ struct MacItemDetailHost: View {
             let all = item.threadImageAttachments(comments: viewModel?.threadComments ?? [])
             let urls = all.map(mediaURL)
             // The thread's small copy shows at once; the viewer swaps in the
-            // original when it arrives. A kept preview is all there is.
+            // original when it arrives (for a kept preview, the preview at
+            // its own size rather than the thread's).
             let initial = slot?.images[a.blobRef].map {
-                ViewerImage(image: $0, pixelSize: a.pixelSize, animation: slot?.animations[a.blobRef], isPreview: !a.hasKeptPreview)
+                ViewerImage(image: $0, pixelSize: a.pixelSize, animation: slot?.animations[a.blobRef], isPreview: true)
             }
             let gone = all.map { ($0.isExpired && !$0.hasKeptPreview) || slot?.unavailableImages.contains($0.blobRef) == true }
             slot?.galleryPreview = GalleryPreview(gallery: ImageGalleries.urls(
