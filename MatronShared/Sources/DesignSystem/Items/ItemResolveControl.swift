@@ -38,6 +38,8 @@ public struct ItemResolveControl: View {
 
     /// Set when Copy link ran, so the ⋯ shows a tick for a moment.
     @State private var copied = false
+    /// Counts the copies, so each one restarts the tick's timer.
+    @State private var copies = 0
 
     public init(isOpen: Bool, resolutions: [ItemResolution], isBusy: Bool, canReopen: Bool = true,
                 copyLink: URL? = nil,
@@ -123,17 +125,21 @@ public struct ItemResolveControl: View {
                 }
             }
             .accessibilityLabel(copied ? "Link copied" : "Item actions")
-            .task(id: copied) {
-                guard copied else { return }
+            .task(id: copies) {
+                guard copies > 0 else { return }
                 try? await Task.sleep(for: .seconds(1.5))
-                copied = false
+                if !Task.isCancelled { copied = false }
             }
+            // The Mac reuses this control for the next item: its tick
+            // belongs to the item that was copied.
+            .onChange(of: copyLink) { copied = false }
         }
     }
 
     private func copy(_ url: URL) {
         Self.copyToPasteboard(url)
         copied = true
+        copies += 1
         #if os(macOS)
         NSAccessibility.post(element: NSApp as Any, notification: .announcementRequested,
                              userInfo: [.announcement: "Link copied", .priority: NSAccessibilityPriorityLevel.high.rawValue])
