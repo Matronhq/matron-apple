@@ -146,6 +146,7 @@ public final class ItemDetailViewModel {
                 events: (any ConsentEventsReading)? = nil, agentSpawn: (any AgentSpawnAnswering)? = nil,
                 seen: SeenTracker? = nil,
                 queuedCards: (any QueuedRepliesReading)? = nil, queuedRelease: (any QueuedReplySending)? = nil,
+                queuedFollow: (any QueuedRepliesFollowing)? = nil,
                 contextStore: (any ItemContextReading)? = nil,
                 refreshMission: (@Sendable (String) async -> Void)? = nil,
                 sessionLiveness: (any SessionStateLiveness)? = nil,
@@ -155,6 +156,7 @@ public final class ItemDetailViewModel {
         self.itemID = itemID; self.store = store; self.api = api; self.sync = sync
         self.events = events; self.agentSpawn = agentSpawn; self.seen = seen
         self.queuedCards = queuedCards; self.queuedRelease = queuedRelease
+        self.originFollow = queuedFollow.map(OriginConversationFollow.init)
         self.contextStore = contextStore; self.refreshMission = refreshMission
         self.sessionLiveness = sessionLiveness
         self.now = now
@@ -491,6 +493,9 @@ public final class ItemDetailViewModel {
     /// `QueuedReplyState`.
     public private(set) var queuedReplies: [String: QueuedReplyState] = [:]
     private let queuedCards: (any QueuedRepliesReading)?
+    /// Keeps the origin conversation's cards coming while the thread is
+    /// open, on a device that would not otherwise get them ("For you only").
+    private let originFollow: OriginConversationFollow?
     private let queuedRelease: (any QueuedReplySending)?
     private var queuedRows: [JournalEvent] = []
     private var queuedConvoID: String?
@@ -724,6 +729,7 @@ public final class ItemDetailViewModel {
         queuedConvoID = convoID
         queuedRows = []
         refreshQueuedReplies()
+        originFollow?.follow(convoID)
         guard let convoID, let queuedCards else { return }
         queuedTask = Task { [weak self] in
             for await rows in queuedCards.queuedReleaseEventsStream(convoID: convoID) {
@@ -1027,7 +1033,9 @@ public final class ItemDetailViewModel {
         commentsTask?.cancel(); commentsTask = nil
         refreshTask?.cancel(); refreshTask = nil
         consentTask?.cancel(); consentTask = nil; consentConvoID = nil; consentRows = []
-        queuedTask?.cancel(); queuedTask = nil; queuedConvoID = nil; queuedRows = []; queuedTransient = [:]
+        queuedTask?.cancel(); queuedTask = nil; queuedRows = []; queuedTransient = [:]
+        if queuedConvoID != nil { originFollow?.follow(nil) }
+        queuedConvoID = nil
         sendNowAttempts = [:]
         // Keeps what it has, so a restart redraws no gap; the keys reset so
         // the next item delivery resubscribes to the mission and owner.

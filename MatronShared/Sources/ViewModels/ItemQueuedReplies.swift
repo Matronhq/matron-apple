@@ -101,6 +101,47 @@ public protocol QueuedRepliesReading: Sendable {
 
 extension JournalStore: QueuedRepliesReading {}
 
+/// Keeps the origin conversation's events reaching this device while an
+/// item thread is open (`JournalSyncEngine.followConversation`). On "For
+/// you only" the socket carries a conversation's queued cards only while
+/// it is viewed; without this the thread never sees the card, so it can't
+/// offer Send now.
+public protocol QueuedRepliesFollowing: Sendable {
+    /// Returns whether `token` now holds `convoID`; only then is it let go.
+    func followConversation(_ token: UUID, convoID: String) async -> Bool
+    func unfollowConversation(_ token: UUID) async
+}
+
+extension JournalSyncEngine: QueuedRepliesFollowing {}
+
+/// One item thread's hold on its origin conversation. Follows and leaves
+/// run one after another, so a leave never overtakes the follow it undoes,
+/// and only a token the engine took is let go.
+@MainActor
+final class OriginConversationFollow {
+    private let follower: any QueuedRepliesFollowing
+    private var chain: Task<Void, Never>?
+    private var held: UUID?
+
+    init(_ follower: any QueuedRepliesFollowing) { self.follower = follower }
+
+    /// Follows `convoID` in place of whatever was followed before; `nil`
+    /// lets go.
+    func follow(_ convoID: String?) {
+        let previous = chain
+        chain = Task { @MainActor in
+            await previous?.value
+            if let token = self.held {
+                self.held = nil
+                await self.follower.unfollowConversation(token)
+            }
+            guard let convoID else { return }
+            let token = UUID()
+            if await self.follower.followConversation(token, convoID: convoID) { self.held = token }
+        }
+    }
+}
+
 /// Answers a queued card — the same `prompt_reply` a tap on the card in the
 /// conversation sends, so the bridge's router (and its provenance checks by
 /// the card's seq) handles it exactly as it does there.

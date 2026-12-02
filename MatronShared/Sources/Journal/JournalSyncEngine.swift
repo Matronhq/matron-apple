@@ -972,6 +972,29 @@ public actor JournalSyncEngine {
         return false
     }
 
+    /// `forYou`: keeps `convoID`'s events coming to this device while
+    /// `token` holds it, the way an open chat does, for a screen that needs
+    /// them without showing the chat. An item thread uses it for the
+    /// conversation its replies are queued in: the bridge's queued cards
+    /// and their releases are ordinary events of that conversation, which
+    /// a `forYou` socket carries only while it is viewed, so without this
+    /// the thread could say the agent is busy but never offer Send now.
+    ///
+    /// Returns whether `token` now views `convoID`. It does not when the
+    /// socket already carries the conversation (`everything`, or the
+    /// Coordinator's on `forYou`): then nothing changes, and the caller
+    /// must not `unfollowConversation` a token it was refused.
+    public func followConversation(_ token: UUID, convoID: String) async -> Bool {
+        guard !followsSessionStateLive(convoID: convoID) else { return false }
+        await registerViewer(token, convoID: convoID)
+        return true
+    }
+
+    /// Lets go of a conversation `followConversation` took for `token`.
+    public func unfollowConversation(_ token: UUID) async {
+        await unregisterViewer(token)
+    }
+
     // MARK: Sync scope
 
     /// Switches this device's sync scope and reconnects under it.
