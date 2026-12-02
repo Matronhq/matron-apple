@@ -436,7 +436,7 @@ final class AppDependencies {
                                    seen: seenTracker(for: session),
                                    // Queued replies: the origin conversation's
                                    // queue cards, answered on the same socket a card tap uses.
-                                   queuedCards: c.store, queuedRelease: c.engine,
+                                   queuedCards: c.store, queuedRelease: c.engine, queuedFollow: c.engine,
                                    // The header's mission and owner conversation;
                                    // a mission this device lacks is fetched once so the row can
                                    // name it.
