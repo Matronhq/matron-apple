@@ -156,7 +156,7 @@ public final class ItemDetailViewModel {
         self.itemID = itemID; self.store = store; self.api = api; self.sync = sync
         self.events = events; self.agentSpawn = agentSpawn; self.seen = seen
         self.queuedCards = queuedCards; self.queuedRelease = queuedRelease
-        self.originFollow = queuedFollow.map(OriginConversationFollow.init)
+        if let queuedFollow { self.originFollow = OriginConversationFollow(queuedFollow) } else { self.originFollow = nil }
         self.contextStore = contextStore; self.refreshMission = refreshMission
         self.sessionLiveness = sessionLiveness
         self.now = now
