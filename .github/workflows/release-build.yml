@@ -1,0 +1,107 @@
+name: Release build
+
+# The ci.yml jobs build Debug only. Release differs (-O, whole-module
+# compilation, Release-only settings), and code can compile in Debug yet
+# fail in Release, e.g. a SwiftUI body that passes the type-checker's time
+# limit in Debug and exceeds it in Release. This job compiles both apps in
+# Release, unsigned, for a generic device. Build only: no tests, no
+# simulator boot, one checkout for both apps.
+#
+# It is the longest Apple job, so it does not run on every PR push. It runs:
+#   - on every push to main;
+#   - on a PR when someone with write access adds the `release-check` label,
+#     against the PR's head at that moment. That is the pre-merge check.
+#
+# On every other PR event (opened, a new push, reopened, ready for review)
+# the required `release-build` check still reports, and it FAILS in a few
+# seconds on a Linux runner, saying the Release build has not run on this
+# head. It never reports skipped, so a stale or missing Release build can't
+# pass as green. A push after the label goes on fails the check again: take
+# the label off and put it back to rebuild the new head.
+#
+# To trigger the pre-merge build on a PR's final head:
+#   gh pr edit <N> --remove-label release-check   # only if already labelled
+#   gh pr edit <N> --add-label release-check
+# To confirm it passed on that exact head, the newest `release-build` check
+# run on the head commit must have conclusion `success`:
+#   gh api "repos/<owner>/<repo>/commits/<head sha>/check-runs?check_name=release-build" \
+#     --jq '.check_runs | sort_by(.started_at) | last | .conclusion'
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review, labeled]
+
+# A newer event on the same PR cancels a release-build still in progress:
+# its head is stale or a newer run replaces it. Runs on main each get their
+# own group and are never cancelled.
+concurrency:
+  group: release-build-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# Builds a checkout and writes nothing back.
+permissions:
+  contents: read
+
+jobs:
+  release-build:
+    # The full build runs on main, and on a PR only for the event that adds a
+    # label while `release-check` is on it. Other labels added while it is on
+    # also rebuild, which costs a run but never turns a pass into a fail.
+    env:
+      FULL_BUILD: ${{ github.event_name == 'push' || (github.event.action == 'labeled' && contains(github.event.pull_request.labels.*.name, 'release-check')) }}
+    runs-on: ${{ (github.event_name == 'push' || (github.event.action == 'labeled' && contains(github.event.pull_request.labels.*.name, 'release-check'))) && 'macos-26' || 'ubuntu-latest' }}
+    timeout-minutes: 30
+    steps:
+      - name: Release build not run on this head
+        if: env.FULL_BUILD != 'true'
+        run: |
+          echo "::error title=Release build not run on this head::Add the release-check label (remove it first if already there) to build Release on this PR's current head before merging."
+          exit 1
+
+      - uses: actions/checkout@v5
+        if: env.FULL_BUILD == 'true'
+        with:
+          # Nothing here pushes; do not leave the token in .git/config.
+          persist-credentials: false
+
+      - name: Select newest Xcode
+        if: env.FULL_BUILD == 'true'
+        run: |
+          xcode=$(ls -d /Applications/Xcode_[0-9]*.app | grep -viE 'beta|_rc|release_candidate' | sort -V | tail -1)
+          sudo xcode-select -s "$xcode"
+          xcodebuild -version
+
+      - name: Install xcodegen
+        if: env.FULL_BUILD == 'true'
+        run: brew install xcodegen
+
+      - name: Generate Xcode project
+        if: env.FULL_BUILD == 'true'
+        run: xcodegen generate
+
+      - name: Resolve SPM dependencies
+        if: env.FULL_BUILD == 'true'
+        run: xcodebuild -resolvePackageDependencies -project Matron.xcodeproj -scheme Matron
+
+      - name: Build Matron app (iOS, Release)
+        if: env.FULL_BUILD == 'true'
+        run: |
+          xcodebuild build \
+            -project Matron.xcodeproj \
+            -scheme Matron \
+            -configuration Release \
+            -destination 'generic/platform=iOS' \
+            CODE_SIGNING_ALLOWED=NO
+
+      - name: Build MatronMac app (macOS, Release)
+        if: env.FULL_BUILD == 'true'
+        run: |
+          xcodebuild build \
+            -project Matron.xcodeproj \
+            -scheme MatronMac \
+            -configuration Release \
+            -destination 'generic/platform=macOS' \
+            CODE_SIGNING_ALLOWED=NO
