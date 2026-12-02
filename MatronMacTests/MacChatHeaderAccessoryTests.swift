@@ -34,7 +34,7 @@ private func makeItemHeader(num: Int, isOpen: Bool = true, busy: Bool = false,
                             publisher: AnyObject = itemPublisher) -> MacItemHeaderProps {
     MacItemHeaderProps(itemID: "it_\(num)", publisher: ObjectIdentifier(publisher),
                        isOpen: isOpen, resolutions: [.answered, .cancelled], isBusy: busy,
-                       canReopen: true, onClose: { _ in }, onReopen: {})
+                       canReopen: true, copyLink: nil, onClose: { _ in }, onReopen: {})
 }
 
 @MainActor
