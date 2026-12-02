@@ -31,6 +31,9 @@ import MatronModels
 ///
 /// `animation`, for an animated GIF, APNG or WebP, plays its frames over
 /// `image` (the first frame) — see `PlayableImage`.
+///
+/// `isExpired`: the journal deleted the file to free space. The box shows
+/// "Expired" in place of the picture, for good, and does not take taps.
 public struct AttachmentImage: View {
     let image: Image?
     let animation: AnimatedImageSource?
@@ -39,6 +42,7 @@ public struct AttachmentImage: View {
     let meta: String?
     let onTap: (() -> Void)?
     let pixelSize: CGSize?
+    let isExpired: Bool
 
     public static let maxSide: CGFloat = 280
 
@@ -49,6 +53,7 @@ public struct AttachmentImage: View {
         filename: String? = nil,
         meta: String? = nil,
         pixelSize: CGSize? = nil,
+        isExpired: Bool = false,
         onTap: (() -> Void)? = nil
     ) {
         self.image = image
@@ -57,7 +62,8 @@ public struct AttachmentImage: View {
         self.filename = filename?.isEmpty == true ? nil : filename
         self.meta = meta
         self.pixelSize = pixelSize
-        self.onTap = onTap
+        self.isExpired = isExpired
+        self.onTap = isExpired ? nil : onTap
     }
 
     /// The on-screen box for an image of `pixelSize`: its aspect ratio,
@@ -89,19 +95,23 @@ public struct AttachmentImage: View {
     public var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Group {
-                if let image {
+                if let image, !isExpired {
                     PlayableImage(image, animation: animation)
                 } else {
                     ZStack {
                         Rectangle().fill(.secondary.opacity(0.2))
                         VStack(spacing: 4) {
-                            Image(systemName: "photo")
+                            // "photo.badge.clock" doesn't resolve on every
+                            // SDK; the media grid's expired cell uses this.
+                            Image(systemName: isExpired ? "clock.badge.xmark" : "photo")
                                 .font(.largeTitle)
-                            Text(placeholder)
+                            Text(isExpired ? "Expired" : placeholder)
                                 .font(.caption)
                         }
                         .foregroundStyle(.secondary)
                     }
+                    .accessibilityElement(children: .ignore)
+                    .accessibilityLabel(isExpired ? "Image, expired" : placeholder)
                 }
             }
             .modifier(BoxFrame(ratio: Self.boxRatio(for: pixelSize), size: Self.displaySize(for: pixelSize)))

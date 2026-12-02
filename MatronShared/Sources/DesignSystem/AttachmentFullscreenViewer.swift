@@ -258,7 +258,8 @@ public struct AttachmentFullscreenViewer: View {
     private func ensureLoaded(_ i: Int, retryingFailed: Bool, isCurrent: Bool) async {
         guard entries.indices.contains(i) else { return }
         let entry = entries[i]
-        guard let url = entry.url, !entry.expired, loaded[entry.id] == nil else { return }
+        // A stand-in (the thread's small copy) still wants its original.
+        guard let url = entry.url, !entry.expired, loaded[entry.id]?.isPreview != false else { return }
         if failed.contains(entry.id) {
             guard retryingFailed else { return }
             failed.remove(entry.id)
@@ -277,7 +278,7 @@ public struct AttachmentFullscreenViewer: View {
                 try? await Task.sleep(for: .milliseconds(50))
             }
         }
-        guard loaded[entry.id] == nil, inFlight[entry.id]?.isCancelled != false,
+        guard loaded[entry.id]?.isPreview != false, inFlight[entry.id]?.isCancelled != false,
               !Task.isCancelled else { return }
         let load = gallery.load
         let fetch = Task { @MainActor in await load(url) }
@@ -291,7 +292,9 @@ public struct AttachmentFullscreenViewer: View {
         if inFlight[entry.id] == fetch { inFlight[entry.id] = nil }
         if let result {
             loaded[entry.id] = result
-        } else if !fetch.isCancelled {
+        } else if !fetch.isCancelled, loaded[entry.id] == nil {
+            // A stand-in already showing stays: the small copy beats
+            // "unavailable" when only the original could not be fetched.
             failed.insert(entry.id)
         }
     }

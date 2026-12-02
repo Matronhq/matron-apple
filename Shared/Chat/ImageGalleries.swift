@@ -27,8 +27,10 @@ enum ImageGalleries {
         deps: AppDependencies?,
         session: UserSession?
     ) -> ImageGallery {
+        // The timeline holds the journal's small copy: shown at once,
+        // replaced by the original as soon as it loads.
         let initial = ViewerImage(image: image, pixelSize: chatViewModel.imagePixelSize(for: url),
-                                  animation: chatViewModel.imageAnimation(for: url))
+                                  animation: chatViewModel.imageAnimation(for: url), isPreview: true)
         guard let deps, let session else {
             return .single(image, pixelSize: initial.pixelSize, animation: initial.animation)
         }
@@ -44,16 +46,18 @@ enum ImageGalleries {
             ImageGallery.Entry(id: String($0.id), url: $0.url, expired: $0.expired)
         }
         guard let start = entries.firstIndex(where: { $0.url == url }) else {
-            return .single(image, pixelSize: initial.pixelSize, animation: initial.animation,
-                           url: url, fetchOriginal: fetchOriginal)
+            // Just the tapped picture, still swapping its small copy for
+            // the original once that loads.
+            return ImageGallery(entries: [ImageGallery.Entry(id: url.absoluteString, url: url, expired: false)],
+                                startIndex: 0, initial: initial, fetchOriginal: fetchOriginal) { url in
+                guard let sized = await media.sizedImage(for: url) else { return nil }
+                return ViewerImage(image: sized.image, pixelSize: sized.pixelSize, animation: sized.animation)
+            }
         }
         return ImageGallery(entries: entries, startIndex: start, initial: initial,
                             fetchOriginal: fetchOriginal) { url in
-            // The timeline may already hold this neighbour's bytes.
-            if let cached = chatViewModel.resolvedImage(for: url) {
-                return ViewerImage(image: cached, pixelSize: chatViewModel.imagePixelSize(for: url),
-                                   animation: chatViewModel.imageAnimation(for: url))
-            }
+            // The timeline's copies are the small previews: a neighbour
+            // loads its original like any other.
             guard let sized = await media.sizedImage(for: url) else { return nil }
             return ViewerImage(image: sized.image, pixelSize: sized.pixelSize, animation: sized.animation)
         }
@@ -82,10 +86,9 @@ enum ImageGalleries {
 
     /// Gallery for a tracker item/comment image-attachment tap (Task 10):
     /// the caller's own plain list of `serverURL/media/<ref>` URLs, in
-    /// caller order, starting at the tapped one. Tracker attachments carry
-    /// no "reaped" signal the way media-browser rows do, so every entry is
-    /// `expired: false` — a genuinely gone blob just fails to load like any
-    /// other transient failure. `initial` is the tapped image when the caller
+    /// caller order, starting at the tapped one. `expired` (by position)
+    /// marks the ones the journal deleted, which the viewer shows as
+    /// unavailable without asking for them. `initial` is the tapped image when the caller
     /// has already resolved it (iOS fetches it before presenting, so the
     /// viewer opens on it at once); without one the viewer fetches on open
     /// like any non-tapped neighbour.
@@ -93,13 +96,15 @@ enum ImageGalleries {
     static func urls(
         _ urls: [URL],
         names: [String?] = [],
+        expired: [Bool] = [],
         tapped: URL,
         initial: ViewerImage? = nil,
         deps: AppDependencies?,
         session: UserSession?
     ) -> ImageGallery {
         let entries = urls.enumerated().map { i, url in
-            ImageGallery.Entry(id: url.absoluteString, url: url, expired: false,
+            ImageGallery.Entry(id: url.absoluteString, url: url,
+                               expired: expired.indices.contains(i) && expired[i],
                                name: names.indices.contains(i) ? names[i] : nil)
         }
         let start = entries.firstIndex(where: { $0.url == tapped }) ?? 0

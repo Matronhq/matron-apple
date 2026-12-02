@@ -206,6 +206,8 @@ final class MacItemDetailSlot {
     let itemID: String
     var viewModel: ItemDetailViewModel?
     var images: [String: Image] = [:]
+    /// Image attachments the journal answered 404 for: deleted to free space.
+    var unavailableImages: Set<String> = []
     /// The frames of the thread images whose files are animated.
     var animations: [String: AnimatedImageSource] = [:]
     var galleryPreview: MacItemDetailHost.GalleryPreview?
@@ -400,6 +402,10 @@ struct NewItemSheet: View {
 /// included). Image loading follows the same "read/write through the
 /// slot" shape; a voice note belongs to the app-wide `VoiceNoteSession`.
 struct MacItemDetailHost: View {
+    /// The longest side a thread image is decoded at: `AttachmentImage`'s
+    /// box on a 2x display.
+    static let threadImageMaxPixel: CGFloat = AttachmentImage.maxSide * 2
+
     let itemID: String
     /// This host's token for `ItemDetailViewModel.setOnScreen` — a
     /// width-crossing remount is a new host over the same view model.
@@ -562,6 +568,7 @@ struct MacItemDetailHost: View {
                         draft: ItemReplyDraft(get: { viewModel.draft }, set: { viewModel.draft = $0 }),
                         image: { slot.images[$0.blobRef] },
                         animation: { slot.animations[$0.blobRef] },
+                        expired: { $0.isExpired || slot.unavailableImages.contains($0.blobRef) },
                         onOpenAttachment: { openAttachment($0, in: item) },
                         onOpenLink: { openLink($0) },
                         onOpenConversation: onOpenConversation,
@@ -706,14 +713,27 @@ struct MacItemDetailHost: View {
             guard let deps else { return }
             let media = deps.mediaService(for: session)
             var seen: Set<String> = []
-            let wanted = imageAttachments.filter { slot?.images[$0.blobRef] == nil && seen.insert($0.blobRef).inserted }
+            let wanted = imageAttachments.filter {
+                !$0.isExpired && slot?.images[$0.blobRef] == nil && slot?.unavailableImages.contains($0.blobRef) != true
+                    && seen.insert($0.blobRef).inserted
+            }
             let urls = Dictionary(uniqueKeysWithValues: wanted.map { ($0.blobRef, mediaURL($0)) })
             let target = slot
             await MissionsDashboardViewModel.forEach(wanted.map(\.blobRef), maxConcurrent: 4) { blobRef in
-                guard let url = urls[blobRef], let sized = await media.sizedImage(for: url) else { return }
-                await MainActor.run {
-                    target?.animations[blobRef] = sized.animation
-                    target?.images[blobRef] = sized.image
+                // The journal's small copy, decoded at the size the thread
+                // draws it; a click opens the original in the viewer.
+                guard let url = urls[blobRef] else { return }
+                switch await media.thumbnailOutcome(for: url, maxPixel: Self.threadImageMaxPixel) {
+                case .data(let sized):
+                    await MainActor.run {
+                        target?.animations[blobRef] = sized.animation
+                        target?.images[blobRef] = sized.image
+                    }
+                case .notFound:
+                    // Deleted to free space since this thread synced.
+                    await MainActor.run { _ = target?.unavailableImages.insert(blobRef) }
+                case .failure:
+                    break
                 }
             }
         }
@@ -820,10 +840,18 @@ struct MacItemDetailHost: View {
     private func openAttachment(_ a: TrackerAttachment, in item: TrackerItem) {
         guard let deps else { return }
         if a.isImage {
+            guard !a.isExpired, slot?.unavailableImages.contains(a.blobRef) != true else { return }
             let all = item.threadImageAttachments(comments: viewModel?.threadComments ?? [])
             let urls = all.map(mediaURL)
+            // The thread's small copy shows at once; the viewer swaps in the
+            // original when it arrives.
+            let initial = slot?.images[a.blobRef].map {
+                ViewerImage(image: $0, pixelSize: a.pixelSize, animation: slot?.animations[a.blobRef], isPreview: true)
+            }
+            let gone = all.map { $0.isExpired || slot?.unavailableImages.contains($0.blobRef) == true }
             slot?.galleryPreview = GalleryPreview(gallery: ImageGalleries.urls(
-                urls, names: all.map(\.name), tapped: mediaURL(a), deps: deps, session: session))
+                urls, names: all.map(\.name), expired: gone, tapped: mediaURL(a), initial: initial,
+                deps: deps, session: session))
             return
         }
         // A markdown file opens in the window's side panel, beside this

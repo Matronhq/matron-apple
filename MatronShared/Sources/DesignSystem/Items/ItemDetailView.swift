@@ -122,6 +122,9 @@ public struct ItemDetailView: View {
     /// The frames of an image attachment whose file is animated (GIF,
     /// APNG, WebP), read next to `image`.
     let animation: (TrackerAttachment) -> AnimatedImageSource?
+    /// Whether an attachment's file is gone from the journal: its own
+    /// `expired` flag, or a 404 the host saw fetching it.
+    let expired: (TrackerAttachment) -> Bool
     let onOpenAttachment: (TrackerAttachment) -> Void
     let onOpenLink: (URL) -> Void
     let onOpenConversation: (String) -> Void
@@ -306,6 +309,7 @@ public struct ItemDetailView: View {
     /// subscribes that body to the draft, so hosts pass an `ItemReplyDraft`.
     public init(model: Model, draft: Binding<String>, image: @escaping (TrackerAttachment) -> Image?,
                 animation: @escaping (TrackerAttachment) -> AnimatedImageSource? = { _ in nil },
+                expired: @escaping (TrackerAttachment) -> Bool = { $0.isExpired },
                 onOpenAttachment: @escaping (TrackerAttachment) -> Void, onOpenLink: @escaping (URL) -> Void,
                 onOpenConversation: @escaping (String) -> Void, onSubmit: @escaping () -> Void, onAttach: @escaping () -> Void,
                 onVoiceNote: @escaping () -> Void, onClose: @escaping (ItemResolution) -> Void, onReopen: @escaping () -> Void,
@@ -318,7 +322,7 @@ public struct ItemDetailView: View {
                 attachmentActions: AttachmentActions = .init(),
                 multiSelectActions: MultiSelectActions = .init(),
                 onEnterSecret: ((SecretRequestLink) -> Void)? = nil) {
-        self.init(model: model, draft: ItemReplyDraft(draft), image: image, animation: animation,
+        self.init(model: model, draft: ItemReplyDraft(draft), image: image, animation: animation, expired: expired,
                   onOpenAttachment: onOpenAttachment,
                   onOpenLink: onOpenLink, onOpenConversation: onOpenConversation, onSubmit: onSubmit, onAttach: onAttach,
                   onVoiceNote: onVoiceNote, onClose: onClose, onReopen: onReopen, now: now, startsAtBottom: startsAtBottom,
@@ -331,6 +335,7 @@ public struct ItemDetailView: View {
 
     public init(model: Model, draft: ItemReplyDraft, image: @escaping (TrackerAttachment) -> Image?,
                 animation: @escaping (TrackerAttachment) -> AnimatedImageSource? = { _ in nil },
+                expired: @escaping (TrackerAttachment) -> Bool = { $0.isExpired },
                 onOpenAttachment: @escaping (TrackerAttachment) -> Void, onOpenLink: @escaping (URL) -> Void,
                 onOpenConversation: @escaping (String) -> Void, onSubmit: @escaping () -> Void, onAttach: @escaping () -> Void,
                 onVoiceNote: @escaping () -> Void, onClose: @escaping (ItemResolution) -> Void, onReopen: @escaping () -> Void,
@@ -346,6 +351,7 @@ public struct ItemDetailView: View {
         self.multiSelectActions = multiSelectActions
         self.onEnterSecret = onEnterSecret
         self.model = model; self.draft = draft; self.image = image; self.animation = animation
+        self.expired = expired
         self.onOpenAttachment = onOpenAttachment
         self.onOpenLink = onOpenLink; self.onOpenConversation = onOpenConversation; self.onSubmit = onSubmit
         self.onAttach = onAttach; self.onVoiceNote = onVoiceNote; self.onClose = onClose; self.onReopen = onReopen
@@ -1223,7 +1229,7 @@ public struct ItemDetailView: View {
     @ViewBuilder
     private func attachmentView(_ a: TrackerAttachment) -> some View {
         if a.isImage {
-            ThreadImage(attachment: a, image: image, animation: animation, onTap: { onOpenAttachment(a) })
+            ThreadImage(attachment: a, image: image, animation: animation, expired: expired, onTap: { onOpenAttachment(a) })
         } else if a.isAudio {
             VStack(alignment: .leading, spacing: 4) {
                 Button { onOpenAttachment(a) } label: { Label("Voice note", systemImage: "waveform") }.buttonStyle(.plain)
@@ -1744,6 +1750,7 @@ private struct ThreadImage: View {
     let attachment: TrackerAttachment
     let image: (TrackerAttachment) -> Image?
     let animation: (TrackerAttachment) -> AnimatedImageSource?
+    let expired: (TrackerAttachment) -> Bool
     let onTap: () -> Void
 
     var body: some View {
@@ -1753,7 +1760,7 @@ private struct ThreadImage: View {
         AttachmentImage(image: image(attachment), animation: animation(attachment),
                         filename: attachment.name,
                         meta: ByteCountFormatter.string(fromByteCount: attachment.size, countStyle: .file),
-                        pixelSize: attachment.pixelSize, onTap: onTap)
+                        pixelSize: attachment.pixelSize, isExpired: expired(attachment), onTap: onTap)
     }
 }
 

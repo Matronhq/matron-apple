@@ -24,6 +24,12 @@ public protocol MediaService: Sendable {
     /// default) rather than extension-only so existentials dispatch to the
     /// live service's override, not statically to the default.
     func fetchOutcome(mxcURL: URL) async -> MediaFetchOutcome
+
+    /// The bytes to draw an image attachment inline: the journal's small
+    /// copy of it (at most 1024 px on its longer side) when it has one,
+    /// else the file itself. `.notFound` as for `fetchOutcome`. The
+    /// fullscreen viewer, Download and Copy still fetch the original.
+    func previewOutcome(mxcURL: URL) async -> MediaFetchOutcome
 }
 
 /// Outcome of a media fetch where the caller needs to tell "gone forever"
@@ -43,6 +49,11 @@ public extension MediaService {
     func fetchOutcome(mxcURL: URL) async -> MediaFetchOutcome {
         if let data = await image(for: mxcURL) { return .data(data) }
         return .failure
+    }
+
+    /// Default: no previews, the file itself (fakes, previews).
+    func previewOutcome(mxcURL: URL) async -> MediaFetchOutcome {
+        await fetchOutcome(mxcURL: mxcURL)
     }
 }
 
@@ -108,12 +119,35 @@ public extension MediaService {
     /// thirty of them stuttered as each scrolled in and could run the app
     /// out of memory. Decoded here, off the main thread, and never
     /// enlarged. `pixelSize` is the decoded bitmap's.
+    ///
+    /// Fetches the journal's preview (`previewOutcome`), not the file: a
+    /// 5 MB screenshot is a 150 KB download.
     func thumbnailImage(for mxc: URL, maxPixel: CGFloat) async -> SizedImage? {
-        guard let data = await image(for: mxc) else { return nil }
-        return await Task.detached(priority: .userInitiated) {
-            SizedImage.decodeThumbnail(data, maxPixel: maxPixel)
-        }.value
+        guard case .data(let data) = await thumbnailOutcome(for: mxc, maxPixel: maxPixel) else { return nil }
+        return data
     }
+
+    /// `thumbnailImage`, telling a blob the journal no longer has
+    /// (`.notFound`, permanent) from a failure worth retrying.
+    func thumbnailOutcome(for mxc: URL, maxPixel: CGFloat) async -> ThumbnailOutcome {
+        switch await previewOutcome(mxcURL: mxc) {
+        case .notFound: return .notFound
+        case .failure: return .failure
+        case .data(let data):
+            let sized = await Task.detached(priority: .userInitiated) {
+                SizedImage.decodeThumbnail(data, maxPixel: maxPixel)
+            }.value
+            return sized.map { .data($0) } ?? .failure
+        }
+    }
+}
+
+/// `MediaService.thumbnailOutcome`'s answer.
+public enum ThumbnailOutcome {
+    case data(SizedImage)
+    /// The journal no longer has the blob (404). Permanent.
+    case notFound
+    case failure
 }
 
 public extension SizedImage {

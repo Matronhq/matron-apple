@@ -2297,11 +2297,13 @@ public final class ChatViewModel {
         guard !inFlightRequests.contains(url) else { return nil }
         inFlightRequests.insert(url)
         Task { [weak self, media] in
-            // `fetchOutcome`, not `sizedImage(for:)` — a reaped image's 404
+            // An outcome, not `sizedImage(for:)` — a reaped image's 404
             // must land in `unavailableMedia` (permanent, drives the
             // "Image expired" placeholder) rather than the retry-bounded
-            // `failedRequests` LRU (Bugbot, PR #139).
-            let outcome = await media.fetchOutcome(mxcURL: url)
+            // `failedRequests` LRU (Bugbot, PR #139). The journal's small
+            // copy, not the file: the timeline draws it in a 280-pt box,
+            // and the fullscreen viewer fetches the original.
+            let outcome = await media.previewOutcome(mxcURL: url)
             // Off the main actor: an animated GIF's frame timings are read
             // from the whole file, which is not free for a long one.
             let img: SizedImage? = await Task.detached(priority: .userInitiated) {

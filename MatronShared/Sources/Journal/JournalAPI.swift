@@ -679,6 +679,20 @@ public actor JournalAPI {
         return data
     }
 
+    /// A small copy of an image blob for drawing inline (GET
+    /// /media/:id/preview): a WebP at most 1024 px on its longer side, or
+    /// the file itself when the journal has no smaller copy of it — then
+    /// `isOriginal` is true and the bytes are exactly `mediaData`'s. A 404
+    /// is a missing blob or a journal without the route; callers fall back
+    /// to `mediaData`, which tells the two apart.
+    public func mediaPreviewData(blobRef: String) async throws -> (data: Data, isOriginal: Bool) {
+        let escaped = Self.pathSegment(blobRef)
+        let (data, response) = try await rawRequest(path: "/media/\(escaped)/preview", method: "GET", body: nil)
+        guard response.statusCode == 200 else { throw Self.error(status: response.statusCode, data: data) }
+        let kind = response.value(forHTTPHeaderField: "X-Matron-Preview")
+        return (data, kind != "downscaled")
+    }
+
     /// Uploads raw media bytes (POST /media, Bearer, `data` as the raw
     /// request body under `contentType`) and returns the server's
     /// `media_id`, which callers pass back as the `blob_ref` on a

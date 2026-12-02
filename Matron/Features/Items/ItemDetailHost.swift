@@ -185,6 +185,7 @@ struct ItemDetailHost: View {
                     draft: ItemReplyDraft(get: { vm.draft }, set: { vm.draft = $0 }),
                     image: { imageCache[$0.blobRef] },
                     animation: { imageCache.animation($0.blobRef) },
+                    expired: { isGone($0) },
                     onOpenAttachment: { open($0) },
                     onOpenLink: { openLink($0) },
                     onOpenConversation: onOpenConversation,
@@ -405,18 +406,32 @@ struct ItemDetailHost: View {
         let media = deps.mediaService(for: session)
         var seen: Set<String> = []
         let blobRefs = attachments
-            .filter { $0.isImage && imageCache[$0.blobRef] == nil && seen.insert($0.blobRef).inserted }
+            .filter { $0.isImage && !$0.isExpired && imageCache[$0.blobRef] == nil && !imageCache.isUnavailable($0.blobRef)
+                && seen.insert($0.blobRef).inserted }
             .map(\.blobRef)
         let urls = Dictionary(uniqueKeysWithValues: blobRefs.map { ($0, mediaURL(for: $0)) })
         let store = imageCache
         await MissionsDashboardViewModel.forEach(blobRefs, maxConcurrent: Self.maxConcurrentImageLoads) { blobRef in
-            // At the size the thread draws it, not the file's: a full-size
-            // screenshot costs tens of megabytes and a main-thread decode
-            // as it scrolls in. A tap fetches the original for the viewer.
-            guard let url = urls[blobRef],
-                  let thumbnail = await media.thumbnailImage(for: url, maxPixel: Self.threadImageMaxPixel) else { return }
-            await MainActor.run { store.store(blobRef, image: thumbnail.image, animation: thumbnail.animation) }
+            // The journal's small copy, at the size the thread draws it, not
+            // the file: a full-size screenshot is megabytes to download,
+            // tens of megabytes decoded, and a main-thread decode as it
+            // scrolls in. A tap fetches the original for the viewer.
+            guard let url = urls[blobRef] else { return }
+            switch await media.thumbnailOutcome(for: url, maxPixel: Self.threadImageMaxPixel) {
+            case .data(let thumbnail):
+                await MainActor.run { store.store(blobRef, image: thumbnail.image, animation: thumbnail.animation) }
+            case .notFound:
+                // Deleted to free space since this thread synced.
+                await MainActor.run { store.markUnavailable(blobRef) }
+            case .failure:
+                break
+            }
         }
+    }
+
+    /// The journal deleted the file: marked expired, or a 404 seen here.
+    private func isGone(_ attachment: TrackerAttachment) -> Bool {
+        attachment.isExpired || imageCache.isUnavailable(attachment.blobRef)
     }
 
     private func open(_ attachment: TrackerAttachment) {
@@ -432,6 +447,22 @@ struct ItemDetailHost: View {
                 mediaURL: url, name: attachment.name, size: attachment.size > 0 ? attachment.size : nil,
                 blobRef: blobRef))
         } else if attachment.isImage {
+            guard !isGone(attachment) else { return }
+            // Every image in the thread, so a sideways swipe steps to the
+            // next one — the same list and order the Mac viewer's ←/→ keys
+            // walk.
+            let images = viewModel?.item?.threadImageAttachments(comments: viewModel?.threadComments ?? []) ?? []
+            let all = images.contains(where: { $0.blobRef == blobRef }) ? images : [attachment]
+            // The thread already shows the small copy: open on it at once,
+            // and the viewer swaps in the original when it arrives.
+            if let shown = imageCache[blobRef] {
+                attachmentPreview = .image(ImageGalleries.urls(
+                    all.map { mediaURL(for: $0.blobRef) }, names: all.map(\.name), expired: all.map(isGone), tapped: url,
+                    initial: ViewerImage(image: shown, pixelSize: attachment.pixelSize,
+                                         animation: imageCache.animation(blobRef), isPreview: true),
+                    deps: deps, session: session))
+                return
+            }
             fetchingBlobRefs.insert(blobRef)
             Task {
                 defer { fetchingBlobRefs.remove(blobRef) }
@@ -441,13 +472,8 @@ struct ItemDetailHost: View {
                 if imageCache[blobRef] == nil {
                     imageCache.store(blobRef, image: sized.image, animation: sized.animation)
                 }
-                // Every image in the thread, so a sideways swipe steps to
-                // the next one — the same list and order the Mac viewer's
-                // ←/→ keys walk.
-                let images = viewModel?.item?.threadImageAttachments(comments: viewModel?.threadComments ?? []) ?? []
-                let all = images.contains(where: { $0.blobRef == blobRef }) ? images : [attachment]
                 attachmentPreview = .image(ImageGalleries.urls(
-                    all.map { mediaURL(for: $0.blobRef) }, names: all.map(\.name), tapped: url,
+                    all.map { mediaURL(for: $0.blobRef) }, names: all.map(\.name), expired: all.map(isGone), tapped: url,
                     initial: ViewerImage(image: sized.image, pixelSize: sized.pixelSize, animation: sized.animation),
                     deps: deps, session: session))
             }

@@ -42,12 +42,21 @@ public struct TrackerAttachment: Equatable, Hashable, Sendable, Codable {
     /// before its bytes load, so nothing below it moves when it arrives.
     public var width: Int?
     public var height: Int?
+    /// The journal deleted the file to free space (its media reaper, when
+    /// the user's attachments near their quota). The entry keeps its name,
+    /// size and `blobRef`, but `GET /media/<ref>` answers 404 for ever.
+    /// Optional only so attachments stored before the field existed still
+    /// decode; read `isExpired`.
+    public var expired: Bool?
     public init(blobRef: String, mime: String, name: String, size: Int64, transcript: String? = nil, transcriptStatus: String? = nil,
-                width: Int? = nil, height: Int? = nil) {
+                width: Int? = nil, height: Int? = nil, expired: Bool = false) {
         self.blobRef = blobRef; self.mime = mime; self.name = name; self.size = size; self.transcript = transcript
         self.transcriptStatus = transcriptStatus
         self.width = width; self.height = height
+        self.expired = expired ? true : nil
     }
+    /// Whether the file is gone from the journal (see `expired`).
+    public var isExpired: Bool { expired == true }
     /// `width × height` when both are known and positive.
     public var pixelSize: CGSize? {
         guard let width, let height, width > 0, height > 0 else { return nil }
@@ -62,7 +71,8 @@ public struct TrackerAttachment: Equatable, Hashable, Sendable, Codable {
         self.init(blobRef: blobRef, mime: mime, name: json["name"] as? String ?? "",
                   size: (json["size"] as? NSNumber)?.int64Value ?? 0, transcript: json["transcript"] as? String,
                   transcriptStatus: json["transcript_status"] as? String,
-                  width: (json["width"] as? NSNumber)?.intValue, height: (json["height"] as? NSNumber)?.intValue)
+                  width: (json["width"] as? NSNumber)?.intValue, height: (json["height"] as? NSNumber)?.intValue,
+                  expired: json["expired"] as? Bool ?? false)
     }
     public var isImage: Bool { mime.hasPrefix("image/") }
     public var isAudio: Bool { mime.hasPrefix("audio/") }
@@ -72,6 +82,7 @@ public struct TrackerAttachment: Equatable, Hashable, Sendable, Codable {
         if let transcriptStatus { o["transcript_status"] = transcriptStatus }
         if let width { o["width"] = width }
         if let height { o["height"] = height }
+        if isExpired { o["expired"] = true }
         return o
     }
 }
