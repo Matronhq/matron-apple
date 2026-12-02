@@ -954,6 +954,9 @@ public final class ItemDetailViewModel {
                 guard let self, !Task.isCancelled else { return }
                 guard self.item?.working != nil, AppActivity.shared.isActive else { continue }
                 if let origin = self.contextOriginID { self.checkOwnerLiveness(origin) }
+                // The sync scope or the Coordinator role may have changed
+                // since the thread opened: take the hold if it is needed now.
+                self.originFollow?.follow(self.queuedConvoID)
                 await self.sync.refreshItem(id: id)
             }
         })

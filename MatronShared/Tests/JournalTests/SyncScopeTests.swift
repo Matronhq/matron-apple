@@ -530,8 +530,20 @@ final class SyncScopeEngineTests: XCTestCase {
         try await until("the fetch") { try store.events(convoID: "c1").map(\.seq) == [30] }
         XCTAssertEqual(viewing(), ["c1"])
 
+        // Chats on screen come first under the journal's cap of four: the
+        // followed conversation is the one left out, not a chat.
+        let chats = (1...4).map { _ in UUID() }
+        for (chat, id) in zip(chats, ["a", "b", "c", "d"]) { await engine.registerViewer(chat, convoID: id) }
+        XCTAssertEqual(viewing(), ["a", "b", "c", "d"])
+        XCTAssertEqual(sentJSON(socket).last(where: { $0["op"] as? String == "viewing" })?["convo_id"] as? String, "d")
+        await engine.unregisterViewer(chats[0])
+        XCTAssertEqual(viewing(), ["c1", "b", "c", "d"])
+        for chat in chats.dropFirst() { await engine.unregisterViewer(chat) }
+
         await engine.unfollowConversation(token)
         XCTAssertEqual(viewing(), [])
+        let empty = await engine.followConversation(UUID(), convoID: "")
+        XCTAssertFalse(empty, "an item with no origin conversation here")
         await engine.endSync()
 
         let everything = JournalSyncEngine(api: stubbedAPI(), store: try seededStore(cursor: 10),

@@ -198,8 +198,9 @@ final class ItemQueuedRepliesTests: XCTestCase {
         private var _followed: [(UUID, String)] = []
         private var _unfollowed: [UUID] = []
         /// Whether the device needs the hold: `true` on "For you only".
-        let takes: Bool
-        init(takes: Bool) { self.takes = takes }
+        private var _takes: Bool
+        var takes: Bool { get { lock.withLock { _takes } } set { lock.withLock { _takes = newValue } } }
+        init(takes: Bool) { _takes = takes }
         var followed: [(UUID, String)] { lock.withLock { _followed } }
         var unfollowed: [UUID] { lock.withLock { _unfollowed } }
         func followConversation(_ token: UUID, convoID: String) async -> Bool {
@@ -269,6 +270,26 @@ final class ItemQueuedRepliesTests: XCTestCase {
         vm.stop()
         try await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(follower.unfollowed, [])
+    }
+
+    /// Asking again for the conversation already held takes no second
+    /// hold; a hold refused earlier is asked for again; an empty origin (an
+    /// item with no owner conversation here) is never followed.
+    func testTheOriginFollowAsksAgainOnlyWhenItHoldsNothing() async throws {
+        let follower = Follower(takes: false)
+        let follow = OriginConversationFollow(follower)
+        follow.follow("")
+        follow.follow("c1")
+        try await waitUntil { follower.followed.count == 1 }
+        follower.takes = true
+        follow.follow("c1")
+        try await waitUntil { follower.followed.count == 2 }
+        follow.follow("c1")
+        try await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(follower.followed.map(\.1), ["c1", "c1"], "held now, so not asked a third time")
+        follow.follow(nil)
+        try await waitUntil { follower.unfollowed.count == 1 }
+        XCTAssertEqual(follower.unfollowed, [follower.followed[1].0])
     }
 
     func testSendNowAnswersTheCardAndShowsSendingUntilTheReleaseLands() async throws {

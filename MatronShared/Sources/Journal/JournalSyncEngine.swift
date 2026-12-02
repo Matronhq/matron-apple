@@ -179,6 +179,10 @@ public actor JournalSyncEngine {
     /// this is a refcounted multiset keyed by a per-subscription token —
     /// one teardown must never blank the others (final review C1).
     private var viewers: [(token: UUID, convoID: String)] = []
+    /// The viewers that are item threads following a conversation
+    /// (`followConversation`), not chats on screen. They come last when the
+    /// viewing set is capped, so they never push out a chat the user sees.
+    private var followTokens: Set<UUID> = []
     /// Tokens unregistered before their (fire-and-forget) register landed.
     private var retiredViewerTokens: Set<UUID> = []
     private var backoffSleeper: Task<Void, Never>?
@@ -985,13 +989,15 @@ public actor JournalSyncEngine {
     /// Coordinator's on `forYou`): then nothing changes, and the caller
     /// must not `unfollowConversation` a token it was refused.
     public func followConversation(_ token: UUID, convoID: String) async -> Bool {
-        guard !followsSessionStateLive(convoID: convoID) else { return false }
+        guard !convoID.isEmpty, !followsSessionStateLive(convoID: convoID) else { return false }
+        followTokens.insert(token)
         await registerViewer(token, convoID: convoID)
         return true
     }
 
     /// Lets go of a conversation `followConversation` took for `token`.
     public func unfollowConversation(_ token: UUID) async {
+        followTokens.remove(token)
         await unregisterViewer(token)
     }
 
@@ -1154,16 +1160,20 @@ public actor JournalSyncEngine {
     }
 
     /// The frame for the current set: `convo_ids` = every viewed convo
-    /// (distinct, registration order, capped at the journal's 4 — the
-    /// most recent win); `convo_id` = `focus` when given, else the most
-    /// recently registered — all a journal predating `convo_ids` reads.
+    /// (distinct, registration order, capped at the journal's 4 — chats on
+    /// screen before followed conversations, the most recent winning within
+    /// each); `convo_id` = `focus` when given, else the most recently
+    /// registered chat on screen — all a journal predating `convo_ids` reads.
     func viewingOp(focus: String? = nil) -> ClientOp {
         var recentFirst: [String] = []
         for viewer in viewers.reversed() where !recentFirst.contains(viewer.convoID) {
             recentFirst.append(viewer.convoID)
         }
-        let current = focus ?? recentFirst.first
-        let priority: [String] = (current.map { [$0] } ?? []) + recentFirst.filter { $0 != current }
+        let onScreen = Set(viewers.filter { !followTokens.contains($0.token) }.map(\.convoID))
+        let current = focus ?? recentFirst.first(where: onScreen.contains) ?? recentFirst.first
+        let others = recentFirst.filter { $0 != current }
+        let priority: [String] = (current.map { [$0] } ?? [])
+            + others.filter(onScreen.contains) + others.filter { !onScreen.contains($0) }
         let kept = Set(priority.prefix(Self.maxViewedConvos))
         return .viewing(convoID: current, convoIDs: recentFirst.reversed().filter { kept.contains($0) })
     }

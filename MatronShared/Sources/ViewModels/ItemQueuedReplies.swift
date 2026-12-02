@@ -116,41 +116,33 @@ extension JournalSyncEngine: QueuedRepliesFollowing {}
 
 /// One item thread's hold on its origin conversation. Follows and leaves
 /// run one after another, so a leave never overtakes the follow it undoes,
-/// and only a token the engine took is let go.
+/// and only a token the engine took is let go. Following the conversation
+/// already held changes nothing, so the thread can ask again whenever it
+/// re-reads the item: a hold refused earlier (on "Everything", or while
+/// the conversation was the Coordinator's) is taken once it is needed.
 @MainActor
 final class OriginConversationFollow {
     private let follower: any QueuedRepliesFollowing
     private var chain: Task<Void, Never>?
-    private var held: UUID?
+    private var held: (token: UUID, convoID: String)?
 
     init(_ follower: any QueuedRepliesFollowing) { self.follower = follower }
 
     /// Follows `convoID` in place of whatever was followed before; `nil`
-    /// lets go.
+    /// or an empty id (an item with no origin here) lets go.
     func follow(_ convoID: String?) {
         let previous = chain
         chain = Task { @MainActor in
             await previous?.value
-            if let token = self.held {
+            let wanted = convoID.flatMap { $0.isEmpty ? nil : $0 }
+            if let held = self.held, held.convoID == wanted { return }
+            if let held = self.held {
                 self.held = nil
-                await self.follower.unfollowConversation(token)
+                await self.follower.unfollowConversation(held.token)
             }
-            guard let convoID else { return }
+            guard let wanted else { return }
             let token = UUID()
-            if await self.follower.followConversation(token, convoID: convoID) { self.held = token }
+            if await self.follower.followConversation(token, convoID: wanted) { self.held = (token, wanted) }
         }
-    }
-}
-
-/// Answers a queued card — the same `prompt_reply` a tap on the card in the
-/// conversation sends, so the bridge's router (and its provenance checks by
-/// the card's seq) handles it exactly as it does there.
-public protocol QueuedReplySending: Sendable {
-    func sendQueuedRelease(convoID: String, targetSeq: Int64, choice: String) async throws
-}
-
-extension JournalSyncEngine: QueuedReplySending {
-    public func sendQueuedRelease(convoID: String, targetSeq: Int64, choice: String) async throws {
-        try await sendOp(.promptReply(convoID: convoID, targetSeq: targetSeq, choice: choice, text: nil))
     }
 }
