@@ -117,20 +117,24 @@ public actor MediaDiskCache {
     }
 
     /// Stores `data` under `blobRef`, then evicts the oldest entries if the
-    /// cache has grown past its limit.
-    public func store(_ data: Data, for blobRef: String) {
-        guard !isClosed, !data.isEmpty, data.count <= maxEntryBytes, data.count <= byteLimit else { return }
-        guard prepareDirectory() else { return }
+    /// cache has grown past its limit. True when the bytes are on disk;
+    /// false when they were not kept (too large, signed out, or the write
+    /// failed).
+    @discardableResult
+    public func store(_ data: Data, for blobRef: String) -> Bool {
+        guard !isClosed, !data.isEmpty, data.count <= maxEntryBytes, data.count <= byteLimit else { return false }
+        guard prepareDirectory() else { return false }
         var total = totalBytes ?? scan()
         let url = fileURL(for: blobRef)
         let existing = size(of: url) ?? 0
         // A failed atomic write leaves the old file in place, so the total
         // changes only once the write has landed.
-        guard (try? data.write(to: url, options: .atomic)) != nil else { return }
+        guard (try? data.write(to: url, options: .atomic)) != nil else { return false }
         try? fileManager.setAttributes([.modificationDate: now()], ofItemAtPath: url.path)
         total += data.count - existing
         totalBytes = total
         if total > byteLimit { evict() }
+        return true
     }
 
     /// Deletes this cache's files and stops it writing again. Sign-out.

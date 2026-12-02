@@ -46,7 +46,7 @@ public actor ItemPreviewPrefetcher {
 
     private let forYou: @Sendable () -> AsyncStream<[TrackerItem]>
     private let storedComments: @Sendable (String) async -> [TrackerComment]
-    private let refreshItem: @Sendable (String) async -> Void
+    private let refreshItem: @Sendable (String) async -> Bool
     private let prefetch: @Sendable (TrackerAttachment) async -> Bool
     private let network: @Sendable () -> Network
     private let settle: Duration
@@ -64,13 +64,14 @@ public actor ItemPreviewPrefetcher {
     ///   - forYou: the For you items, in list order, each time they change.
     ///   - storedComments: the thread the app has stored for an item
     ///     (empty when it has none).
-    ///   - refreshItem: fetches an item's thread into the store.
+    ///   - refreshItem: fetches an item's thread into the store; false when
+    ///     the fetch failed, so the item is tried again on a later pass.
     ///   - prefetch: caches one picture's preview; true when settled.
     ///   - network: offline or online, right now.
     ///   - settle: how long the list must stay still before a pass.
     public init(forYou: @escaping @Sendable () -> AsyncStream<[TrackerItem]>,
                 storedComments: @escaping @Sendable (String) async -> [TrackerComment],
-                refreshItem: @escaping @Sendable (String) async -> Void,
+                refreshItem: @escaping @Sendable (String) async -> Bool,
                 prefetch: @escaping @Sendable (TrackerAttachment) async -> Bool,
                 network: @escaping @Sendable () -> Network,
                 settle: Duration = .seconds(3),
@@ -138,14 +139,14 @@ public actor ItemPreviewPrefetcher {
             guard budget > 0, network() != .offline, !Task.isCancelled else { return }
             if let stamp = done[item.id], stamp >= item.updatedAt { continue }
             var comments = await storedComments(item.id)
+            var settled = true
             if comments.isEmpty {
-                await refreshItem(item.id)
+                if await !refreshItem(item.id) { settled = false }
                 comments = await storedComments(item.id)
             }
             let pictures = item.threadImageAttachments(comments: comments)
                 .filter(wanted)
                 .prefix(limits.picturesPerItem)
-            var settled = true
             for picture in pictures {
                 guard budget > 0, network() != .offline, !Task.isCancelled else { return }
                 budget -= 1

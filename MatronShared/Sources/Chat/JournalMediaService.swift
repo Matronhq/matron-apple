@@ -80,8 +80,8 @@ public final class JournalMediaService: MediaService, @unchecked Sendable {
         if await cache.contains(blobRef) { return true }
         do {
             let (data, isOriginal) = try await api.mediaPreviewData(blobRef: blobRef)
-            await cache.store(data, for: isOriginal ? blobRef : previewKey)
-            return true
+            // Not kept (a failed write, say): worth trying again.
+            return await cache.store(data, for: isOriginal ? blobRef : previewKey)
         } catch JournalAPIError.notFound {
             return true
         } catch {

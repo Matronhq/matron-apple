@@ -10,7 +10,14 @@ final class ItemPreviewPrefetcherTests: XCTestCase {
         var fetched: [String] = []
         var stored: [String: [TrackerComment]] = [:]
         var failOnce: Set<String> = []
-        func refresh(_ id: String, comments: [TrackerComment]) { refreshed.append(id); stored[id] = comments }
+        var refreshFails = false
+        func refresh(_ id: String, comments: [TrackerComment]) -> Bool {
+            refreshed.append(id)
+            if refreshFails { return false }
+            stored[id] = comments
+            return true
+        }
+        func setRefreshFails(_ v: Bool) { refreshFails = v }
         func comments(_ id: String) -> [TrackerComment] { stored[id] ?? [] }
         func fetch(_ ref: String) -> Bool {
             fetched.append(ref)
@@ -92,6 +99,18 @@ final class ItemPreviewPrefetcherTests: XCTestCase {
         let fetched = await log.fetched, refreshed = await log.refreshed
         XCTAssertEqual(fetched, [])
         XCTAssertEqual(refreshed, [])
+    }
+
+    func testAFailedThreadFetchLeavesTheItemForTheNextPass() async {
+        let log = Log()
+        await log.setRefreshFails(true)
+        let p = prefetcher(log, threads: ["i1": [comment("i1", [png("b2")])]])
+        await p.run([item("i1", attachments: [png("b1")])])
+        await log.setRefreshFails(false)
+        await p.run([item("i1", attachments: [png("b1")])])
+        let refreshed = await log.refreshed, fetched = await log.fetched
+        XCTAssertEqual(refreshed, ["i1", "i1"], "the thread is fetched again on the next pass")
+        XCTAssertEqual(fetched, ["b1", "b1", "b2"])
     }
 
     func testADoneItemIsSkippedUntilItChangesAndAFailedOneIsTriedAgain() async {

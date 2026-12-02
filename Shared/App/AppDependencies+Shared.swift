@@ -96,6 +96,10 @@ extension AppDependencies {
         /// is wiped.
         var previewPrefetcher: ItemPreviewPrefetcher?
         var downloadPolicy: BackgroundDownloadPolicy?
+        /// The kickoff that creates `previewPrefetcher`; awaited by
+        /// `stopPreviewPrefetch` before it stops anything, same rule as
+        /// `itemsStartTask`.
+        var previewStartTask: Task<Void, Never>?
         init(api: JournalAPI, store: JournalStore, engine: JournalSyncEngine, items: ItemsSync, missions: MissionsSync,
              projects: ProjectsSync, coordinator: CoordinatorSync, notify: NotifySettingsStore,
              defaults: NewChatDefaultsStore, userSettings: UserSettingsStore, pins: PinsStore,
@@ -478,8 +482,8 @@ extension AppDependencies {
         core.downloadPolicy = policy
         let store = core.store, items = core.items
         let server = session.homeserverURL
-        Task { @MainActor [weak self, weak core] in
-            guard let self, let core else { return }
+        core.previewStartTask = Task { @MainActor [weak self, weak core] in
+            guard let self, let core, !Task.isCancelled else { return }
             let media = self.mediaService(for: session)
             let prefetcher = ItemPreviewPrefetcher(
                 forYou: {
@@ -493,7 +497,7 @@ extension AppDependencies {
                     }
                 },
                 storedComments: { id in (try? store.comments(itemID: id)) ?? [] },
-                refreshItem: { id in await items.refreshItem(id: id) },
+                refreshItem: { id in await items.refreshItemSucceeded(id: id) },
                 prefetch: { a in
                     await media.prefetchPreview(mxcURL: server.appendingPathComponent("media").appendingPathComponent(a.blobRef))
                 },
@@ -510,6 +514,10 @@ extension AppDependencies {
 
     /// Sign-out: stop the prefetch before the session's store goes.
     func stopPreviewPrefetch(core: JournalCore) async {
+        // A start that has not run yet must not install a prefetcher after
+        // this: let it finish (it is quick), then stop what it made.
+        await core.previewStartTask?.value
+        core.previewStartTask = nil
         await core.previewPrefetcher?.stop()
         core.previewPrefetcher = nil
         core.downloadPolicy?.cancel()
