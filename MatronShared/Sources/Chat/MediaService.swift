@@ -30,6 +30,13 @@ public protocol MediaService: Sendable {
     /// else the file itself. `.notFound` as for `fetchOutcome`. The
     /// fullscreen viewer, Download and Copy still fetch the original.
     func previewOutcome(mxcURL: URL) async -> MediaFetchOutcome
+
+    /// Puts the journal's small copy of an image in the on-disk cache ahead
+    /// of time, so a thread shows it at once. Never downloads an original
+    /// the journal has a preview for, and never falls back to the original
+    /// when the preview route is missing. True when there is nothing more
+    /// to do (cached, or gone); false for a failure worth trying again.
+    func prefetchPreview(mxcURL: URL) async -> Bool
 }
 
 /// Outcome of a media fetch where the caller needs to tell "gone forever"
@@ -55,6 +62,9 @@ public extension MediaService {
     func previewOutcome(mxcURL: URL) async -> MediaFetchOutcome {
         await fetchOutcome(mxcURL: mxcURL)
     }
+
+    /// Default: nothing to prefetch into.
+    func prefetchPreview(mxcURL: URL) async -> Bool { true }
 }
 
 public extension MediaService {

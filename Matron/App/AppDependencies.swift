@@ -429,6 +429,7 @@ final class AppDependencies {
             await items.start()
         }
         core.missionsStartTask = Task { await missions.start() }
+        startPreviewPrefetch(core: core, session: session)
         core.projectsStartTask = Task { await projects.start() }
         core.coordinatorStartTask = Task { await coordinator.start() }
         // Launch timing: the socket answering its hello.
@@ -837,6 +838,7 @@ final class AppDependencies {
                 // returned, leaving them live into the wipe below. Then stop
                 // the actor's tasks so nothing it triggers can write into
                 // the store after it's been cleared.
+                await stopPreviewPrefetch(core: core)
                 await core.itemsStartTask?.value
                 await core.items.stop()
                 // Same discipline as `items`: await the start kickoff

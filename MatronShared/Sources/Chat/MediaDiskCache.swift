@@ -106,6 +106,16 @@ public actor MediaDiskCache {
         return data
     }
 
+    /// Whether an unexpired entry is on disk for `blobRef`, without reading
+    /// it. A hit renews the entry's age, as a read does.
+    public func contains(_ blobRef: String) -> Bool {
+        guard !isClosed else { return false }
+        let url = fileURL(for: blobRef)
+        guard let modified = modificationDate(of: url), now().timeIntervalSince(modified) <= maxAge else { return false }
+        try? fileManager.setAttributes([.modificationDate: now()], ofItemAtPath: url.path)
+        return true
+    }
+
     /// Stores `data` under `blobRef`, then evicts the oldest entries if the
     /// cache has grown past its limit.
     public func store(_ data: Data, for blobRef: String) {

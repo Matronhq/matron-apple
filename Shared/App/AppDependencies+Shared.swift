@@ -91,6 +91,11 @@ extension AppDependencies {
         /// Cancelled on sign-out: offline, it would otherwise wait on the
         /// engine's state for good and keep the engine and store alive.
         var connectedMarkTask: Task<Void, Never>?
+        /// Fetches For you items' picture previews in the background (see
+        /// `startPreviewPrefetch`). Stopped on sign-out, before the store
+        /// is wiped.
+        var previewPrefetcher: ItemPreviewPrefetcher?
+        var downloadPolicy: BackgroundDownloadPolicy?
         init(api: JournalAPI, store: JournalStore, engine: JournalSyncEngine, items: ItemsSync, missions: MissionsSync,
              projects: ProjectsSync, coordinator: CoordinatorSync, notify: NotifySettingsStore,
              defaults: NewChatDefaultsStore, userSettings: UserSettingsStore, pins: PinsStore,
@@ -456,5 +461,61 @@ extension AppDependencies {
     /// `session`'s sign-in and `roomID`.
     func timelineCacheContains(session: UserSession, roomID: String) -> Bool {
         timelineCache.contains(TimelineCacheKey(signInKey: session.signInKey, roomID: roomID))
+    }
+}
+
+@MainActor
+extension AppDependencies {
+    /// Starts downloading the small previews of For you items' pictures in
+    /// the background, so a thread shows them as it opens, even on a weak
+    /// connection. Previews only, a few dozen at most, never in Low Data
+    /// Mode; they land in the session's on-disk media cache. Called once per
+    /// live session from `core(for:)`; the work starts on the next main
+    /// actor turn, after the core is registered.
+    func startPreviewPrefetch(core: JournalCore, session: UserSession) {
+        let policy = BackgroundDownloadPolicy()
+        core.downloadPolicy = policy
+        let store = core.store, items = core.items
+        let server = session.homeserverURL
+        Task { @MainActor [weak self, weak core] in
+            guard let self, let core else { return }
+            let media = self.mediaService(for: session)
+            let prefetcher = ItemPreviewPrefetcher(
+                forYou: {
+                    let sections = store.itemSectionsStream(scope: .all)
+                    return AsyncStream { continuation in
+                        let task = Task {
+                            for await s in sections { continuation.yield(s.needsYou) }
+                            continuation.finish()
+                        }
+                        continuation.onTermination = { _ in task.cancel() }
+                    }
+                },
+                storedComments: { id in (try? store.comments(itemID: id)) ?? [] },
+                refreshItem: { id in await items.refreshItem(id: id) },
+                prefetch: { a in
+                    await media.prefetchPreview(mxcURL: server.appendingPathComponent("media").appendingPathComponent(a.blobRef))
+                },
+                network: {
+                    switch policy.state {
+                    case .offline: return .offline
+                    case .lowData: return .lowData
+                    case .normal: return .normal
+                    }
+                })
+            core.previewPrefetcher = prefetcher
+            await prefetcher.start()
+            policy.onChange { [weak prefetcher] _ in
+                Task { await prefetcher?.networkChanged() }
+            }
+        }
+    }
+
+    /// Sign-out: stop the prefetch before the session's store goes.
+    func stopPreviewPrefetch(core: JournalCore) async {
+        await core.previewPrefetcher?.stop()
+        core.previewPrefetcher = nil
+        core.downloadPolicy?.cancel()
+        core.downloadPolicy = nil
     }
 }
