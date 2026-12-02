@@ -3,7 +3,7 @@ import MatronModels
 import MatronDesignSystem
 
 /// What the window's title-bar strip shows for the item open on the
-/// Decisions page: only its resolve/reopen menu, at the trailing edge. The
+/// Decisions page: only its ⋯ menu (resolve or reopen, and Copy link), at the trailing edge. The
 /// page has no header over the thread (no chat column publishes one), so the
 /// bar is clear there and the thread runs up under it
 /// (`itemDetailFillsTitleBar`); the menu is the one control it keeps, where
@@ -21,6 +21,8 @@ struct MacItemHeaderProps: Equatable {
     let resolutions: [ItemResolution]
     let isBusy: Bool
     let canReopen: Bool
+    /// The item's shareable link, for the menu's Copy link.
+    let copyLink: URL?
     let onClose: (ItemResolution) -> Void
     let onReopen: () -> Void
 
@@ -28,6 +30,7 @@ struct MacItemHeaderProps: Equatable {
         lhs.itemID == rhs.itemID && lhs.publisher == rhs.publisher
             && lhs.isOpen == rhs.isOpen && lhs.resolutions == rhs.resolutions
             && lhs.isBusy == rhs.isBusy && lhs.canReopen == rhs.canReopen
+            && lhs.copyLink == rhs.copyLink
     }
 }
 
@@ -56,9 +59,9 @@ struct MacItemHeaderBar: View {
         HStack {
             Spacer()
             if ItemResolveControl.hasActions(isOpen: props.isOpen, resolutions: props.resolutions,
-                                             canReopen: props.canReopen) {
+                                             canReopen: props.canReopen, copyLink: props.copyLink) {
                 ItemResolveControl(isOpen: props.isOpen, resolutions: props.resolutions, isBusy: props.isBusy,
-                                   canReopen: props.canReopen, onClose: props.onClose, onReopen: props.onReopen)
+                                   canReopen: props.canReopen, copyLink: props.copyLink, onClose: props.onClose, onReopen: props.onReopen)
                     .font(.system(size: 15))
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)

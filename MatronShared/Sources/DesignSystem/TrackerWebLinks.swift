@@ -57,6 +57,23 @@ public struct TrackerLinkOrigin: Equatable, Hashable, Sendable {
         }
     }
 
+    /// This user's shareable link to `num`, `<journal>/u/<user>/<n>`: the
+    /// form agents write and the journal hands out. `link(in:)` reads it
+    /// back as the same number. `nil` for a number below 1.
+    public func url(for num: Int) -> URL? {
+        guard num > 0 else { return nil }
+        var parts = URLComponents()
+        parts.scheme = scheme
+        parts.host = host
+        parts.port = port
+        // The user is one path segment, so a slash in it is escaped too.
+        var segment = CharacterSet.urlPathAllowed
+        segment.remove("/")
+        guard let owner = user.addingPercentEncoding(withAllowedCharacters: segment) else { return nil }
+        parts.percentEncodedPath = basePath + "/u/" + owner + "/" + String(num)
+        return parts.url
+    }
+
     /// The number in `<journal>/u/<user>/<n>` when `url` is this user's
     /// link on this journal, else `nil`. The user must match exactly, since
     /// another person's number names something else.

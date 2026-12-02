@@ -523,6 +523,7 @@ struct MacItemDetailHost: View {
             itemID: item.id, publisher: ObjectIdentifier(viewModel),
             isOpen: item.state == .open, resolutions: viewModel.availableResolutions,
             isBusy: viewModel.isBusy, canReopen: !item.isConsentAsk,
+            copyLink: trackerNumberLinks?.origin.url(for: item.num),
             onClose: { r in Task { await viewModel.close(resolution: r, comment: nil) } },
             onReopen: { Task { await viewModel.reopen() } })
     }

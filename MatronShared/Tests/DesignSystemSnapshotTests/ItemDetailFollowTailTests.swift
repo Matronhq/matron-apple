@@ -90,6 +90,14 @@ final class ItemResolveControlLabelTests: XCTestCase {
         XCTAssertFalse(ItemResolveControl.hasActions(isOpen: true, resolutions: [], canReopen: true))
     }
 
+    /// Copy link is always there when the item has a link, so even a
+    /// closed consent item keeps a menu.
+    func testCopyLinkAloneIsEnoughForAMenu() {
+        let link = URL(string: "https://journal.example.com/u/alice/412")!
+        XCTAssertTrue(ItemResolveControl.hasActions(isOpen: false, resolutions: [], canReopen: false, copyLink: link))
+        XCTAssertTrue(ItemResolveControl.hasActions(isOpen: true, resolutions: [], canReopen: true, copyLink: link))
+    }
+
     func testEntriesNameTheActNotTheState() {
         XCTAssertEqual(ItemResolveControl.actionLabel(.done), "Mark done")
         XCTAssertEqual(ItemResolveControl.actionLabel(.answered), "Mark answered")

@@ -21,6 +21,19 @@ final class TrackerWebLinkTests: XCTestCase {
         }
     }
 
+    /// Copy link builds the link agents write, and it reads back as the
+    /// same number.
+    func test_urlForNumber_isTheShareableLink() {
+        XCTAssertEqual(origin.url(for: 412)?.absoluteString, "https://journal.example.com/u/alice/412")
+        XCTAssertEqual(origin.number(in: origin.url(for: 61549)!), 61549)
+        XCTAssertNil(origin.url(for: 0))
+
+        let nested = TrackerLinkOrigin(serverURL: URL(string: "http://Box-A.example.com:8080/journal/")!, user: "carol d")!
+        let link = nested.url(for: 7)!
+        XCTAssertEqual(link.absoluteString, "http://box-a.example.com:8080/journal/u/carol%20d/7")
+        XCTAssertEqual(nested.number(in: link), 7)
+    }
+
     func test_everythingElse_isNotANumber() {
         let rejected = [
             "https://journal.example.com/u/bob/412",       // another person's number

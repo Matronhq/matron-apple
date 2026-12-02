@@ -38,7 +38,7 @@ struct MacItemNativeThread: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            if !fillsTitleBar { detail.resolveControlRow() }
+            if !fillsTitleBar { detail.resolveControlRow(copyLink: trackerNumberLinks?.origin.url(for: detail.itemNum)) }
             // The jump-to-top pill sits in the stack, not on the table, so
             // it stays below the title bar when the table runs up under it.
             ZStack(alignment: .topTrailing) {
