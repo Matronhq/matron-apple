@@ -19,9 +19,9 @@ import os
 ///   and `Limits.pictures` in all per pass; a GIF or any format the
 ///   journal does not shrink is skipped when it is over `Limits.otherBytes`,
 ///   since its "preview" is the file itself;
-/// - in Low Data Mode, the smaller `Limits.lowData`; nothing offline. A
-///   phone hotspot is often in Low Data Mode, and is where the prefetch
-///   helps most, so it is cut down there rather than off;
+/// - nothing offline. Low Data Mode does not stop it: a phone hotspot is
+///   often in Low Data Mode, and that is where the prefetch helps most, so
+///   the limits above are its only cap (previews are about 50–150 KB each);
 /// - an item is done once all its pictures settled, until it changes. When
 ///   the network comes back (`networkChanged()`), the last list is tried
 ///   again.
@@ -36,12 +36,10 @@ public actor ItemPreviewPrefetcher {
         public init(items: Int, picturesPerItem: Int, pictures: Int, otherBytes: Int64 = 1_000_000) {
             self.items = items; self.picturesPerItem = picturesPerItem; self.pictures = pictures; self.otherBytes = otherBytes
         }
-        /// Low Data Mode: the top few items only, about 1–2 MB.
-        public static let lowData = Limits(items: 5, picturesPerItem: 4, pictures: 12)
     }
 
     /// What the network allows right now.
-    public enum Network: Sendable { case offline, lowData, normal }
+    public enum Network: Sendable { case offline, online }
 
     /// The formats the journal shrinks to a WebP preview.
     static let shrunkTypes: Set<String> = ["image/png", "image/jpeg", "image/jpg", "image/webp", "image/avif"]
@@ -54,7 +52,6 @@ public actor ItemPreviewPrefetcher {
     private let settle: Duration
     private let sleep: @Sendable (Duration) async throws -> Void
     private let limits: Limits
-    private let lowDataLimits: Limits
     /// The list the last pass was for, tried again when the network changes.
     private var lastItems: [TrackerItem] = []
 
@@ -69,7 +66,7 @@ public actor ItemPreviewPrefetcher {
     ///     (empty when it has none).
     ///   - refreshItem: fetches an item's thread into the store.
     ///   - prefetch: caches one picture's preview; true when settled.
-    ///   - network: offline, Low Data Mode or normal, right now.
+    ///   - network: offline or online, right now.
     ///   - settle: how long the list must stay still before a pass.
     public init(forYou: @escaping @Sendable () -> AsyncStream<[TrackerItem]>,
                 storedComments: @escaping @Sendable (String) async -> [TrackerComment],
@@ -78,8 +75,7 @@ public actor ItemPreviewPrefetcher {
                 network: @escaping @Sendable () -> Network,
                 settle: Duration = .seconds(3),
                 sleep: @escaping @Sendable (Duration) async throws -> Void = { try await Task.sleep(for: $0) },
-                limits: Limits = Limits(),
-                lowDataLimits: Limits = .lowData) {
+                limits: Limits = Limits()) {
         self.forYou = forYou
         self.storedComments = storedComments
         self.refreshItem = refreshItem
@@ -88,7 +84,6 @@ public actor ItemPreviewPrefetcher {
         self.settle = settle
         self.sleep = sleep
         self.limits = limits
-        self.lowDataLimits = lowDataLimits
     }
 
     public func start() {
@@ -131,17 +126,13 @@ public actor ItemPreviewPrefetcher {
 
     /// One pass over `items`. Internal for tests.
     func run(_ items: [TrackerItem]) async {
-        let mode = network()
-        let limits: Limits
-        switch mode {
-        case .offline:
+        guard network() == .online else {
             Self.logger.info("skipped: offline")
             return
-        case .lowData: limits = lowDataLimits
-        case .normal: limits = self.limits
         }
+        let limits = self.limits
         var budget = limits.pictures
-        Self.logger.info("pass over \(items.count, privacy: .public) For you item(s)\(mode == .lowData ? " (Low Data Mode)" : "", privacy: .public)")
+        Self.logger.info("pass over \(items.count, privacy: .public) For you item(s)")
         defer { Self.logger.info("pass done, \(limits.pictures - budget, privacy: .public) preview(s) asked for") }
         for item in items.prefix(limits.items) {
             guard budget > 0, network() != .offline, !Task.isCancelled else { return }

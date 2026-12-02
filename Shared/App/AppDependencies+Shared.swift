@@ -468,8 +468,9 @@ extension AppDependencies {
 extension AppDependencies {
     /// Starts downloading the small previews of For you items' pictures in
     /// the background, so a thread shows them as it opens, even on a weak
-    /// connection. Previews only, a few dozen at most, never in Low Data
-    /// Mode; they land in the session's on-disk media cache. Called once per
+    /// connection, Low Data Mode included. Previews only, a few dozen at
+    /// most, nothing offline; they land in the session's on-disk media
+    /// cache. Called once per
     /// live session from `core(for:)`; the work starts on the next main
     /// actor turn, after the core is registered.
     func startPreviewPrefetch(core: JournalCore, session: UserSession) {
@@ -497,11 +498,7 @@ extension AppDependencies {
                     await media.prefetchPreview(mxcURL: server.appendingPathComponent("media").appendingPathComponent(a.blobRef))
                 },
                 network: {
-                    switch policy.state {
-                    case .offline: return .offline
-                    case .lowData: return .lowData
-                    case .normal: return .normal
-                    }
+                    policy.state == .online ? .online : .offline
                 })
             core.previewPrefetcher = prefetcher
             await prefetcher.start()

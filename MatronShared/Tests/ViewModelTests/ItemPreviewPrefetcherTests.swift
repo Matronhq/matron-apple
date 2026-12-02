@@ -3,7 +3,7 @@ import MatronModels
 @testable import MatronViewModels
 
 /// For you items' picture previews are fetched in the background, within
-/// limits, and never in Low Data Mode.
+/// limits, and not while offline.
 final class ItemPreviewPrefetcherTests: XCTestCase {
     private actor Log {
         var refreshed: [String] = []
@@ -32,7 +32,7 @@ final class ItemPreviewPrefetcherTests: XCTestCase {
         TrackerComment(id: "\(item)-c", itemID: item, author: .agent, body: "", attachments: atts)
     }
 
-    private func prefetcher(_ log: Log, threads: [String: [TrackerComment]] = [:], network: @escaping @Sendable () -> ItemPreviewPrefetcher.Network = { .normal },
+    private func prefetcher(_ log: Log, threads: [String: [TrackerComment]] = [:], network: @escaping @Sendable () -> ItemPreviewPrefetcher.Network = { .online },
                             limits: ItemPreviewPrefetcher.Limits = .init()) -> ItemPreviewPrefetcher {
         ItemPreviewPrefetcher(
             forYou: { AsyncStream { $0.finish() } },
@@ -92,17 +92,6 @@ final class ItemPreviewPrefetcherTests: XCTestCase {
         let fetched = await log.fetched, refreshed = await log.refreshed
         XCTAssertEqual(fetched, [])
         XCTAssertEqual(refreshed, [])
-    }
-
-    func testLowDataModeFetchesOnlyTheTopFew() async {
-        let log = Log()
-        let items = (1...8).map { item("i\($0)") }
-        for i in items { await log.setStored(i.id, [comment(i.id, (1...6).map { png("\(i.id)-\($0)") })]) }
-        await prefetcher(log, network: { .lowData }).run(items)
-        let fetched = await log.fetched
-        XCTAssertEqual(fetched.count, ItemPreviewPrefetcher.Limits.lowData.pictures)
-        XCTAssertEqual(fetched.prefix(4), ["i1-1", "i1-2", "i1-3", "i1-4"], "four per item in Low Data Mode")
-        XCTAssertFalse(fetched.contains { $0.hasPrefix("i4-") }, "the first three items use up the twelve")
     }
 
     func testADoneItemIsSkippedUntilItChangesAndAFailedOneIsTriedAgain() async {

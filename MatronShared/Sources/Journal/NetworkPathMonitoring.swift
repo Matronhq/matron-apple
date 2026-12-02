@@ -32,11 +32,13 @@ public final class SystemNetworkPathMonitor: NetworkPathMonitoring, @unchecked S
     }
 }
 
-/// What background downloads (picture previews fetched ahead of time) may
-/// do now: nothing offline, a little in Low Data Mode, the normal amount
-/// otherwise. `onChange` hears each change, to retry work skipped offline.
+/// Whether background downloads (picture previews fetched ahead of time)
+/// can run now: the network is up. Low Data Mode is deliberately not a
+/// stop (a phone hotspot is often in it, and that is where previews ahead
+/// of time help most). `onChange` hears each change, to retry work skipped
+/// offline.
 public final class BackgroundDownloadPolicy: @unchecked Sendable {
-    public enum State: Sendable, Equatable { case offline, lowData, normal }
+    public enum State: Sendable, Equatable { case offline, online }
 
     private let monitor = NWPathMonitor()
     private let lock = NSLock()
@@ -45,7 +47,7 @@ public final class BackgroundDownloadPolicy: @unchecked Sendable {
 
     public init() {
         monitor.pathUpdateHandler = { [weak self] path in
-            let state: State = path.status != .satisfied ? .offline : path.isConstrained ? .lowData : .normal
+            let state: State = path.status == .satisfied ? .online : .offline
             self?.set(state)
         }
         monitor.start(queue: DispatchQueue(label: "chat.matron.background-downloads"))
