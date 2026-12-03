@@ -4,6 +4,7 @@ import MatronModels
 final class MemoryModelTests: XCTestCase {
     static let memoryJSON: [String: Any] = [
         "id": "me_0123456789abcdef", "user_id": 1, "name": "avoid-atlas-and-birch", "type": "feedback",
+        "scope": "repo:web-app,box:box-a",
         "description": "Never start sessions on atlas or birch.", "body": "**Why:** reserved.",
         "origin_convo_id": NSNull(), "origin_device_id": NSNull(), "origin_private": false,
         "created_by": "agent", "updated_by": "user",
@@ -15,6 +16,7 @@ final class MemoryModelTests: XCTestCase {
         XCTAssertEqual(memory.id, "me_0123456789abcdef")
         XCTAssertEqual(memory.name, "avoid-atlas-and-birch")
         XCTAssertEqual(memory.type, .feedback)
+        XCTAssertEqual(memory.scope, "repo:web-app,box:box-a")
         XCTAssertEqual(memory.description, "Never start sessions on atlas or birch.")
         XCTAssertEqual(memory.body, "**Why:** reserved.")
         XCTAssertEqual(memory.createdBy, .agent)
@@ -32,6 +34,44 @@ final class MemoryModelTests: XCTestCase {
         var json = Self.memoryJSON
         json["type"] = "secret"
         XCTAssertNil(Memory(json: json))
+    }
+
+    /// A journal from before scopes sends none: every memory was global.
+    func testAbsentScopeDecodesGlobal() throws {
+        var json = Self.memoryJSON
+        json.removeValue(forKey: "scope")
+        XCTAssertEqual(try XCTUnwrap(Memory(json: json)).scope, "global")
+    }
+
+    func testScopePartsAndWords() {
+        XCTAssertEqual(MemoryScope.parts("global"), ["global"])
+        XCTAssertEqual(MemoryScope.parts(""), ["global"])
+        XCTAssertEqual(MemoryScope.parts("coordinator,repo:web-app"), ["coordinator", "repo:web-app"])
+        XCTAssertEqual(MemoryScope.joined([]), "global")
+        XCTAssertEqual(MemoryScope.joined(["coordinator", "box:box-a"]), "coordinator,box:box-a")
+        XCTAssertEqual(MemoryScope.summary("global"), "Every session")
+        XCTAssertEqual(MemoryScope.summary("coordinator,repo:web-app,box:box-a"),
+                       "Coordinator, repo web-app, box box-a")
+        XCTAssertEqual(MemoryScope.symbol("global"), "globe")
+        XCTAssertEqual(MemoryScope.symbol("coordinator"), "person.crop.circle")
+        XCTAssertEqual(MemoryScope.symbol("repo:a,repo:b"), "folder")
+        XCTAssertEqual(MemoryScope.symbol("box:a"), "desktopcomputer")
+        XCTAssertEqual(MemoryScope.symbol("repo:a,box:b"), "square.stack")
+    }
+
+    /// The journal's `validScope`, case by case.
+    func testScopeRuleMatchesTheJournal() {
+        for good in ["global", "coordinator", "repo:web-app", "box:Box_1.a", "repo:a,repo:b,box:c,coordinator",
+                     "repo:" + String(repeating: "a", count: 123)] {
+            XCTAssertNil(MemoryScope.error(good), good)
+        }
+        for bad in ["everyone", "repo:", "repo:a b", "repo:a,", "repo:a, repo:b", "desk:a", "global,coordinator",
+                    "repo:a,repo:A", "repo:" + String(repeating: "a", count: 124),
+                    (1...9).map { "repo:r\($0)" }.joined(separator: ",")] {
+            XCTAssertNotNil(MemoryScope.error(bad), bad)
+        }
+        XCTAssertNil(MemoryRules.formError(name: "a", description: "d", body: "", scope: "box:box-a"))
+        XCTAssertNotNil(MemoryRules.formError(name: "a", description: "d", body: "", scope: "box:"))
     }
 
     func testAbsentBodyDecodesEmpty() throws {

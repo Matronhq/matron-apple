@@ -657,7 +657,7 @@ struct AppShellView: View {
                             onOpenJournalMemory: { nav.openMemory($0) })
                 .tabBarFollowsTheSelectedTab(otherwise: .hidden)
         } else if value == MemoriesRoute.newMemory || MemoryRoute(pathValue: value) != nil {
-            MemoryEditorHost(viewModel: memoriesVM, name: MemoryRoute(pathValue: value)?.id,
+            MemoryEditorHost(viewModel: memoriesVM, localViewModel: localMemoriesVM, name: MemoryRoute(pathValue: value)?.id,
                              onSaved: { nav.memorySaved(name: $0, wasNew: $1) }, onDeleted: { nav.memoryDeleted() })
                 .tabBarFollowsTheSelectedTab(otherwise: .hidden)
         } else if let list = TimelineListRoute(pathValue: value) {

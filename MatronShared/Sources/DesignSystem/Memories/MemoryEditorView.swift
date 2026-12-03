@@ -11,15 +11,49 @@ public struct MemoryEditorView: View {
     public struct Draft: Equatable, Sendable {
         public var name: String
         public var type: MemoryType
+        /// `MemoryScope`: `global`, or the places joined with commas.
+        public var scope: String
         public var description: String
         public var body: String
-        public init(name: String = "", type: MemoryType = .feedback, description: String = "", body: String = "") {
-            self.name = name; self.type = type; self.description = description; self.body = body
+        /// The scope the memory had when the editor opened (`nil` for a new
+        /// one). A save sends the scope only when it differs from this, so
+        /// a list refresh while the editor is open can't make an untouched
+        /// picker overwrite a scope an agent set meanwhile.
+        public let openedScope: String?
+        public init(name: String = "", type: MemoryType = .feedback, scope: String = MemoryScope.global,
+                    description: String = "", body: String = "", openedScope: String? = nil) {
+            self.name = name; self.type = type; self.scope = scope; self.description = description; self.body = body
+            self.openedScope = openedScope
         }
         public init(memory: Memory) {
-            self.init(name: memory.name, type: memory.type, description: memory.description, body: memory.body)
+            self.init(name: memory.name, type: memory.type, scope: memory.scope,
+                      description: memory.description, body: memory.body, openedScope: memory.scope)
         }
     }
+
+    /// The boxes and repos the scope picker offers by name. Anything else
+    /// can still be typed.
+    public struct ScopeSuggestions: Equatable, Sendable {
+        public var boxes: [String]
+        public var repos: [String]
+        /// Each list sorted without case, with a name listed once whatever its case.
+        public init(boxes: [String] = [], repos: [String] = []) {
+            self.boxes = Self.tidy(boxes); self.repos = Self.tidy(repos)
+        }
+
+        static func tidy(_ names: [String]) -> [String] {
+            var seen = Set<String>()
+            return names.filter(MemoryScope.isValidName)
+                .sorted { $0.lowercased() < $1.lowercased() }
+                .filter { seen.insert($0.lowercased()).inserted }
+        }
+
+        public func names(_ kind: MemoryScope.Kind) -> [String] { kind == .box ? boxes : repos }
+    }
+
+    public static let everySessionFooter = "Every agent session sees this memory."
+    public static let someSessionsFooter = "Only sessions in these places see it: the Coordinator, sessions working in a repo, or sessions on a box."
+    public static let noPlacesError = "Add at least one place, or choose Every session."
 
     enum NotesMode: Hashable { case edit, preview }
 
@@ -28,17 +62,37 @@ public struct MemoryEditorView: View {
     let onSave: (Draft) async -> String?
     let onDelete: () async -> String?
     var now: Date?
+    let suggestions: ScopeSuggestions
 
     @State private var draft: Draft
     @State private var busy = false
     @State private var error: String?
     @State private var confirmingDelete = false
     @State private var notesMode: NotesMode = .edit
+    /// "Only some sessions" is picked. The places are kept while "Every
+    /// session" is, so switching back brings them back.
+    @State private var someSessions: Bool
+    @State private var places: [String]
+    /// A repo or box being typed in, or `nil`.
+    @State private var adding: MemoryScope.Kind?
+    @State private var typedName = ""
 
     public init(memory: Memory?, onSave: @escaping (Draft) async -> String?,
-                onDelete: @escaping () async -> String?, now: Date? = nil) {
+                onDelete: @escaping () async -> String?, now: Date? = nil,
+                suggestions: ScopeSuggestions = .init()) {
         self.memory = memory; self.onSave = onSave; self.onDelete = onDelete; self.now = now
-        _draft = State(initialValue: memory.map(Draft.init(memory:)) ?? Draft())
+        self.suggestions = suggestions
+        let draft = memory.map(Draft.init(memory:)) ?? Draft()
+        _draft = State(initialValue: draft)
+        let isGlobal = MemoryScope.isGlobal(draft.scope)
+        _someSessions = State(initialValue: !isGlobal)
+        _places = State(initialValue: isGlobal ? [] : MemoryScope.parts(draft.scope))
+    }
+
+    /// The scope to save, or `nil` when "Only some sessions" has no places.
+    static func scope(someSessions: Bool, places: [String]) -> String? {
+        guard someSessions else { return MemoryScope.global }
+        return places.isEmpty ? nil : MemoryScope.joined(places)
     }
 
     var isNew: Bool { memory == nil }
@@ -86,6 +140,7 @@ public struct MemoryEditorView: View {
                 .labelsHidden()
                 .accessibilityIdentifier("memory.type")
             }
+            scopeSection
             Section {
                 TextField("Description", text: $draft.description,
                           prompt: Text("The rule, in one line — this is what the Coordinator reads"), axis: .vertical)
@@ -145,6 +200,106 @@ public struct MemoryEditorView: View {
         }
     }
 
+    // MARK: Who it's for
+
+    private var scopeSection: some View {
+        Section {
+            Picker("Who it's for", selection: $someSessions) {
+                Text("Every session").tag(false)
+                Text("Only some sessions").tag(true)
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .accessibilityIdentifier("memory.scope")
+            if someSessions {
+                ForEach(places, id: \.self) { place in
+                    HStack(spacing: 8) {
+                        Image(systemName: MemoryScope.symbol(place))
+                            .foregroundStyle(.secondary)
+                            .frame(width: 20)
+                        Text(MemoryScope.label(place))
+                        Spacer()
+                        Button {
+                            places.removeAll { $0 == place }
+                        } label: {
+                            Image(systemName: "minus.circle.fill").foregroundStyle(.red)
+                        }
+                        .buttonStyle(.plain)
+                        .help("Remove")
+                        .accessibilityLabel("Remove \(MemoryScope.label(place))")
+                    }
+                    .accessibilityIdentifier("memory.scope.place.\(place)")
+                }
+                if let adding {
+                    typedPlaceRow(adding)
+                } else if places.count < MemoryScope.maxParts {
+                    addMenu
+                }
+            }
+        } header: {
+            Text("Who it's for")
+        } footer: {
+            Text(someSessions ? Self.someSessionsFooter : Self.everySessionFooter)
+        }
+    }
+
+    private var addMenu: some View {
+        Menu {
+            if !MemoryScope.contains(places, MemoryScope.coordinator) {
+                Button { places.append(MemoryScope.coordinator) } label: {
+                    Label("The Coordinator", systemImage: "person.crop.circle")
+                }
+            }
+            kindMenu(.box, title: "A box", symbol: "desktopcomputer")
+            kindMenu(.repo, title: "A repo", symbol: "folder")
+        } label: {
+            Label("Add a place", systemImage: "plus.circle.fill")
+        }
+        .accessibilityIdentifier("memory.scope.add")
+    }
+
+    @ViewBuilder
+    private func kindMenu(_ kind: MemoryScope.Kind, title: String, symbol: String) -> some View {
+        let names = suggestions.names(kind).filter { !MemoryScope.contains(places, MemoryScope.part(kind, $0)) }
+        Menu {
+            ForEach(names, id: \.self) { name in
+                Button(name) { places.append(MemoryScope.part(kind, name)) }
+            }
+            if !names.isEmpty { Divider() }
+            Button(kind == .box ? "Type a box name…" : "Type a repo name…") {
+                typedName = ""
+                adding = kind
+            }
+        } label: {
+            Label(title, systemImage: symbol)
+        }
+    }
+
+    private func typedPlaceRow(_ kind: MemoryScope.Kind) -> some View {
+        let name = typedName.trimmingCharacters(in: .whitespaces)
+        let part = MemoryScope.part(kind, name)
+        let canAdd = MemoryScope.isValidName(name) && !MemoryScope.contains(places, part)
+        return HStack(spacing: 8) {
+            Image(systemName: kind == .box ? "desktopcomputer" : "folder")
+                .foregroundStyle(.secondary)
+                .frame(width: 20)
+            TextField(kind == .box ? "Box name" : "Repo name", text: $typedName,
+                      prompt: Text(kind == .box ? "box-a" : "web-app"))
+                .font(.body.monospaced())
+                .autocorrectionDisabled()
+                #if os(iOS)
+                .textInputAutocapitalization(.never)
+                .keyboardType(.asciiCapable)
+                #endif
+                .labelsHidden()
+                .onSubmit { if canAdd { places.append(part); adding = nil } }
+                .accessibilityIdentifier("memory.scope.typed")
+            Button("Add") { places.append(part); adding = nil }
+                .disabled(!canAdd)
+            Button("Cancel") { adding = nil }
+        }
+    }
+
     private func historyCaption(_ memory: Memory) -> some View {
         Text("\(memory.type.label) · \(MemoryRowView.historyLine(memory, now: now ?? Date()))")
             .font(.caption).foregroundStyle(.secondary)
@@ -179,6 +334,11 @@ public struct MemoryEditorView: View {
 
     private func save() async {
         guard !busy else { return }
+        guard let scope = Self.scope(someSessions: someSessions, places: places) else {
+            error = Self.noPlacesError
+            return
+        }
+        draft.scope = scope
         busy = true
         error = await onSave(draft)
         busy = false

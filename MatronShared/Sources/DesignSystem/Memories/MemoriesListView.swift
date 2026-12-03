@@ -248,7 +248,14 @@ public struct MemoryRowView: View {
                     .fixedSize()
             }
             Text(Self.oneLine(memory.description)).font(.subheadline).lineLimit(2)
-            Text(Self.updatedLine(memory, now: now ?? Date())).font(.caption).foregroundStyle(.secondary)
+            // Who it's for, then when it last changed: "Every session ·
+            // Updated 2 hours ago by an agent".
+            HStack(alignment: .firstTextBaseline, spacing: 4) {
+                Image(systemName: MemoryScope.symbol(memory.scope)).imageScale(.small)
+                Text("\(MemoryScope.summary(memory.scope)) · \(Self.updatedLine(memory, now: now ?? Date()))")
+            }
+            .font(.caption)
+            .foregroundStyle(.secondary)
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
