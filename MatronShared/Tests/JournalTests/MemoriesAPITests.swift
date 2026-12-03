@@ -54,7 +54,7 @@ final class MemoriesAPITests: XCTestCase {
 
     func testSavePutsTheWholeMemoryAndAcceptsCreated() async throws {
         let api = makeStubbedAPI(status: 201, body: ["memory": MemoryModelTests.memoryJSON])
-        let saved = try await api.saveMemory(name: "avoid-atlas-and-birch", description: "Never.", body: "", type: .feedback)
+        let saved = try await api.saveMemory(name: "avoid-atlas-and-birch", description: "Never.", body: "", type: .feedback, scope: nil)
         XCTAssertEqual(saved.name, "avoid-atlas-and-birch")
         let request = try XCTUnwrap(ItemsStubURLProtocol.lastRequest)
         XCTAssertEqual(request.httpMethod, "PUT")
@@ -66,12 +66,15 @@ final class MemoriesAPITests: XCTestCase {
         XCTAssertEqual(body["type"] as? String, "feedback")
         // A client never sends convo_id (the journal answers 400).
         XCTAssertNil(body["convo_id"])
+        // No scope given: the journal keeps the stored one.
+        XCTAssertNil(body["scope"])
     }
 
     func testSaveAcceptsUpdated() async throws {
         let api = makeStubbedAPI(status: 200, body: ["memory": MemoryModelTests.memoryJSON])
-        let saved = try await api.saveMemory(name: "avoid-atlas-and-birch", description: "Never.", body: "b", type: .user)
+        let saved = try await api.saveMemory(name: "avoid-atlas-and-birch", description: "Never.", body: "b", type: .user, scope: "box:box-a")
         XCTAssertEqual(saved.id, "me_0123456789abcdef")
+        XCTAssertEqual(lastBodyJSON?["scope"] as? String, "box:box-a")
     }
 
     func testSaveErrorsMapToTheScreensWords() async {
@@ -83,14 +86,14 @@ final class MemoriesAPITests: XCTestCase {
         for (status, body, expected) in cases {
             let api = makeStubbedAPI(status: status, body: body)
             do {
-                _ = try await api.saveMemory(name: "a", description: "d", body: "", type: .feedback)
+                _ = try await api.saveMemory(name: "a", description: "d", body: "", type: .feedback, scope: nil)
                 XCTFail("expected a throw for \(status)")
             } catch {
                 XCTAssertEqual(error as? MemoriesError, expected, "status \(status)")
             }
         }
         XCTAssertEqual(MemoriesError.tooMany.localizedDescription,
-                       "You already have 200 memories, the most the journal keeps. Delete one first.")
+                       "You already have 400 memories, the most the journal keeps. Delete one first.")
     }
 
     func testDeleteSendsDeleteAndMapsA404ToGone() async throws {

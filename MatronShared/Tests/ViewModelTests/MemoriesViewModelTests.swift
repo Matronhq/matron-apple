@@ -8,7 +8,7 @@ private final class FakeMemoriesAPI: MemoriesProviding, @unchecked Sendable {
     private let lock = NSLock()
     private var _stored: [Memory] = []
     private var _listCalls = 0
-    private var _saves: [(name: String, description: String, body: String, type: MemoryType)] = []
+    private var _saves: [(name: String, description: String, body: String, type: MemoryType, scope: String?)] = []
     private var _deletes: [String] = []
     private var _listError: Error?
     private var _saveError: Error?
@@ -16,7 +16,7 @@ private final class FakeMemoriesAPI: MemoriesProviding, @unchecked Sendable {
 
     var stored: [Memory] { get { lock.withLock { _stored } } set { lock.withLock { _stored = newValue } } }
     var listCalls: Int { lock.withLock { _listCalls } }
-    var saves: [(name: String, description: String, body: String, type: MemoryType)] { lock.withLock { _saves } }
+    var saves: [(name: String, description: String, body: String, type: MemoryType, scope: String?)] { lock.withLock { _saves } }
     var deletes: [String] { lock.withLock { _deletes } }
     var listError: Error? { get { lock.withLock { _listError } } set { lock.withLock { _listError = newValue } } }
     var saveError: Error? { get { lock.withLock { _saveError } } set { lock.withLock { _saveError = newValue } } }
@@ -30,11 +30,14 @@ private final class FakeMemoriesAPI: MemoriesProviding, @unchecked Sendable {
         }
     }
 
-    func saveMemory(name: String, description: String, body: String, type: MemoryType) async throws -> Memory {
+    func saveMemory(name: String, description: String, body: String, type: MemoryType,
+                    scope: String?) async throws -> Memory {
         try lock.withLock {
-            _saves.append((name, description, body, type))
+            _saves.append((name, description, body, type, scope))
             if let _saveError { throw _saveError }
-            let memory = Memory(id: "me_\(name)", name: name, type: type, description: description, body: body,
+            let kept = _stored.first { $0.name == name }?.scope ?? MemoryScope.global
+            let memory = Memory(id: "me_\(name)", name: name, type: type, scope: scope ?? kept,
+                                description: description, body: body,
                                 createdBy: .user, updatedBy: .user, createdAt: Date(), updatedAt: Date())
             _stored = _stored.filter { $0.name != name } + [memory]
             return memory
@@ -52,8 +55,8 @@ private final class FakeMemoriesAPI: MemoriesProviding, @unchecked Sendable {
     }
 }
 
-private func memory(_ name: String, description: String = "A rule.") -> Memory {
-    Memory(id: "me_\(name)", name: name, type: .feedback, description: description,
+private func memory(_ name: String, description: String = "A rule.", scope: String = MemoryScope.global) -> Memory {
+    Memory(id: "me_\(name)", name: name, type: .feedback, scope: scope, description: description,
            createdAt: Date(timeIntervalSince1970: 1), updatedAt: Date(timeIntervalSince1970: 2))
 }
 
@@ -246,5 +249,58 @@ final class MemoriesViewModelTests: XCTestCase {
         let error = await vm.delete(name: "alpha")
         XCTAssertEqual(error, "offline")
         XCTAssertEqual(vm.memories?.map(\.name), ["alpha"])
+    }
+
+    // MARK: Scope
+
+    func testANewGlobalMemorySendsNoScope() async {
+        await vm.load()
+        _ = await vm.save(isNew: true, name: "alpha", type: .feedback, description: "d", body: "")
+        XCTAssertEqual(api.saves.count, 1)
+        XCTAssertNil(api.saves[0].scope, "global is the journal's default on a create")
+    }
+
+    func testANewMemoryForSomePlacesSendsItsScope() async {
+        await vm.load()
+        let error = await vm.save(isNew: true, name: "alpha", type: .feedback, scope: "coordinator,box:box-a",
+                                  description: "d", body: "")
+        XCTAssertNil(error)
+        XCTAssertEqual(api.saves[0].scope, "coordinator,box:box-a")
+        XCTAssertEqual(vm.memory(named: "alpha")?.scope, "coordinator,box:box-a")
+    }
+
+    /// An edit that leaves the scope alone must not rewrite a scope an
+    /// agent changed since the list loaded.
+    func testAnEditThatKeepsTheScopeSendsNone() async {
+        api.stored = [memory("alpha", scope: "repo:web-app")]
+        await vm.load()
+        _ = await vm.save(isNew: false, name: "alpha", type: .feedback, scope: "repo:web-app",
+                          description: "changed", body: "")
+        XCTAssertNil(api.saves[0].scope)
+        XCTAssertEqual(vm.memory(named: "alpha")?.scope, "repo:web-app")
+    }
+
+    func testAnEditThatChangesTheScopeSendsIt() async {
+        api.stored = [memory("alpha", scope: "repo:web-app")]
+        await vm.load()
+        _ = await vm.save(isNew: false, name: "alpha", type: .feedback, scope: MemoryScope.global,
+                          description: "d", body: "")
+        XCTAssertEqual(api.saves[0].scope, "global")
+    }
+
+    func testABadScopeIsRefusedBeforeAnyRequest() async {
+        await vm.load()
+        let error = await vm.save(isNew: true, name: "alpha", type: .feedback, scope: "global,coordinator",
+                                  description: "d", body: "")
+        XCTAssertEqual(error, "\"Every session\" can't be combined with other places.")
+        XCTAssertTrue(api.saves.isEmpty)
+    }
+
+    func testScopeNamesAreTheReposAndBoxesOtherMemoriesUse() async {
+        api.stored = [memory("a", scope: "repo:web-app,box:box-b"), memory("b", scope: "repo:Infra,repo:web-app"),
+                      memory("c", scope: "box:box-a"), memory("d")]
+        await vm.load()
+        XCTAssertEqual(vm.scopeNames(.repo), ["Infra", "web-app"])
+        XCTAssertEqual(vm.scopeNames(.box), ["box-a", "box-b"])
     }
 }

@@ -110,6 +110,15 @@ public final class MemoriesViewModel {
         memories?.first { $0.name == name }
     }
 
+    /// The repo and box names other memories' scopes already use, sorted:
+    /// the editor offers them so the same repo isn't spelt two ways.
+    public func scopeNames(_ kind: MemoryScope.Kind) -> [String] {
+        let names = (memories ?? []).flatMap { MemoryScope.parts($0.scope) }
+            .compactMap { MemoryScope.kindAndName($0) }.filter { $0.kind == kind }.map(\.name)
+        var seen = Set<String>()
+        return names.sorted { $0.lowercased() < $1.lowercased() }.filter { seen.insert($0.lowercased()).inserted }
+    }
+
     static let notLoadedError = "Memories haven't loaded yet, so this name can't be checked. Try again in a moment."
 
     /// Why this form can't be saved, or `nil`. The journal's own rules
@@ -118,8 +127,11 @@ public final class MemoriesViewModel {
     /// so it would silently replace that memory (an agent's, say). With no
     /// list loaded there is nothing to check against, so a new memory is
     /// refused rather than let through (Bugbot, PR #249).
-    public func formError(isNew: Bool, name: String, description: String, body: String) -> String? {
-        if let problem = MemoryRules.formError(name: name, description: description, body: body) { return problem }
+    public func formError(isNew: Bool, name: String, description: String, body: String,
+                          scope: String = MemoryScope.global) -> String? {
+        if let problem = MemoryRules.formError(name: name, description: description, body: body, scope: scope) {
+            return problem
+        }
         if isNew, memories == nil {
             // An older journal has no list to load, ever: say so rather than
             // "try again" (Bugbot, PR #249).
@@ -136,14 +148,21 @@ public final class MemoriesViewModel {
     /// an editor that looks it up by name finds it even if the reload that
     /// follows fails), then the list is reloaded so the journal's copy —
     /// and any concurrent agent edit — wins.
-    public func save(isNew: Bool, name: String, type: MemoryType, description: String, body: String) async -> String? {
+    /// `scope` is sent only when it changed (or on a new memory that isn't
+    /// global), so an edit that leaves it alone never rewrites a scope an
+    /// agent set since the list loaded.
+    public func save(isNew: Bool, name: String, type: MemoryType, scope: String = MemoryScope.global,
+                     description: String, body: String) async -> String? {
         // A new memory needs the list to check its name against: if the
         // first load hasn't landed (or failed), try once more before refusing.
         if isNew, memories == nil { await load() }
-        if let problem = formError(isNew: isNew, name: name, description: description, body: body) { return problem }
+        if let problem = formError(isNew: isNew, name: name, description: description, body: body, scope: scope) {
+            return problem
+        }
+        let stored = isNew ? MemoryScope.global : (memory(named: name)?.scope ?? MemoryScope.global)
         do {
             let saved = try await api.saveMemory(name: name, description: MemoryRules.normalizedDescription(description),
-                                                 body: body, type: type)
+                                                 body: body, type: type, scope: scope == stored ? nil : scope)
             memories = Self.sorted((memories ?? []).filter { $0.name != saved.name } + [saved])
         } catch {
             return error.localizedDescription
