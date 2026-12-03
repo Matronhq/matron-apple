@@ -275,16 +275,30 @@ final class MemoriesViewModelTests: XCTestCase {
         api.stored = [memory("alpha", scope: "repo:web-app")]
         await vm.load()
         _ = await vm.save(isNew: false, name: "alpha", type: .feedback, scope: "repo:web-app",
-                          description: "changed", body: "")
+                          openedScope: "repo:web-app", description: "changed", body: "")
         XCTAssertNil(api.saves[0].scope)
         XCTAssertEqual(vm.memory(named: "alpha")?.scope, "repo:web-app")
+    }
+
+    /// An agent changes the scope while the editor is open and the list
+    /// refreshes: the untouched picker still holds the scope the editor
+    /// opened with, which must not be sent back over the agent's.
+    func testAnEditAfterARefreshDoesNotSendBackTheOpenedScope() async {
+        api.stored = [memory("alpha", scope: "repo:web-app")]
+        await vm.load()
+        api.stored = [memory("alpha", scope: "box:box-a")]
+        await vm.load()
+        _ = await vm.save(isNew: false, name: "alpha", type: .feedback, scope: "repo:web-app",
+                          openedScope: "repo:web-app", description: "changed", body: "")
+        XCTAssertNil(api.saves[0].scope)
+        XCTAssertEqual(vm.memory(named: "alpha")?.scope, "box:box-a")
     }
 
     func testAnEditThatChangesTheScopeSendsIt() async {
         api.stored = [memory("alpha", scope: "repo:web-app")]
         await vm.load()
         _ = await vm.save(isNew: false, name: "alpha", type: .feedback, scope: MemoryScope.global,
-                          description: "d", body: "")
+                          openedScope: "repo:web-app", description: "d", body: "")
         XCTAssertEqual(api.saves[0].scope, "global")
     }
 

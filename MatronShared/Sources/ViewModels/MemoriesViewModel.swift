@@ -148,21 +148,23 @@ public final class MemoriesViewModel {
     /// an editor that looks it up by name finds it even if the reload that
     /// follows fails), then the list is reloaded so the journal's copy —
     /// and any concurrent agent edit — wins.
-    /// `scope` is sent only when it changed (or on a new memory that isn't
-    /// global), so an edit that leaves it alone never rewrites a scope an
-    /// agent set since the list loaded.
+    /// `scope` is sent only when it differs from `openedScope`, the scope
+    /// the editor opened with (`nil`: a new memory, so `global`, the
+    /// journal's default). Comparing with the opened scope rather than the
+    /// live list means an edit that leaves the picker alone never rewrites
+    /// a scope an agent set while the editor was open.
     public func save(isNew: Bool, name: String, type: MemoryType, scope: String = MemoryScope.global,
-                     description: String, body: String) async -> String? {
+                     openedScope: String? = nil, description: String, body: String) async -> String? {
         // A new memory needs the list to check its name against: if the
         // first load hasn't landed (or failed), try once more before refusing.
         if isNew, memories == nil { await load() }
         if let problem = formError(isNew: isNew, name: name, description: description, body: body, scope: scope) {
             return problem
         }
-        let stored = isNew ? MemoryScope.global : (memory(named: name)?.scope ?? MemoryScope.global)
+        let unchanged = openedScope ?? MemoryScope.global
         do {
             let saved = try await api.saveMemory(name: name, description: MemoryRules.normalizedDescription(description),
-                                                 body: body, type: type, scope: scope == stored ? nil : scope)
+                                                 body: body, type: type, scope: scope == unchanged ? nil : scope)
             memories = Self.sorted((memories ?? []).filter { $0.name != saved.name } + [saved])
         } catch {
             return error.localizedDescription

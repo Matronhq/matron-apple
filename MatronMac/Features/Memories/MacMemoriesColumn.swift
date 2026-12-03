@@ -112,6 +112,7 @@ struct MacMemoryDetail: View {
             onSave: { draft in
                 let isNew = memory == nil
                 let error = await viewModel.save(isNew: isNew, name: draft.name, type: draft.type, scope: draft.scope,
+                                                 openedScope: draft.openedScope,
                                                  description: draft.description, body: draft.body)
                 if error == nil { selection = Self.selection(afterSavingNew: isNew, name: draft.name) }
                 return error

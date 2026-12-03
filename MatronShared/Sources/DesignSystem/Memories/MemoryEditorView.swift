@@ -15,13 +15,19 @@ public struct MemoryEditorView: View {
         public var scope: String
         public var description: String
         public var body: String
+        /// The scope the memory had when the editor opened (`nil` for a new
+        /// one). A save sends the scope only when it differs from this, so
+        /// a list refresh while the editor is open can't make an untouched
+        /// picker overwrite a scope an agent set meanwhile.
+        public let openedScope: String?
         public init(name: String = "", type: MemoryType = .feedback, scope: String = MemoryScope.global,
-                    description: String = "", body: String = "") {
+                    description: String = "", body: String = "", openedScope: String? = nil) {
             self.name = name; self.type = type; self.scope = scope; self.description = description; self.body = body
+            self.openedScope = openedScope
         }
         public init(memory: Memory) {
             self.init(name: memory.name, type: memory.type, scope: memory.scope,
-                      description: memory.description, body: memory.body)
+                      description: memory.description, body: memory.body, openedScope: memory.scope)
         }
     }
 

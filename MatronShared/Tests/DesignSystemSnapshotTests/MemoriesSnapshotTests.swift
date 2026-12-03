@@ -43,7 +43,8 @@ final class MemoriesSnapshotTests: XCTestCase {
                        MemoryEditorView.Draft(name: "busy-boxes-take-short-tasks", type: .user,
                                               scope: "coordinator,box:box-a",
                                               description: "A box at its session limit can still take short review tasks.",
-                                              body: ""))
+                                              body: "", openedScope: "coordinator,box:box-a"))
+        XCTAssertNil(MemoryEditorView.Draft().openedScope)
         XCTAssertEqual(MemoryEditorView.Draft().type, .feedback)
         XCTAssertEqual(MemoryEditorView.Draft().scope, "global")
     }

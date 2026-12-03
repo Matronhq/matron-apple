@@ -110,6 +110,7 @@ struct MemoryEditorHost: View {
             onSave: { draft in
                 let isNew = memory == nil
                 let error = await viewModel.save(isNew: isNew, name: draft.name, type: draft.type, scope: draft.scope,
+                                                 openedScope: draft.openedScope,
                                                  description: draft.description, body: draft.body)
                 if error == nil { onSaved(draft.name, isNew) }
                 return error
