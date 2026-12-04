@@ -355,18 +355,9 @@ struct TimelineItemView: View {
             .accessibilityLabel(Self.accessibilityLabel(
                 for: item, body: DiffCard.accessibilitySummary(for: evt)))
 
-        case .liveOutput(_, let evt):
-            // Terminal output wants columns. The session comes from the
-            // shared store so a row recycled by LazyVStack reattaches to its
-            // accumulated output.
-            TimelineItemPlatform.toolCard {
-                LiveOutputCard(session: LiveOutputSessionStore.shared.session(for: evt, convoID: convoID),
-                               eventTimestamp: item.timestamp)
-            }
-
         case .toolStreamLive(_, let command, let text, let headTruncated):
-            // Ephemeral live tile (journal tool_stream) — same width as the
-            // legacy liveOutput tile; terminal output wants columns.
+            // Ephemeral live tile (journal tool_stream); terminal output
+            // wants columns.
             TimelineItemPlatform.toolCard {
                 ToolStreamCard(command: command, text: text, headTruncated: headTruncated)
             }

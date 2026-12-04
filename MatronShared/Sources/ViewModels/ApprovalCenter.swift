@@ -224,6 +224,11 @@ public final class ApprovalCenter {
     /// confirms, re-attaching the key first when it is not attached.
     private func confirmAndSign(_ request: ApprovalRequest, stored: StoredApprovalKey, key: any ApprovalSigningKey,
                                 journal: String, attached: Bool) async throws -> SignedApproval {
+        // Never ask for Face ID over a subject the journal itself would
+        // refuse, or one whose lines may not read as what is signed.
+        guard ApprovalSubjects.isValid(request.subject), ApprovalSubjects.isDisplayable(request.subject) else {
+            throw ApprovalError.subjectMismatch("This request can't be shown exactly as it would be signed, so it can't be approved here.")
+        }
         await takeTurn()
         defer { endTurn() }
 

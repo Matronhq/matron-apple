@@ -186,4 +186,13 @@ final class ApprovalStatementTests: XCTestCase {
         XCTAssertEqual(lines.map(\.key), ["ask", "box", "op"])
         XCTAssertEqual(lines.map(\.value), ["sp_1", "box-a", "spawn"])
     }
+
+    func test_isDisplayable_refusesInvisibleFormattingAndControls() {
+        XCTAssertTrue(ApprovalSubjects.isDisplayable(["op": "drop_table", "table": "orders"]))
+        XCTAssertTrue(ApprovalSubjects.isDisplayable(["note": "two\nlines"]))
+        XCTAssertFalse(ApprovalSubjects.isDisplayable(["table": "orders\u{202E}stset"]))
+        XCTAssertFalse(ApprovalSubjects.isDisplayable(["table": "ord\u{200B}ers"]))
+        XCTAssertFalse(ApprovalSubjects.isDisplayable(["ta\u{2066}ble": "orders"]))
+        XCTAssertFalse(ApprovalSubjects.isDisplayable(["table": "orders\u{07}"]))
+    }
 }

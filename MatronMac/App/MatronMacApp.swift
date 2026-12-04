@@ -405,6 +405,9 @@ struct MatronMacApp: App {
                         .frame(width: 420, height: 200)
                 }
             }
+            // Settings is a scene of its own: it needs the app's link
+            // policy installed here too, like the main window.
+            .inAppLinks()
             // Every sign-out path clears `session`; the window closes then
             // instead of lingering over the sign-in screen.
             .closesOnSignOut(isSignedIn: session != nil)

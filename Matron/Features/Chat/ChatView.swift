@@ -976,13 +976,6 @@ struct ChatView: View {
             // unconditionally can't race a successor's stream.
             itemsVM?.stop()
             roomsVM?.stop()
-            // Close live-output viewer sockets behind the departing chat
-            // (accumulated output is kept; cards reconnect on re-appear).
-            // Scoped to THIS chat's sessions — a global suspend froze
-            // still-visible tiles in overlapping chats (Mac pane; bugbot).
-            // Safe against the same-room remount race above: the new view's
-            // cards call startIfNeeded from their own .task on appear.
-            LiveOutputSessionStore.shared.suspendSessions(in: viewModel.roomID)
         }
         // Fullscreen attachment preview. Presented from a tap on
         // either an `AttachmentImage` or `AttachmentFile` row;
@@ -1213,9 +1206,6 @@ struct SubChatView: View {
             viewModel.resetHistoryWindow(ifGeneration: startedGeneration)
             viewModel.stop(ifGeneration: startedGeneration)
             stripViewModel.stop(ifGeneration: stripStartedGeneration)
-            // Same viewer-socket hygiene as the parent chat's onDisappear,
-            // scoped to this child so the parent's tiles stay live.
-            LiveOutputSessionStore.shared.suspendSessions(in: viewModel.roomID)
         }
         .sheet(item: $attachmentPreview) { preview in
             switch preview {

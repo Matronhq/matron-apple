@@ -226,6 +226,24 @@ public enum ApprovalSubjects {
             && subject.allSatisfy { $0.key.utf16.count <= maxLength && $0.value.utf16.count <= maxLength }
     }
 
+    /// Whether every key and value reads on screen as the characters that
+    /// are signed: no invisible formatting characters (bidi overrides,
+    /// zero-width characters) and no control characters other than a line
+    /// break or tab, which could make a line read differently from what it
+    /// says.
+    public static func isDisplayable(_ subject: ApprovalSubject) -> Bool {
+        func plain(_ text: String) -> Bool {
+            text.unicodeScalars.allSatisfy { scalar in
+                switch scalar.properties.generalCategory {
+                case .format: return false
+                case .control: return scalar == "\n" || scalar == "\t"
+                default: return true
+                }
+            }
+        }
+        return subject.allSatisfy { plain($0.key) && plain($0.value) }
+    }
+
     /// The subject's lines in the order they are signed.
     public static func lines(_ subject: ApprovalSubject) -> [(key: String, value: String)] {
         CanonicalJSON.sortedKeys(subject.keys).map { ($0, subject[$0]!) }

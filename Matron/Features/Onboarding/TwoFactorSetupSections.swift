@@ -30,8 +30,14 @@ struct TwoFactorSetupKeySection: View {
                 .frame(width: 200, height: 200)
                 .frame(maxWidth: .infinity)
                 .accessibilityLabel("QR code for your authenticator app")
-            if let url = URL(string: setup.otpauthURI) {
-                Link(destination: url) {
+                .hiddenWhenAppInactive()
+            // A button, not a `Link`: the app's link policy sends every
+            // `Link` through the copy prompt unless it is a web link, and
+            // this one is meant for the authenticator app.
+            if let url = TwoFactorSecretFormat.authenticatorURL(setup.otpauthURI) {
+                Button {
+                    UIApplication.shared.open(url)
+                } label: {
                     Label("Open in authenticator", systemImage: "arrow.up.forward.app")
                 }
                 .accessibilityIdentifier("signin.2fa.openAuthenticator")
@@ -49,6 +55,7 @@ struct TwoFactorSetupKeySection: View {
                 .foregroundStyle(.secondary)
                 .textSelection(.enabled)
                 .accessibilityIdentifier("twoFactor.setupKey")
+                .hiddenWhenAppInactive()
         } footer: {
             Text(footer ?? "Scan the code with another device, or open it in an authenticator on this one. \(setup.account)")
         }
@@ -64,6 +71,7 @@ struct TwoFactorRecoveryCodesSection: View {
         Section {
             ForEach(codes, id: \.self) { code in
                 Text(code).font(.system(.body, design: .monospaced))
+                    .hiddenWhenAppInactive()
             }
             .accessibilityIdentifier("twoFactor.recoveryCode")
             Button {

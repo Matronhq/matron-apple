@@ -665,16 +665,35 @@ final class AppDependencies {
     /// the item's own button sends (the label as both the action and the
     /// comment's text). It may run with the app launched in the
     /// background and no session core built, so it uses the stored session
-    /// and a plain API client. Returns whether the journal took the answer.
-    func answerItem(fromNotification answer: PushNotificationActions.Answer) async -> Bool {
-        guard let session = try? await auth.restoreSession() else { return false }
+    /// and a plain API client.
+    ///
+    /// It reads the item first. A question that must be answered in the app
+    /// (a consent card, a signed answer, several answers at once) or a
+    /// button the item no longer offers is not sent (`NotificationAnswerCheck`).
+    /// Nor is anything when the item can't be read (a notification left
+    /// from another account, or no connection).
+    func answerItem(fromNotification answer: PushNotificationActions.Answer) async -> NotificationAnswerOutcome {
+        guard let session = try? await auth.restoreSession() else { return .openInApp }
         let api = JournalAPI(serverURL: session.homeserverURL, token: session.accessToken)
+        let current: (item: TrackerItem, comments: [TrackerComment])
+        do {
+            current = try await api.item(id: answer.itemID)
+        } catch {
+            // Nothing was sent: whatever the reason (gone, another
+            // account's item, no network), the item is answered in the app.
+            return .openInApp
+        }
+        switch NotificationAnswerCheck.verdict(label: answer.label, replyTo: answer.replyTo,
+                                               item: current.item, comments: current.comments) {
+        case .send: break
+        case .openInApp, .stale: return .openInApp
+        }
         do {
             _ = try await api.commentItem(id: answer.itemID, body: answer.label, attachments: [], action: answer.label,
                                           replyTo: answer.replyTo, idempotencyKey: UUID().uuidString)
-            return true
+            return .sent
         } catch {
-            return false
+            return .unconfirmed
         }
     }
 

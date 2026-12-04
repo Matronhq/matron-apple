@@ -30,7 +30,11 @@ struct MacItemPieceFactory {
     var selection: MessageSelectionController
 
     func view(_ piece: ItemDetailView.Piece) -> AnyView {
+        // `inAppLinks()` first, inside the link hosts below: an AppKit-hosted
+        // view doesn't inherit the window root's `openURL` override, so a
+        // link in a piece would otherwise go straight to the system.
         AnyView(detail.showing(only: piece)
+            .inAppLinks()
             .environment(selection)
             .environment(environment.markdownPreview)
             .environment(\.openTrackerItem, environment.openTrackerItem)

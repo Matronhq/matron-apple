@@ -729,12 +729,6 @@ struct MacChatView: View {
             // already have restored a widened window, and an unguarded
             // reset would collapse it under the reader.
             viewModel.resetHistoryWindow(ifGeneration: startedGeneration)
-            // Close live-output viewer sockets behind the departing chat
-            // (accumulated output kept; cards reconnect on re-appear via
-            // their own startIfNeeded). Scoped to THIS chat: the sub-chat
-            // pane can still be on screen with live tiles of its own, and
-            // a global suspend froze them (bugbot). Mirrors iOS ChatView.
-            LiveOutputSessionStore.shared.suspendSessions(in: viewModel.roomID)
         }
     }
 
@@ -1476,9 +1470,6 @@ struct MacSubChatPane: View {
             followHealTask?.cancel()
             viewModel.stop(ifGeneration: startedGeneration)
             stripViewModel.stop(ifGeneration: stripStartedGeneration)
-            // Closing the pane leaves the parent chat on screen — suspend
-            // only this child's viewer sockets, never the parent's.
-            LiveOutputSessionStore.shared.suspendSessions(in: childID)
         }
         .sheet(item: $imagePreview) { preview in
             AttachmentFullscreenViewer(gallery: preview.gallery,
