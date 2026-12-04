@@ -566,7 +566,10 @@ public actor JournalAPI {
                 // Only on archived rows, and only from a journal that
                 // syncs the archive.
                 archivedAt: (c["archived_at"] as? NSNumber)?.int64Value,
-                unreadCount: (c["unread_count"] as? NSNumber)?.intValue
+                unreadCount: (c["unread_count"] as? NSNumber)?.intValue,
+                // An integration's feed and the journal's other own
+                // conversations. Absent on older journals.
+                system: (c["system"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             )
         }
         let agents = (obj["agents"] as? [[String: Any]] ?? []).compactMap { a -> AgentDTO? in

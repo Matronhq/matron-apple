@@ -1,13 +1,18 @@
 import Foundation
 import MatronEvents
 import MatronJournal
+import MatronModels
 
 /// Pure mapping from journal events to the render model. Unknown types get
 /// a labeled fallback so the protocol can grow without lockstep upgrades.
 public enum JournalTimelineMapper {
     /// `person:<name>` is another person's words, copied into this room by
     /// the journal (sharing phase 2): shown by their name like any sender.
+    ///
+    /// `integration:<name>` is an integration's message in its own feed
+    /// (integration identities), shown by the integration's name.
     public static func displayName(fromSender sender: String) -> String {
+        if let integration = IntegrationIdentities.displayName(fromSender: sender) { return integration }
         if let colon = sender.firstIndex(of: ":"),
            ["user", "agent", "person"].contains(String(sender[..<colon])) {
             return String(sender[sender.index(after: colon)...])

@@ -2240,6 +2240,7 @@ struct MacChatListView: View {
                 boxShort: summary?.boxShort,
                 roomBoxNames: summary?.roomBoxNames ?? [],
                 roomBoxShorts: summary?.roomBoxShorts ?? [],
+                isIntegrationFeed: summary?.isIntegrationFeed ?? false,
                 // "Open" on a started spawn: select the spawned room in the
                 // sidebar. `prepareConversation` first, exactly as the New
                 // Chat sheet does before navigating to a freshly-started

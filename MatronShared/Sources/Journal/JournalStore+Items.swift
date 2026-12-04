@@ -101,6 +101,11 @@ public struct ItemRecord: Codable, FetchableRecord, PersistableRecord, Equatable
     /// one-tap list whose answer is `chosen_action` alone.
     public var multiSelect: Bool?
     public var chosenActionsJson: String?
+    /// The integration that filed the item, as JSON, and whether a user's
+    /// answer on it waits for an agent. Nullable: added by the
+    /// `item_integration_source` migration.
+    public var sourceJson: String?
+    public var pendingOwner: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id, num, kind, state, resolution, awaiting, rank, title, body, supersedes
@@ -120,6 +125,8 @@ public struct ItemRecord: Codable, FetchableRecord, PersistableRecord, Equatable
         case subjectJson = "subject_json"
         case multiSelect = "multi_select"
         case chosenActionsJson = "chosen_actions_json"
+        case sourceJson = "source_json"
+        case pendingOwner = "pending_owner"
     }
 
     public init(_ i: TrackerItem) {
@@ -141,6 +148,8 @@ public struct ItemRecord: Codable, FetchableRecord, PersistableRecord, Equatable
         subjectJson = i.subject.map { enc($0) }
         multiSelect = i.multiSelect ? true : nil
         chosenActionsJson = i.chosenActions.count > 1 || i.chosenActions.first != i.chosenAction ? enc(i.chosenActions) : nil
+        sourceJson = i.integrationSource.map { enc($0) }
+        pendingOwner = i.pendingOwner ? true : nil
     }
 
     public var item: TrackerItem {
@@ -160,7 +169,9 @@ public struct ItemRecord: Codable, FetchableRecord, PersistableRecord, Equatable
                     contributor: contributorJson.flatMap { dec($0, Contributor.self) },
                     deviceName: deviceName,
                     stepUp: stepUp ?? false, subject: subjectJson.flatMap { dec($0, [String: String].self) },
-                    multiSelect: multiSelect ?? false, chosenActions: chosenActionsJson.flatMap { dec($0, [String].self) })
+                    multiSelect: multiSelect ?? false, chosenActions: chosenActionsJson.flatMap { dec($0, [String].self) },
+                    integrationSource: sourceJson.flatMap { dec($0, IntegrationSource.self) },
+                    pendingOwner: pendingOwner ?? false)
     }
 }
 
@@ -185,6 +196,7 @@ public struct ItemCommentRecord: Codable, FetchableRecord, PersistableRecord, Eq
         var contributor: Contributor?; var attribution: String?; var replaces: String?
         var stepUp: Bool?; var subject: [String: String]?; var signedKeyID: String?
         var multiSelect: Bool?; var chosenActions: [String]?; var selected: [String]?
+        var source: IntegrationSource?
     }
     private struct Snap: Codable { var state: String?; var resolution: String?; var awaiting: String? }
 
@@ -195,7 +207,7 @@ public struct ItemCommentRecord: Codable, FetchableRecord, PersistableRecord, Eq
             || c.deviceName != nil || c.convoID != nil || c.convoTitle != nil
             || c.contributor != nil || c.attribution != nil || c.replaces != nil
             || c.stepUp || c.subject != nil || c.signedKeyID != nil
-            || c.multiSelect || !c.selected.isEmpty || c.chosenActions != (c.chosenAction.map { [$0] } ?? []) {
+            || c.multiSelect || !c.selected.isEmpty || c.integrationSource != nil || c.chosenActions != (c.chosenAction.map { [$0] } ?? []) {
             let snap = { (s: TrackerItem.StatusSnapshot?) in s.map { Snap(state: $0.state?.rawValue, resolution: $0.resolution?.rawValue, awaiting: $0.awaiting?.rawValue) } }
             metaJson = enc(Meta(from: snap(c.statusFrom), to: snap(c.statusTo), action: c.action,
                                 actions: c.actions.isEmpty ? nil : c.actions, chosenAction: c.chosenAction, replyTo: c.replyTo,
@@ -204,7 +216,8 @@ public struct ItemCommentRecord: Codable, FetchableRecord, PersistableRecord, Eq
                                 stepUp: c.stepUp ? true : nil, subject: c.subject, signedKeyID: c.signedKeyID,
                                 multiSelect: c.multiSelect ? true : nil,
                                 chosenActions: c.chosenActions == (c.chosenAction.map { [$0] } ?? []) ? nil : c.chosenActions,
-                                selected: c.selected.isEmpty ? nil : c.selected))
+                                selected: c.selected.isEmpty ? nil : c.selected,
+                                source: c.integrationSource))
         } else { metaJson = nil }
     }
 
@@ -223,7 +236,8 @@ public struct ItemCommentRecord: Codable, FetchableRecord, PersistableRecord, Eq
                               contributor: meta?.contributor, attribution: meta?.attribution, replaces: meta?.replaces,
                               stepUp: meta?.stepUp ?? false, subject: meta?.subject, signedKeyID: meta?.signedKeyID,
                               multiSelect: meta?.multiSelect ?? false, chosenActions: meta?.chosenActions,
-                              selected: meta?.selected ?? [])
+                              selected: meta?.selected ?? [],
+                              integrationSource: meta?.source)
     }
 }
 

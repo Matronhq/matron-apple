@@ -798,6 +798,11 @@ struct ChatRow: View {
     /// (JournalChatService): no letter for single-box users, no short for
     /// titles the bridge never prefixed.
     private var titleLine: Text {
+        // An integration's feed: the plug stands where a box tag would.
+        if summary.isIntegrationFeed {
+            return Text(Image(systemName: IntegrationIdentities.symbol)).foregroundStyle(.secondary)
+                + Text(" ") + Text(summary.title)
+        }
         // A multi-agent room leads with every participating box as a
         // colored letter (`A↔B`, `A,B,C`); the tag already says "room", so
         // the bridge's 🔗 title marker is dropped beside it. Falls through

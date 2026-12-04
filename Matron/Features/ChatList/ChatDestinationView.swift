@@ -49,6 +49,7 @@ struct ChatDestinationView: View {
                         boxShort: summary?.boxShort,
                         roomBoxNames: summary?.roomBoxNames ?? [],
                         roomBoxShorts: summary?.roomBoxShorts ?? [],
+                        isIntegrationFeed: summary?.isIntegrationFeed ?? false,
                         // What the header's rooms sheet shows for an id:
                         // an agent-chat room this chat is in (its cached
                         // timeline VM — the viewer has no composer — and

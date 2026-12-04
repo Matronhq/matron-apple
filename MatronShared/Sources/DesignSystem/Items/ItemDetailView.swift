@@ -465,7 +465,8 @@ public struct ItemDetailView: View {
                 authorCaption(comment, tapped: comment.action != nil || !comment.selected.isEmpty)
             }
         case .caption:
-            authorCaption(name: item.filerName, conversation: nil, date: item.createdAt, tapped: false)
+            authorCaption(name: item.filerName, conversation: nil, date: item.createdAt, tapped: false,
+                          integration: item.integrationSource != nil)
         case .attachment(let row, let blobRef):
             if let attachment = Self.attachments(of: row, in: model).first(where: { $0.blobRef == blobRef }) {
                 attachmentView(attachment)
@@ -851,7 +852,7 @@ public struct ItemDetailView: View {
                 statusPill
             }
             .padding(.trailing, fillsTitleBar ? titleBarReserve : 0)
-            if !model.context.isEmpty { contextBlock(model.context) }
+            if !model.context.isEmpty || showsIntegrationContext { contextBlock(model.context) }
             Text(item.title).font(ItemTypography.titleFont).textSelection(.enabled)
         }
     }
@@ -864,7 +865,7 @@ public struct ItemDetailView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(item.title).font(ItemTypography.titleFont).textSelection(.enabled)
-            if model.context.owner != nil || !item.links.isEmpty {
+            if model.context.owner != nil || !item.links.isEmpty || showsIntegrationContext {
                 ItemHeaderFlow(spacing: 14, lineSpacing: 4) {
                     contextRows(model.context, includesMission: false)
                     linkList
@@ -927,6 +928,12 @@ public struct ItemDetailView: View {
     /// conversation that owns it (filed it) — one caption line each, each
     /// a way there. Answers "which conversation is this connected to?"
     /// without leaving the item.
+    /// Whether the header names the integration that filed the item, or
+    /// says the user's answer waits for an agent.
+    private var showsIntegrationContext: Bool {
+        item.integrationSource != nil || (item.pendingOwner && item.state == .open)
+    }
+
     private func contextBlock(_ context: ItemContext) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             contextRows(context)
@@ -947,6 +954,22 @@ public struct ItemDetailView: View {
             contextRow(mission.label, systemImage: MissionGlyph.symbol(),
                        accessibility: "Mission: \(mission.label)", hint: "Opens the mission",
                        action: onOpenMission.map { open in { open(mission.num) } })
+        }
+        if let source = item.integrationSource {
+            // Who filed it: an outside system, never a box. Nothing to open.
+            HStack(spacing: 6) {
+                Image(systemName: IntegrationIdentities.symbol).imageScale(.small).frame(width: contextIconWidth)
+                Text(verbatim: source.fromLabel).lineLimit(1).truncationMode(.tail)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Filed by the integration \(source.displayName)")
+        }
+        if item.pendingOwner && item.state == .open {
+            HStack(spacing: 6) {
+                Image(systemName: "hourglass").imageScale(.small).frame(width: contextIconWidth)
+                Text(verbatim: ItemRow.pendingOwnerLabel).lineLimit(1)
+            }
+            .accessibilityElement(children: .combine)
         }
         if let owner = context.owner {
             contextRow(owner.label, systemImage: "bubble.left.and.bubble.right",
@@ -989,7 +1012,8 @@ public struct ItemDetailView: View {
     /// same author.
     private var bodyCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            authorCaption(name: item.filerName, conversation: nil, date: item.createdAt, tapped: false)
+            authorCaption(name: item.filerName, conversation: nil, date: item.createdAt, tapped: false,
+                          integration: item.integrationSource != nil)
             segmentedBody(item.body, attachments: item.attachments, selectionID: Self.bodySelectionID(for: item.id))
         }
         .itemCard(mine: item.isMine)
@@ -1119,17 +1143,26 @@ public struct ItemDetailView: View {
     /// otherwise it is plain text, a step lighter) and is the part that
     /// truncates in a narrow card; the name and the time always show.
     private func authorCaption(_ comment: TrackerComment, tapped: Bool = false) -> some View {
-        authorCaption(name: comment.authorName, conversation: comment.authorConversation, date: comment.createdAt, tapped: tapped)
+        authorCaption(name: comment.authorName, conversation: comment.authorConversation, date: comment.createdAt, tapped: tapped,
+                      integration: comment.integrationSource != nil)
     }
 
+    /// `integration`: an integration wrote it, so its name carries the plug
+    /// mark — it is neither the user nor one of their boxes.
     private func authorCaption(name: String, conversation: (id: String, title: String)?, date: Date,
-                               tapped: Bool) -> some View {
+                               tapped: Bool, integration: Bool = false) -> some View {
         HStack(spacing: 4) {
             if tapped {
                 Image(systemName: "hand.tap")
                     .font(ItemTypography.captionDetailFont)
                     .foregroundStyle(.secondary)
                     .accessibilityLabel("Tapped")
+            }
+            if integration {
+                Image(systemName: IntegrationIdentities.symbol)
+                    .font(ItemTypography.captionDetailFont)
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("Integration")
             }
             Text(verbatim: name).font(ItemTypography.captionFont.weight(.semibold)).lineLimit(1).layoutPriority(2)
             if let conversation {

@@ -70,6 +70,10 @@ public struct ChatSummary: Equatable, Hashable, Identifiable, Sendable {
         /// server-carried like `unreadCount`. Feeds the orange `NeedsYouBadge`
         /// on chat-list rows, alongside the existing unread pill.
         let needsUserCount: Int
+        /// An integration's feed: the journal's read-only conversation a
+        /// CI job, script or monitor posts into. Rows show the plug in
+        /// place of a box tag, and the chat has no composer.
+        let isIntegrationFeed: Bool
     }
 
     public var id: String { storage.fields.id }
@@ -86,6 +90,7 @@ public struct ChatSummary: Equatable, Hashable, Identifiable, Sendable {
     public var roomBoxShorts: [String] { storage.fields.roomBoxShorts }
     public var roomConvoIDs: [String] { storage.fields.roomConvoIDs }
     public var needsUserCount: Int { storage.fields.needsUserCount }
+    public var isIntegrationFeed: Bool { storage.fields.isIntegrationFeed }
 
     public init(
         id: String,
@@ -101,13 +106,15 @@ public struct ChatSummary: Equatable, Hashable, Identifiable, Sendable {
         roomBoxNames: [String] = [],
         roomBoxShorts: [String] = [],
         roomConvoIDs: [String] = [],
-        needsUserCount: Int = 0
+        needsUserCount: Int = 0,
+        isIntegrationFeed: Bool = false
     ) {
         storage = Storage(Fields(
             id: id, title: title, bot: bot, lastActivity: lastActivity, unreadCount: unreadCount,
             snippet: snippet, parentConvoID: parentConvoID, boxName: boxName, sessionShort: sessionShort,
             boxShort: boxShort, roomBoxNames: roomBoxNames, roomBoxShorts: roomBoxShorts,
-            roomConvoIDs: roomConvoIDs, needsUserCount: needsUserCount
+            roomConvoIDs: roomConvoIDs, needsUserCount: needsUserCount,
+            isIntegrationFeed: isIntegrationFeed
         ))
     }
 

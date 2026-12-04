@@ -190,7 +190,8 @@ public final class JournalChatService: ChatService, @unchecked Sendable {
             // Decoded only for a room (a non-room row's column is nil, so
             // the ~700-row list does no JSON work for it).
             roomConvoIDs: record.participantConvos == nil ? [] : record.participantConvoIDs,
-            needsUserCount: needsUser
+            needsUserCount: needsUser,
+            isIntegrationFeed: record.isIntegrationFeed
         )
     }
 
