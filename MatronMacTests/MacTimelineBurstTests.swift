@@ -168,10 +168,10 @@ import SwiftUI
                 return TimelineItem(id: "m\(next)", sender: "@bot:s", timestamp: date,
                                     kind: .systemNotice(eventID: "m\(next)", notice), isOwn: false, sendState: .sent)
             case 7:
-                let live = LiveOutputEvent.parse(payload: ["command": "swift test --filter Burst\(next)",
-                                                           "viewer_url": "https://example.com/live/\(next)?t=x"])!
                 return TimelineItem(id: "m\(next)", sender: "@bot:s", timestamp: date,
-                                    kind: .liveOutput(eventID: "m\(next)", live), isOwn: false, sendState: .sent)
+                                    kind: .toolStreamLive(messageRef: "m\(next)", command: "swift test --filter Burst\(next)",
+                                                          text: "Test Suite 'Burst\(next)' started\n", headTruncated: false),
+                                    isOwn: false, sendState: .sent)
             case 0:
                 return TimelineItem(id: "m\(next)", sender: own ? "@me:s" : "@bot:s",
                                     timestamp: Date(timeIntervalSince1970: 1_700_000_000 + at),

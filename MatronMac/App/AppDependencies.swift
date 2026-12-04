@@ -728,8 +728,27 @@ final class AppDependencies {
         // may have put a small response back in the shared URL cache.
         MediaDiskCache.removeAllOnDisk()
         URLCache.shared.removeAllCachedResponses()
-        try? await search?.wipe()
+        await Self.wipeSearch(search)
     }
+
+    /// Empties the search index for the account signing in, retrying a
+    /// failed wipe (a busy database) a few times, as iOS does: a wipe that
+    /// failed once would leave the previous account's messages searchable.
+    static func wipeSearch(_ search: SearchService?,
+                           retryDelays: [Duration] = [.seconds(1), .seconds(2), .seconds(5), .seconds(15)]) async {
+        guard let search else { return }
+        for delay in [Duration.zero] + retryDelays {
+            if delay > .zero { try? await Task.sleep(for: delay) }
+            do {
+                try await search.wipe()
+                return
+            } catch {
+                Self.wipeLogger.error("search wipe failed: \(String(describing: error), privacy: .public)")
+            }
+        }
+    }
+
+    private static let wipeLogger = Logger(subsystem: "chat.matron", category: "fresh-login-wipe")
 
     /// Test seam: the on-disk directory holding per-user journal SQLite
     /// mirrors. `wipeLocalDataForFreshLogin()` empties it; the test asserts

@@ -29,15 +29,25 @@ struct MacTwoFactorSetupKeyView: View {
     @State private var copied = false
 
     var body: some View {
+        content.excludedFromScreenCapture()
+    }
+
+    private var content: some View {
         HStack(alignment: .top, spacing: 16) {
             QRCodeView(string: setup.otpauthURI)
                 .frame(width: 140, height: 140)
                 .accessibilityLabel("QR code for your authenticator app")
             VStack(alignment: .leading, spacing: 8) {
-                if let url = URL(string: setup.otpauthURI) {
-                    Link(destination: url) {
+                // A button, not a `Link`: the app's link policy sends every
+                // `Link` through the copy prompt unless it is a web link, and
+                // this one is meant for the authenticator app.
+                if let url = TwoFactorSecretFormat.authenticatorURL(setup.otpauthURI) {
+                    Button {
+                        NSWorkspace.shared.open(url)
+                    } label: {
                         Label("Open in authenticator", systemImage: "arrow.up.forward.app")
                     }
+                    .buttonStyle(.link)
                     .accessibilityIdentifier("signin.2fa.openAuthenticator")
                 }
                 Button {
@@ -79,6 +89,7 @@ struct MacTwoFactorRecoveryCodesView: View {
             .padding(10)
             .frame(maxWidth: .infinity, alignment: .leading)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+            .excludedFromScreenCapture()
             HStack {
                 Button {
                     MacTwoFactorSetupViews.copySecret(SignInViewModel.recoveryCodesText(codes))
@@ -92,5 +103,56 @@ struct MacTwoFactorRecoveryCodesView: View {
                 }
             }
         }
+    }
+}
+
+/// Keeps a window out of screenshots, screen recordings and screen sharing
+/// while this view is in it: for the moments a two-factor secret or the
+/// recovery codes are on screen. The window goes back to how it was when
+/// the view goes.
+private struct ScreenCaptureExclusion: NSViewRepresentable {
+    final class Probe: NSView {
+        /// How many probes hold each window, and how it was before the
+        /// first: two secret views can share a window.
+        @MainActor private static var holds: [ObjectIdentifier: (count: Int, previous: NSWindow.SharingType)] = [:]
+        private weak var excluded: NSWindow?
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            restore()
+            guard let window else { return }
+            let key = ObjectIdentifier(window)
+            if let hold = Self.holds[key] {
+                Self.holds[key] = (hold.count + 1, hold.previous)
+            } else {
+                Self.holds[key] = (1, window.sharingType)
+                window.sharingType = .none
+            }
+            excluded = window
+        }
+
+        func restore() {
+            guard let window = excluded else { return }
+            excluded = nil
+            let key = ObjectIdentifier(window)
+            guard let hold = Self.holds[key] else { return }
+            if hold.count > 1 {
+                Self.holds[key] = (hold.count - 1, hold.previous)
+            } else {
+                Self.holds[key] = nil
+                window.sharingType = hold.previous
+            }
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+    func updateNSView(_ nsView: Probe, context: Context) {}
+    static func dismantleNSView(_ nsView: Probe, coordinator: ()) { nsView.restore() }
+}
+
+extension View {
+    /// See `ScreenCaptureExclusion`.
+    func excludedFromScreenCapture() -> some View {
+        background(ScreenCaptureExclusion().frame(width: 0, height: 0))
     }
 }

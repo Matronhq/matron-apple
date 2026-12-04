@@ -151,6 +151,29 @@ final class ApprovalCenterTests: XCTestCase {
         try XCTUnwrap(JSONSerialization.jsonObject(with: Data(approval.statement.utf8)) as? [String: Any])
     }
 
+    // MARK: Subjects that can't be shown as signed
+
+    func test_subjectWithABidiOverride_isRefusedBeforeTheSheet() async throws {
+        try await giveDeviceAKey()
+        let tricky = ApprovalRequest(kind: .account, subject: ["op": "drop_table", "table": "orders\u{202E}stset"],
+                                     headline: "Drop a table")
+        do {
+            _ = try await sign(tricky)
+            XCTFail("expected a refusal")
+        } catch ApprovalError.subjectMismatch {
+            XCTAssertNil(center.prompt)
+        }
+    }
+
+    func test_subjectOverTheJournalsLimits_isRefusedBeforeTheSheet() async throws {
+        try await giveDeviceAKey()
+        let long = ApprovalRequest(kind: .account, subject: ["op": String(repeating: "x", count: 500)], headline: "Long")
+        do {
+            _ = try await sign(long)
+            XCTFail("expected a refusal")
+        } catch ApprovalError.subjectMismatch {}
+    }
+
     // MARK: When nothing is signed
 
     func test_accountWithNoKey_goesUnsigned_andShowsNoSheet() async throws {

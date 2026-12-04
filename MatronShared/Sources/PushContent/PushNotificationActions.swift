@@ -94,6 +94,19 @@ public enum PushNotificationActions {
         return Answer(itemID: itemID, label: labels[index], replyTo: userInfo[Key.itemReplyTo] as? String)
     }
 
+    /// Removes the item, its buttons and their category from a
+    /// notification. The notification extension calls it before it opens
+    /// the sealed content, so only an item the journal sealed to this
+    /// device ends up with buttons.
+    public static func removeItemFields(from notification: UNMutableNotificationContent) {
+        var userInfo = notification.userInfo
+        userInfo[Key.itemID] = nil
+        userInfo[Key.itemActions] = nil
+        userInfo[Key.itemReplyTo] = nil
+        notification.userInfo = userInfo
+        notification.categoryIdentifier = ""
+    }
+
     public struct Answer: Equatable, Sendable {
         public let itemID: String
         public let label: String

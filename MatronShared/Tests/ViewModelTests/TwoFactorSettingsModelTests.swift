@@ -130,3 +130,13 @@ final class TwoFactorSettingsModelTests: XCTestCase {
         XCTAssertEqual(TwoFactorSecretFormat.grouped("ABCDEF"), "ABCD EF")
     }
 }
+
+final class TwoFactorAuthenticatorURLTests: XCTestCase {
+    func test_onlyAnOtpauthURIOpensTheAuthenticator() {
+        XCTAssertNotNil(TwoFactorSecretFormat.authenticatorURL("otpauth://totp/Matron:alice@example.com?secret=JBSWY3DPEHPK3PXP"))
+        XCTAssertNotNil(TwoFactorSecretFormat.authenticatorURL("OTPAUTH://totp/x?secret=A"))
+        XCTAssertNil(TwoFactorSecretFormat.authenticatorURL("https://example.com/otpauth"))
+        XCTAssertNil(TwoFactorSecretFormat.authenticatorURL("file:///etc/hosts"))
+        XCTAssertNil(TwoFactorSecretFormat.authenticatorURL("not a url"))
+    }
+}

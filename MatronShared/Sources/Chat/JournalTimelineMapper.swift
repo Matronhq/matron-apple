@@ -103,15 +103,10 @@ public enum JournalTimelineMapper {
             }
 
         case JournalEventType.toolOutput:
-            // A tool_output carrying a viewer_url is a live command-output
-            // announcement (the bridge's Bash live-output shape) — render
-            // the streaming tile. Everything else stays a static card.
-            if let live = LiveOutputEvent.parse(payload: payload) {
-                kind = .liveOutput(eventID: String(event.seq), live)
-            } else {
-                kind = .toolCall(eventID: String(event.seq),
-                                 toolCallEvent(fromToolOutput: payload, ts: event.ts))
-            }
+            // Always a static card. Live output arrives as `tool_stream`
+            // events; the app no longer opens a socket named in a payload.
+            kind = .toolCall(eventID: String(event.seq),
+                             toolCallEvent(fromToolOutput: payload, ts: event.ts))
 
         case JournalEventType.diff:
             kind = .diff(eventID: String(event.seq), DiffEvent.parse(payload: payload))

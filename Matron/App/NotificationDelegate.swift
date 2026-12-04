@@ -4,6 +4,16 @@ import UserNotifications
 import MatronPush
 import MatronPushContent
 
+/// What became of an answer tapped on a notification.
+enum NotificationAnswerOutcome: Sendable {
+    /// The journal took it.
+    case sent
+    /// It may or may not have arrived.
+    case unconfirmed
+    /// It wasn't sent: the question has to be answered in the app.
+    case openInApp
+}
+
 /// Routes APNs notification taps to the SwiftUI host so the user lands
 /// on the correct chat after tapping a notification banner. Singleton
 /// because `UNUserNotificationCenter.current().delegate` is a single
@@ -52,8 +62,8 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
     private var pendingItemID: String?
 
     /// Sends a notification button's answer to the journal. Installed by
-    /// the app once at launch; returns whether the answer went through.
-    var answerItem: (@Sendable (PushNotificationActions.Answer) async -> Bool)?
+    /// the app once at launch; returns what became of the answer.
+    var answerItem: (@Sendable (PushNotificationActions.Answer) async -> NotificationAnswerOutcome)?
 
     private override init() { super.init() }
 
@@ -76,10 +86,14 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
             category: response.notification.request.content.categoryIdentifier, userInfo: userInfo) {
             let original = response.notification.request.content
             Task { @MainActor in
-                let sent = await self.answerItem?(answer) ?? false
+                let outcome = await self.answerItem?(answer) ?? .openInApp
                 // Before the completion handler: iOS may suspend the app
                 // the moment that is called.
-                if !sent { await Self.reportUnconfirmed(answer, original: original) }
+                switch outcome {
+                case .sent: break
+                case .unconfirmed: await Self.reportUnconfirmed(answer, original: original)
+                case .openInApp: await Self.askToOpen(answer, original: original)
+                }
                 completionHandler()
             }
             return
@@ -128,6 +142,24 @@ final class NotificationDelegate: NSObject, UNUserNotificationCenterDelegate {
         content.userInfo = userInfo
         try? await UNUserNotificationCenter.current().add(
             UNNotificationRequest(identifier: "unconfirmed-\(answer.itemID)", content: content, trigger: nil))
+    }
+
+    /// A tap the app would not send from the notification (see
+    /// `NotificationAnswerCheck`): the notification comes back, with no
+    /// buttons, asking the user to answer in the app. A tap on it opens the
+    /// item.
+    private static func askToOpen(_ answer: PushNotificationActions.Answer, original: UNNotificationContent) async {
+        let content = UNMutableNotificationContent()
+        content.title = original.title
+        content.subtitle = "Not sent: \(answer.label)"
+        content.body = "Open this in Matron to answer it."
+        content.threadIdentifier = original.threadIdentifier
+        var userInfo = original.userInfo
+        userInfo[PushNotificationActions.Key.itemActions] = nil
+        userInfo[PushNotificationActions.Key.itemReplyTo] = nil
+        content.userInfo = userInfo
+        try? await UNUserNotificationCenter.current().add(
+            UNNotificationRequest(identifier: "open-\(answer.itemID)", content: content, trigger: nil))
     }
 
     nonisolated func userNotificationCenter(

@@ -49,11 +49,6 @@ public struct TimelineItem: Identifiable, Equatable, Sendable {
         /// "✏️ Editing …" text message). Renders as a `DiffCard` with the
         /// filename header linking to the signed viewer URL.
         case diff(eventID: String, DiffEvent)
-        /// A live command-output announcement (journal `tool_output` with a
-        /// `viewer_url`). Renders as a `LiveOutputCard` that streams the
-        /// command's output from the bridge's viewer WebSocket — the
-        /// journal-protocol port of matron-web's live-output tile.
-        case liveOutput(eventID: String, LiveOutputEvent)
         /// A journal `prompt` event: the agent asking the user something.
         /// Renders as an inline ask-user card. `eventID` is the journal
         /// seq, which the answer names so the agent can correlate it.
