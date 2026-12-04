@@ -1,0 +1,446 @@
+import SwiftUI
+import MatronModels
+import MatronViewModels
+import MatronJournal
+#if os(iOS)
+import UIKit
+#else
+import AppKit
+#endif
+
+/// Words shared by the Integrations screens on both apps.
+enum IntegrationsText {
+    static let title = "Integrations"
+    static let intro = "An integration lets a script, a CI job or a monitor post into its own feed and file "
+        + "notices and questions for you. It can't read anything, and it never starts an agent. "
+        + "Agents see what it wrote only after you answer."
+    static let empty = "No integrations yet."
+    static let add = "Add Integration"
+    static let questionsWarning = "Questions put a decision in front of you. Matron files a notice in For you "
+        + "whenever an integration is allowed to ask them."
+    static let tokenOnce = "Copy the token now. Matron shows it only once; if you lose it, rotate it."
+    static let rotateConfirm = "The old token stops working at once. Anything using it must get the new one."
+    static let revokeConfirm = "Its token stops working at once. Its feed and the items it filed stay."
+}
+
+/// Copies to the clipboard on either platform.
+@MainActor
+func copyToClipboard(_ text: String) {
+    #if os(iOS)
+    UIPasteboard.general.string = text
+    #else
+    NSPasteboard.general.clearContents()
+    NSPasteboard.general.setString(text, forType: .string)
+    #endif
+}
+
+/// Settings → Integrations: one row per integration, with its name, slug,
+/// scopes, last write and writes today; "Add Integration" creates one and
+/// shows its token once. Shared by the iPhone (pushed from Settings) and
+/// the Mac (a Settings tab).
+struct IntegrationsSettingsView: View {
+    @Bindable var model: IntegrationsViewModel
+    @State private var adding = false
+
+    var body: some View {
+        Form {
+            Section {
+                Text(IntegrationsText.intro).font(.callout).foregroundStyle(.secondary)
+            }
+            if let error = model.errorMessage {
+                Section { Text(error).foregroundStyle(.red) }
+            }
+            if model.isDisabled {
+                Section {
+                    Text(IntegrationError.disabled.localizedDescription).foregroundStyle(.secondary)
+                }
+            } else {
+                Section {
+                    if model.live.isEmpty {
+                        Text(model.isLoading ? "Loading…" : IntegrationsText.empty).foregroundStyle(.secondary)
+                    }
+                    ForEach(model.live) { integration in
+                        NavigationLink(value: integration.id) { IntegrationRow(integration: integration) }
+                            .accessibilityIdentifier("integrations.row.\(integration.slug)")
+                    }
+                    Button {
+                        adding = true
+                    } label: {
+                        Label(IntegrationsText.add, systemImage: "plus")
+                    }
+                    .disabled(model.isWorking)
+                    .accessibilityIdentifier("integrations.add")
+                }
+                if !model.revoked.isEmpty {
+                    Section("Revoked") {
+                        ForEach(model.revoked) { integration in
+                            NavigationLink(value: integration.id) { IntegrationRow(integration: integration) }
+                        }
+                    }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle(IntegrationsText.title)
+        .navigationDestination(for: Integration.ID.self) { id in
+            IntegrationDetailView(model: model, id: id)
+        }
+        .sheet(isPresented: $adding) {
+            AddIntegrationSheet(model: model, isPresented: $adding)
+        }
+        .sheet(item: $model.shownToken) { minted in
+            IntegrationTokenSheet(minted: minted, curl: model.curlExample) { model.dismissToken() }
+        }
+        .task { await model.load() }
+        .refreshable { await model.load() }
+    }
+}
+
+/// One integration in the list.
+struct IntegrationRow: View {
+    let integration: Integration
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            Image(systemName: IntegrationIdentities.symbol)
+                .foregroundStyle(integration.isRevoked ? Color.secondary : Color.accentColor)
+                .frame(width: 22)
+            VStack(alignment: .leading, spacing: 2) {
+                HStack(spacing: 6) {
+                    Text(verbatim: integration.displayName).font(.body.weight(.medium))
+                    Text(verbatim: integration.slug).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    if integration.pushLevel == .quiet, !integration.isRevoked {
+                        Image(systemName: "bell.slash").font(.caption).foregroundStyle(.secondary)
+                            .accessibilityLabel("Quiet")
+                    }
+                }
+                Text(verbatim: integration.scopeSummary).font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: Self.activity(integration)).font(.caption).foregroundStyle(.tertiary)
+            }
+        }
+        .padding(.vertical, 2)
+        .accessibilityElement(children: .combine)
+    }
+
+    static func activity(_ integration: Integration, now: Date = Date()) -> String {
+        if let revoked = integration.revokedAt {
+            return "Revoked " + relative(revoked, now: now)
+        }
+        let last = integration.lastWriteAt.map { "Last write " + relative($0, now: now) } ?? "Never written"
+        return last + " · \(integration.writesToday) today"
+    }
+
+    static func relative(_ date: Date, now: Date = Date()) -> String {
+        let formatter = RelativeDateTimeFormatter()
+        formatter.unitsStyle = .short
+        return formatter.localizedString(for: date, relativeTo: now)
+    }
+}
+
+/// One integration: rename, scopes, quiet, rotate the token, revoke, and
+/// its two logs.
+struct IntegrationDetailView: View {
+    @Bindable var model: IntegrationsViewModel
+    let id: Integration.ID
+    @State private var name = ""
+    @State private var confirmRotate = false
+    @State private var confirmRevoke = false
+
+    var body: some View {
+        if let integration = model.integration(id: id) {
+            form(integration)
+                .navigationTitle(integration.displayName)
+                .onAppear { name = integration.displayName }
+                .task { await model.loadLogs(for: integration) }
+        } else {
+            Text("This integration is gone.").foregroundStyle(.secondary)
+        }
+    }
+
+    private func form(_ integration: Integration) -> some View {
+        Form {
+            if let error = model.errorMessage {
+                Section { Text(error).foregroundStyle(.red) }
+            }
+            Section {
+                LabeledContent("Slug") { Text(verbatim: integration.slug).font(.body.monospaced()).textSelection(.enabled) }
+                LabeledContent("Last write", value: integration.lastWriteAt.map { IntegrationRow.relative($0) } ?? "Never")
+                LabeledContent("Writes today", value: "\(integration.writesToday)")
+                if let revoked = integration.revokedAt {
+                    LabeledContent("Revoked", value: IntegrationRow.relative(revoked))
+                }
+            }
+            if !integration.isRevoked {
+                Section("Name") {
+                    HStack {
+                        TextField("Name", text: $name)
+                            .accessibilityIdentifier("integration.name")
+                        Button("Rename") { Task { await model.rename(integration, to: name) } }
+                            .disabled(model.isWorking || IntegrationSource.cleanDisplayName(name) == integration.displayName
+                                      || IntegrationSource.cleanDisplayName(name).isEmpty)
+                    }
+                }
+                Section {
+                    ForEach(IntegrationScope.allCases) { scope in
+                        Toggle(isOn: scopeBinding(scope, of: integration)) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(verbatim: scope.title)
+                                Text(verbatim: scope.detail).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                        .disabled(model.isWorking)
+                    }
+                } header: {
+                    Text("What it may do")
+                } footer: {
+                    Text(IntegrationsText.questionsWarning)
+                }
+                Section {
+                    Toggle(isOn: Binding(
+                        get: { integration.pushLevel == .quiet },
+                        set: { quiet in Task { await model.setQuiet(integration, quiet) } })) {
+                        VStack(alignment: .leading, spacing: 1) {
+                            Text("Quiet")
+                            Text("Its messages don't notify you. They still show as unread.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    .disabled(model.isWorking)
+                }
+            }
+            Section("History") {
+                NavigationLink {
+                    IntegrationWritesView(writes: model.writes[id] ?? [])
+                } label: {
+                    LabeledContent("Recent writes", value: "\(model.writes[id]?.count ?? 0)")
+                }
+                NavigationLink {
+                    IntegrationChangesView(changes: model.changes[id] ?? [])
+                } label: {
+                    LabeledContent("Changes", value: "\(model.changes[id]?.count ?? 0)")
+                }
+            }
+            if !integration.isRevoked {
+                Section {
+                    Button("Rotate Token…") { confirmRotate = true }
+                        .disabled(model.isWorking)
+                    Button("Revoke…", role: .destructive) { confirmRevoke = true }
+                        .disabled(model.isWorking)
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .confirmationDialog("Rotate the token for \(integration.displayName)?", isPresented: $confirmRotate,
+                            titleVisibility: .visible) {
+            Button("Rotate Token") { Task { await model.rotate(integration) } }
+        } message: {
+            Text(IntegrationsText.rotateConfirm)
+        }
+        .confirmationDialog("Revoke \(integration.displayName)?", isPresented: $confirmRevoke,
+                            titleVisibility: .visible) {
+            Button("Revoke", role: .destructive) { Task { await model.revoke(integration) } }
+        } message: {
+            Text(IntegrationsText.revokeConfirm)
+        }
+    }
+
+    private func scopeBinding(_ scope: IntegrationScope, of integration: Integration) -> Binding<Bool> {
+        Binding(
+            get: { integration.scopes.contains(scope) },
+            set: { on in
+                var scopes = Set(integration.scopes)
+                if on { scopes.insert(scope) } else { scopes.remove(scope) }
+                Task { await model.setScopes(integration, scopes) }
+            })
+    }
+}
+
+/// "Add Integration": a name, a slug and what it may do.
+struct AddIntegrationSheet: View {
+    @Bindable var model: IntegrationsViewModel
+    @Binding var isPresented: Bool
+    @State private var name = ""
+    @State private var slug = ""
+    @State private var slugEdited = false
+    @State private var scopes = Set(IntegrationScope.defaults)
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                if let error = model.errorMessage {
+                    Section { Text(error).foregroundStyle(.red) }
+                }
+                Section {
+                    TextField("Name, such as GitHub", text: $name)
+                        .accessibilityIdentifier("integrations.add.name")
+                        .onChange(of: name) { _, new in
+                            if !slugEdited { slug = IntegrationSlug.suggested(from: new) }
+                        }
+                    TextField("Slug", text: Binding(get: { slug }, set: { slug = $0; slugEdited = true }))
+                        .font(.body.monospaced())
+                        #if os(iOS)
+                        .textInputAutocapitalization(.never)
+                        #endif
+                        .autocorrectionDisabled()
+                } footer: {
+                    Text("The slug is its permanent id: lowercase letters, digits and dashes.")
+                }
+                Section {
+                    ForEach(IntegrationScope.allCases) { scope in
+                        Toggle(isOn: Binding(
+                            get: { scopes.contains(scope) },
+                            set: { if $0 { scopes.insert(scope) } else { scopes.remove(scope) } })) {
+                            VStack(alignment: .leading, spacing: 1) {
+                                Text(verbatim: scope.title)
+                                Text(verbatim: scope.detail).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
+                } header: {
+                    Text("What it may do")
+                } footer: {
+                    Text(IntegrationsText.questionsWarning)
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle(IntegrationsText.add)
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("Cancel") { isPresented = false }
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Create") {
+                        Task { if await model.create(name: name, slug: slug, scopes: scopes) { isPresented = false } }
+                    }
+                    .disabled(model.isWorking || IntegrationSource.cleanDisplayName(name).isEmpty
+                              || !IntegrationSlug.isValid(slug))
+                }
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 460, minHeight: 440)
+        #endif
+    }
+}
+
+/// The token, shown once after a create or a rotate, with a copy button
+/// and a curl example.
+struct IntegrationTokenSheet: View {
+    let minted: IntegrationToken
+    let curl: String
+    let onDone: () -> Void
+    @State private var copied = false
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    Text(verbatim: minted.token)
+                        .font(.callout.monospaced())
+                        .textSelection(.enabled)
+                        .accessibilityIdentifier("integrations.token")
+                    Button {
+                        copyToClipboard(minted.token)
+                        copied = true
+                    } label: {
+                        Label(copied ? "Copied" : "Copy Token", systemImage: copied ? "checkmark" : "doc.on.doc")
+                    }
+                } header: {
+                    Text("Token for \(minted.integration.displayName)")
+                } footer: {
+                    Text(IntegrationsText.tokenOnce)
+                }
+                Section {
+                    Text(verbatim: curl)
+                        .font(.caption.monospaced())
+                        .textSelection(.enabled)
+                    Button {
+                        copyToClipboard(curl)
+                    } label: {
+                        Label("Copy Example", systemImage: "doc.on.doc")
+                    }
+                } header: {
+                    Text("Try it")
+                } footer: {
+                    Text("Set MATRON_TOKEN to the token, then run this to post a message into its feed.")
+                }
+            }
+            .formStyle(.grouped)
+            .navigationTitle("Copy the Token")
+            #if os(iOS)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("Done", action: onDone)
+                }
+            }
+        }
+        .interactiveDismissDisabled()
+        #if os(macOS)
+        .frame(minWidth: 520, minHeight: 420)
+        #endif
+    }
+}
+
+/// "Recent writes": what the integration's token did, newest first.
+struct IntegrationWritesView: View {
+    let writes: [IntegrationWrite]
+
+    var body: some View {
+        List {
+            if writes.isEmpty {
+                Text("No writes in the last 90 days.").foregroundStyle(.secondary)
+            }
+            ForEach(writes) { write in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: write.summary)
+                        .foregroundStyle(write.isProblem ? Color.orange : Color.primary)
+                    Text(verbatim: IntegrationRow.relative(write.at) + " · \(write.httpStatus)")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .navigationTitle("Recent Writes")
+    }
+}
+
+/// "Changes": what was done to the integration, and from which device.
+struct IntegrationChangesView: View {
+    let changes: [IntegrationChange]
+
+    var body: some View {
+        List {
+            if changes.isEmpty {
+                Text("No changes yet.").foregroundStyle(.secondary)
+            }
+            ForEach(changes) { change in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(verbatim: change.title)
+                    if let detail = change.detail {
+                        Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
+                    }
+                    Text(verbatim: "From \(change.actor) · " + IntegrationRow.relative(change.at))
+                        .font(.caption).foregroundStyle(.tertiary)
+                }
+            }
+        }
+        .navigationTitle("Changes")
+    }
+}
+
+/// Holds the screen's view model for as long as the screen is up.
+struct IntegrationsScreen: View {
+    @State private var model: IntegrationsViewModel
+
+    init(model: @autoclosure () -> IntegrationsViewModel) {
+        _model = State(initialValue: model())
+    }
+
+    var body: some View {
+        IntegrationsSettingsView(model: model)
+    }
+}

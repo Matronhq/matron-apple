@@ -87,6 +87,7 @@ targets:
       # types (`AppDependencies`), so it can't live in MatronShared.
       - path: Shared/App
       - path: Shared/Chat
+      - path: Shared/Settings
     info:
       path: Matron/App/Info.plist
       properties:
@@ -277,6 +278,7 @@ targets:
       # types (`AppDependencies`), so it can't live in MatronShared.
       - path: Shared/App
       - path: Shared/Chat
+      - path: Shared/Settings
     info:
       path: MatronMac/App/Info.plist
       properties:

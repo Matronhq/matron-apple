@@ -111,6 +111,14 @@ struct DeviceSettingsView: View {
                         Label("People", systemImage: "person.2.circle")
                     }
                     .accessibilityIdentifier("settings.people")
+                    if IntegrationIdentities.isEnabled {
+                        NavigationLink {
+                            IntegrationsScreen(model: deps.makeIntegrationsViewModel(for: session))
+                        } label: {
+                            Label("Integrations", systemImage: IntegrationIdentities.symbol)
+                        }
+                        .accessibilityIdentifier("settings.integrations")
+                    }
                 }
                 CoordinatorSettingRow(session: session, deps: deps)
                 Section {

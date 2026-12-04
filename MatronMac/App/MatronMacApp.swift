@@ -396,6 +396,11 @@ struct MatronMacApp: App {
                         .tabItem { Label("Devices", systemImage: "laptopcomputer.and.iphone") }.tag("Devices")
                         MacPeopleSettingsPane(api: dependencies.contactsService(for: session))
                             .tabItem { Label("People", systemImage: "person.2.circle") }.tag("People")
+                        if IntegrationIdentities.isEnabled {
+                            MacIntegrationsSettingsPane { dependencies.makeIntegrationsViewModel(for: session) }
+                                .tabItem { Label("Integrations", systemImage: IntegrationIdentities.symbol) }
+                                .tag("Integrations")
+                        }
                         MacAdvancedSettingsPane(session: session, deps: dependencies)
                             .tabItem { Label("Advanced", systemImage: "gearshape.2") }.tag("Advanced")
                     }
