@@ -85,12 +85,27 @@ struct DecisionsTabRoot: View {
 /// field shows everything at once). Rebuilding the list on every key made
 /// the typed characters lag on a long For you.
 ///
-/// From iOS 26 it starts as a magnifier among the header's buttons and
+/// On iOS 26 it starts as a magnifier among the header's buttons and
 /// opens into the field on a tap, as the Conversations list's search
-/// button does; earlier systems keep the field under the large title.
+/// button does. Other systems keep the field under the large title.
+///
+/// iOS 27 gets the field under the title too, as the Search tab does there.
+/// Its magnifier's close button folds the field away without telling the
+/// app: the search stayed open underneath with what was typed, the list
+/// stayed filtered with no field on show, and the magnifier then opened an
+/// empty bar with no working field in it, so the search could not be closed.
+///
+/// Closing the search (Cancel) empties it and puts the keyboard away.
+///
+/// Dragging the list puts the keyboard away, as in the Search tab: the
+/// keyboard covers the tab bar, so without it the only way off the page
+/// was the keyboard's own Search key.
 private struct ForYouSearch: ViewModifier {
     let vm: ItemsPanelViewModel
     @State private var text: String
+    /// Whether the field is open: set by the system as the user opens and
+    /// closes it.
+    @State private var isPresented = false
 
     /// How long typing must pause before the list is filtered.
     static let pause: Duration = .milliseconds(150)
@@ -102,6 +117,7 @@ private struct ForYouSearch: ViewModifier {
 
     func body(content: Content) -> some View {
         field(content)
+            .scrollDismissesKeyboard(.immediately)
             .task(id: text) {
                 if !text.isEmpty {
                     // Cancelled by the next keystroke.
@@ -109,17 +125,29 @@ private struct ForYouSearch: ViewModifier {
                 }
                 if vm.forYouQuery != text { vm.forYouQuery = text }
             }
+            .onChange(of: isPresented) { _, open in
+                guard !open else { return }
+                text = ""
+                KeyboardDismiss.resign()
+            }
     }
 
     @ViewBuilder private func field(_ content: Content) -> some View {
-        if #available(iOS 26, *) {
+        if #available(iOS 27, *) {
+            underTitle(content)
+        } else if #available(iOS 26, *) {
             content
-                .searchable(text: $text, placement: .toolbar, prompt: DecisionsListView.searchPrompt)
+                .searchable(text: $text, isPresented: $isPresented, placement: .toolbar,
+                            prompt: DecisionsListView.searchPrompt)
                 .searchToolbarBehavior(.minimize)
         } else {
-            content
-                .searchable(text: $text, placement: .navigationBarDrawer(displayMode: .always),
-                            prompt: DecisionsListView.searchPrompt)
+            underTitle(content)
         }
+    }
+
+    private func underTitle(_ content: Content) -> some View {
+        content.searchable(text: $text, isPresented: $isPresented,
+                           placement: .navigationBarDrawer(displayMode: .always),
+                           prompt: DecisionsListView.searchPrompt)
     }
 }

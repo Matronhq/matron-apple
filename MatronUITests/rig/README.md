@@ -207,6 +207,10 @@ swipes stall the main thread too, so compare those runs only with each
 other. `xcodebuild` sometimes hangs after the test passes; the totals are
 written by then.
 
+The For you search tests (`-only-testing:MatronUITests/ForYouSearchUITests`)
+run on the same seed with an ordinary Debug test build. Run them on an
+iOS 26 and an iOS 27 simulator: the search field works differently on each.
+
 ## Security settings rig (Settings → Security sheets)
 
 The same steps again, with `RIG_TWO_FACTOR=1` on `rebuild-rig.sh`: the
