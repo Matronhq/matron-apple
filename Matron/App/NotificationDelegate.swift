@@ -10,7 +10,8 @@ enum NotificationAnswerOutcome: Sendable {
     case sent
     /// It may or may not have arrived.
     case unconfirmed
-    /// It wasn't sent: the question has to be answered in the app.
+    /// It wasn't sent: the question has to be answered in the app (or the
+    /// item couldn't be read to check it).
     case openInApp
 }
 

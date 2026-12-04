@@ -670,18 +670,18 @@ final class AppDependencies {
     /// It reads the item first. A question that must be answered in the app
     /// (a consent card, a signed answer, several answers at once) or a
     /// button the item no longer offers is not sent (`NotificationAnswerCheck`).
-    /// An item the signed-in account can't read (a notification left from
-    /// another account) is not sent either.
+    /// Nor is anything when the item can't be read (a notification left
+    /// from another account, or no connection).
     func answerItem(fromNotification answer: PushNotificationActions.Answer) async -> NotificationAnswerOutcome {
         guard let session = try? await auth.restoreSession() else { return .openInApp }
         let api = JournalAPI(serverURL: session.homeserverURL, token: session.accessToken)
         let current: (item: TrackerItem, comments: [TrackerComment])
         do {
             current = try await api.item(id: answer.itemID)
-        } catch JournalAPIError.http(let status, _) where status == 404 || status == 403 {
-            return .openInApp
         } catch {
-            return .unconfirmed
+            // Nothing was sent: whatever the reason (gone, another
+            // account's item, no network), the item is answered in the app.
+            return .openInApp
         }
         switch NotificationAnswerCheck.verdict(label: answer.label, replyTo: answer.replyTo,
                                                item: current.item, comments: current.comments) {

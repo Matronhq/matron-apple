@@ -738,9 +738,16 @@ final class AppDependencies {
                            retryDelays: [Duration] = [.seconds(1), .seconds(2), .seconds(5), .seconds(15)]) async {
         guard let search else { return }
         for delay in [Duration.zero] + retryDelays {
-            if delay > .zero { try? await Task.sleep(for: delay) }
+            // A cancelled sign-in stops here: a newer one may already be
+            // using the index.
+            if delay > .zero {
+                do { try await Task.sleep(for: delay) } catch { return }
+            }
+            if Task.isCancelled { return }
             do {
                 try await search.wipe()
+                return
+            } catch is CancellationError {
                 return
             } catch {
                 Self.wipeLogger.error("search wipe failed: \(String(describing: error), privacy: .public)")
