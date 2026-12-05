@@ -44,6 +44,8 @@ public struct ItemRow: View {
             + (caption.map { ", \($0)" } ?? "")
             + (Self.missionChipText(for: item).map { ", mission \($0)" } ?? "")
             + (item.isConsentAsk ? ", consent ask" : "")
+            + (item.integrationSource.map { ", \($0.fromLabel)" } ?? "")
+            + (item.pendingOwner && item.state == .open ? ", waiting for an agent" : "")
     }
 
     /// The row's words are plain strings (`Text(verbatim:)` and `String`
@@ -179,8 +181,18 @@ extension ItemRow {
                 .foregroundStyle(.secondary)
                 .keepsWholeOnPhone()
         }
-        if let origin { Text(origin).font(.caption2).foregroundStyle(.tertiary).lineLimit(1).shortensFirstOnPhone() }
+        if let source = item.integrationSource {
+            Label(source.fromLabel, systemImage: IntegrationIdentities.symbol)
+                .labelStyle(.tightCaption)
+                .font(.caption2).foregroundStyle(.tertiary).lineLimit(1).shortensFirstOnPhone()
+        } else if let origin {
+            Text(origin).font(.caption2).foregroundStyle(.tertiary).lineLimit(1).shortensFirstOnPhone()
+        }
     }
+
+    /// What the row says while the user's answer on an integration's
+    /// question waits for an agent to be live to take it.
+    public static let pendingOwnerLabel = "Waiting for an agent"
 
     @ViewBuilder var metaState: some View {
         #if os(macOS)
@@ -190,6 +202,8 @@ extension ItemRow {
             Text(ItemGlyph.label(.notice)).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
         } else if item.needsUser {
             Text(verbatim: "Needs you").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+        } else if item.pendingOwner && item.state == .open {
+            Text(verbatim: Self.pendingOwnerLabel).font(.caption2).foregroundStyle(.tertiary)
         } else if item.state == .closed {
             // A `nil` resolution still gets a caption — "Closed"
             // — rather than showing nothing at all, which made
@@ -231,6 +245,18 @@ extension ItemRow {
             .frame(height: 13)
     }
     #endif
+}
+
+/// A caption label whose glyph sits right beside its text, not a
+/// Label's wide gap away.
+struct TightCaptionLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 3) { configuration.icon; configuration.title }
+    }
+}
+
+extension LabelStyle where Self == TightCaptionLabelStyle {
+    static var tightCaption: TightCaptionLabelStyle { TightCaptionLabelStyle() }
 }
 
 private extension View {

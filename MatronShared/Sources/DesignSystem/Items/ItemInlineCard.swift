@@ -142,7 +142,7 @@ public struct ItemInlineCard: View {
     /// "Agent" for the bot, matching how the rest of the tracker UI
     /// refers to the two `ItemAuthor` cases.
     private var noteText: String {
-        let who = marker.by == .user ? "You" : "Agent"
+        let who = marker.by == .user ? "You" : marker.integration?.displayName ?? "Agent"
         switch marker.action {
         case .commented: return "\(who) replied on #\(marker.num) · \(marker.title)"
         case .reopened: return "\(who) reopened #\(marker.num) · \(marker.title)"

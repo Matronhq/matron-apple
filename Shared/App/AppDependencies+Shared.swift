@@ -385,6 +385,22 @@ extension AppDependencies {
         core(for: session).api
     }
 
+    /// Settings → Integrations (integration identities, switched off by
+    /// default). In a Debug build launched with
+    /// `MATRON_DEBUG_INTEGRATIONS_DEMO`, made-up integrations instead of
+    /// the journal's.
+    @MainActor func makeIntegrationsViewModel(for session: UserSession) -> IntegrationsViewModel {
+        let api = core(for: session).api
+        #if DEBUG
+        if IntegrationIdentities.isDemo {
+            // A made-up address, so screenshots show no real host.
+            return IntegrationsViewModel(api: IntegrationsDemoData(),
+                                         serverURL: URL(string: "https://journal.example.com")!)
+        }
+        #endif
+        return IntegrationsViewModel(api: api, serverURL: api.serverURL)
+    }
+
     /// New Chat surface: agent roster + `recent_folders`/`start` RPCs over
     /// the session's sync engine.
     func agentRPCService(for session: UserSession) -> any AgentRPCProviding {

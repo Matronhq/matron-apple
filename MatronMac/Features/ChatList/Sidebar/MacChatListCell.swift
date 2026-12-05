@@ -335,7 +335,7 @@ final class MacChatListCell: MacDrawnCellView {
     static func titleString(for summary: ChatSummary, isDark: Bool, primary: NSColor,
                             secondary: NSColor) -> NSAttributedString {
         let parts: [String?] = [summary.title, summary.sessionShort, summary.boxShort, summary.boxName]
-            + summary.roomBoxShorts + ["|"] + summary.roomBoxNames
+            + summary.roomBoxShorts + ["|"] + summary.roomBoxNames + [summary.isIntegrationFeed ? "feed" : nil]
         return cachedString(StringKey(kind: .title(isDark: isDark), parts: parts, colors: [primary, secondary])) {
             makeTitleString(for: summary, isDark: isDark, primary: primary, secondary: secondary)
         }
@@ -349,7 +349,19 @@ final class MacChatListCell: MacDrawnCellView {
         }
         let scheme: ColorScheme = isDark ? .dark : .light
         let letters = summary.roomBoxShorts, names = summary.roomBoxNames
-        if letters.count >= 2, letters.count == names.count {
+        if summary.isIntegrationFeed {
+            // An integration's feed: the plug stands where a box tag would.
+            if let plug = NSImage(systemSymbolName: IntegrationIdentities.symbol, accessibilityDescription: "Integration")?
+                .withSymbolConfiguration(.init(pointSize: Fonts.title.pointSize - 1, weight: .regular)
+                    .applying(.init(paletteColors: [secondary]))) {
+                let attachment = NSTextAttachment()
+                attachment.image = plug
+                attachment.bounds = NSRect(x: 0, y: Fonts.title.descender / 2, width: plug.size.width, height: plug.size.height)
+                line.append(NSAttributedString(attachment: attachment))
+                append(" ", primary)
+            }
+            append(summary.title, primary)
+        } else if letters.count >= 2, letters.count == names.count {
             for (index, (letter, name)) in zip(letters, names).enumerated() {
                 if index > 0 { append(letters.count == 2 ? "↔" : ",", secondary) }
                 append(letter, tint(for: name, scheme), Fonts.titleTag)
@@ -544,6 +556,7 @@ final class MacChatListCell: MacDrawnCellView {
         var parts = [SessionTag.accessibilityTitle(chatTitle: summary.title, boxName: summary.boxName,
                                                    sessionShort: summary.sessionShort,
                                                    roomBoxNames: summary.roomBoxNames)]
+        if summary.isIntegrationFeed { parts.append("integration feed") }
         if !summary.snippet.isEmpty { parts.append(summary.snippet) }
         if summary.unreadCount > 0 { parts.append("\(summary.unreadCount) unread") }
         if summary.needsUserCount > 0 { parts.append("\(summary.needsUserCount) needs you") }

@@ -56,8 +56,14 @@ public struct ConvoSummaryDTO: Equatable, Sendable {
     /// by a refresh that adopts it (see `refreshSummaries`): a device that
     /// mirrors everything counts unread itself.
     public let unreadCount: Int?
+    /// The journal's mark on a conversation it keeps for itself, such as
+    /// `integration:<device id>` on an integration's feed; `nil` for every
+    /// ordinary conversation and from a journal that predates the field.
+    /// Absent never clears a stored value: the journal never unmarks one.
+    public let system: String?
 
-    public init(id: String, title: String, sessionState: String, lastSeq: Int64, snippet: String, createdAt: Int64, lastTS: Int64? = nil, parentConvoID: String? = nil, agentDeviceID: Int64? = nil, participants: [Int64]? = nil, participantConvos: [String]? = nil, missionID: String? = nil, missionIDKnown: Bool = false, missionCount: Int? = nil, archivedAt: Int64? = nil, unreadCount: Int? = nil) {
+    public init(id: String, title: String, sessionState: String, lastSeq: Int64, snippet: String, createdAt: Int64, lastTS: Int64? = nil, parentConvoID: String? = nil, agentDeviceID: Int64? = nil, participants: [Int64]? = nil, participantConvos: [String]? = nil, missionID: String? = nil, missionIDKnown: Bool = false, missionCount: Int? = nil, archivedAt: Int64? = nil, unreadCount: Int? = nil, system: String? = nil) {
+        self.system = system
         self.archivedAt = archivedAt
         self.unreadCount = unreadCount
         self.id = id
@@ -143,6 +149,13 @@ public struct ConversationRecord: Codable, FetchableRecord, PersistableRecord, E
     /// Its row stays; opening it pages the history back from the journal.
     /// Cleared by an unarchive, so a later archive purges again.
     public var historyPurgedAt: Int64? = nil
+    /// The journal's `system` mark (see `ConvoSummaryDTO.system`), or nil.
+    public var system: String? = nil
+
+    /// Whether this is an integration's feed: the journal's own read-only
+    /// conversation an integration posts into. False with integration
+    /// identities switched off.
+    public var isIntegrationFeed: Bool { IntegrationIdentities.isFeed(system: system) }
 
     /// Whether the conversation is archived.
     public var isArchived: Bool { archivedAt != nil }
@@ -193,6 +206,7 @@ public struct ConversationRecord: Codable, FetchableRecord, PersistableRecord, E
         case participantConvos = "participant_convos"
         case archivedAt = "archived_at"
         case historyPurgedAt = "history_purged_at"
+        case system
     }
 }
 
@@ -1111,6 +1125,19 @@ public final class JournalStore: @unchecked Sendable {
             try Self.addColumnIfMissing(db, table: "item", column: "chosen_actions_json", .text)
             try db.execute(sql: "DELETE FROM meta WHERE key = 'items_watermark_all' OR key LIKE 'items_watermark_convo_%'")
         }
+        // Integration identities: the integration that filed an item (its
+        // `source` tag) and whether a user's answer on it waits for an
+        // agent. Additive and nullable. No journal sends either yet, so no
+        // cached row can be missing them and the watermarks stay.
+        // The journal's `system` mark on a conversation (an integration's
+        // feed). Additive and nullable; no journal sends it yet.
+        migrator.registerMigration("conversation_system") { db in
+            try Self.addColumnIfMissing(db, table: "conversation", column: "system", .text)
+        }
+        migrator.registerMigration("item_integration_source") { db in
+            try Self.addColumnIfMissing(db, table: "item", column: "source_json", .text)
+            try Self.addColumnIfMissing(db, table: "item", column: "pending_owner", .boolean)
+        }
         return migrator
     }
 
@@ -1537,6 +1564,7 @@ public final class JournalStore: @unchecked Sendable {
             if c.missionIDKnown { existing.missionID = c.missionID }
             if let count = c.missionCount { existing.missionCount = count }
             if adoptUnread, let unread = c.unreadCount { existing.unreadCount = unread }
+            if let system = c.system { existing.system = system }
             try existing.updateChanges(db, from: original)
             return existing
         } else {
@@ -1555,7 +1583,8 @@ public final class JournalStore: @unchecked Sendable {
                 // existing row's archive state is the archive feed's alone
                 // (`ArchiveSync`): a snapshot fetched before an Archive the
                 // user just tapped would otherwise put the row back.
-                archivedAt: c.archivedAt
+                archivedAt: c.archivedAt,
+                system: c.system
             )
             try record.insert(db)
             return record

@@ -324,6 +324,9 @@ struct ChatView: View {
     /// a room's header shows the same colored `A↔B` tag as its row.
     var roomBoxNames: [String] = []
     var roomBoxShorts: [String] = []
+    /// An integration's feed (ChatSummary.isIntegrationFeed): read-only,
+    /// so the composer gives way to `IntegrationFeedFooter`.
+    var isIntegrationFeed: Bool = false
     /// Vends what the rooms sheet shows for a conversation id: an
     /// agent-chat room, or a subagent opened from a room's timeline.
     /// `nil` (previews, tests) leaves the chip without a sheet.
@@ -505,7 +508,11 @@ struct ChatView: View {
             } else {
                 uikitTimeline
             }
-            ComposerView(viewModel: composerVM, voiceNoteTitle: headerTitle)
+            if isIntegrationFeed {
+                IntegrationFeedFooter()
+            } else {
+                ComposerView(viewModel: composerVM, voiceNoteTitle: headerTitle)
+            }
         }
     }
 

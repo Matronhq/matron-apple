@@ -273,10 +273,21 @@ final class MacItemRowCell: MacDrawnCellView {
     enum CaptionPart: Equatable {
         case consent
         case origin(String)
+        /// "from GitHub", with the plug: an integration filed the item.
+        case integration(String)
         case mission(String)
         case status(String, Status)
         case comments(String)
         case num(String)
+
+        /// The origin, the one part that gives up its width when the
+        /// line is too long.
+        var shortensFirst: Bool {
+            switch self {
+            case .origin, .integration: true
+            default: false
+            }
+        }
     }
 
     enum Status: Equatable {
@@ -316,12 +327,18 @@ final class MacItemRowCell: MacDrawnCellView {
     static func captionParts(for item: TrackerItem, origin: String?, closedCaption: String?) -> [CaptionPart] {
         var parts: [CaptionPart] = []
         if item.isConsentAsk { parts.append(.consent) }
-        if let origin { parts.append(.origin(origin)) }
+        if let source = item.integrationSource {
+            parts.append(.integration(source.fromLabel))
+        } else if let origin {
+            parts.append(.origin(origin))
+        }
         if let chip = ItemRow.missionChipText(for: item) { parts.append(.mission(chip)) }
         if item.needsUser && item.kind == .notice {
             parts.append(.status(ItemGlyph.label(.notice), .notice))
         } else if item.needsUser {
             parts.append(.status("Needs you", .needsYou))
+        } else if item.pendingOwner && item.state == .open {
+            parts.append(.status(ItemRow.pendingOwnerLabel, .quiet))
         } else if item.state == .closed {
             parts.append(.status(closedCaption ?? item.resolution.map(ItemGlyph.label) ?? "Closed", .quiet))
         } else if let closedCaption {
@@ -384,14 +401,14 @@ final class MacItemRowCell: MacDrawnCellView {
         let widths: [CGFloat] = parts.map { Self.width(of: $0) }
         var fixed: CGFloat = Metrics.captionSpacing * CGFloat(max(0, parts.count - 1))
         for (part, partWidth) in zip(parts, widths) {
-            if case .origin = part { continue }
+            if part.shortensFirst { continue }
             fixed += partWidth
         }
         var x = textLeft
         var caption: [CaptionFrame] = []
         for (part, partWidth) in zip(parts, widths) {
             var w = partWidth
-            if case .origin = part { w = min(partWidth, max(0, textWidth - fixed)) }
+            if part.shortensFirst { w = min(partWidth, max(0, textWidth - fixed)) }
             caption.append(CaptionFrame(part: part, frame: NSRect(x: x, y: y, width: w, height: lineHeight)))
             x += w + Metrics.captionSpacing
         }
@@ -560,6 +577,7 @@ final class MacItemRowCell: MacDrawnCellView {
     static let consentImage = symbol("hand.raised", pointSize: 10, weight: .semibold)
     static let missionImage = symbol(MissionGlyph.symbol(), pointSize: 10)
     static let commentsImage = symbol("bubble.left", pointSize: 10)
+    static let integrationImage = symbol(IntegrationIdentities.symbol, pointSize: 10)
     static let photoImage = symbol("photo", pointSize: 13)
 
     static func glyphTint(_ kind: ItemKind) -> NSColor {
@@ -576,6 +594,7 @@ final class MacItemRowCell: MacDrawnCellView {
         case .consent: consentImage
         case .mission: missionImage
         case .comments: commentsImage
+        case .integration: integrationImage
         case .origin, .status, .num: nil
         }
     }
@@ -583,7 +602,7 @@ final class MacItemRowCell: MacDrawnCellView {
     private static func text(of part: CaptionPart, color: NSColor) -> NSAttributedString {
         switch part {
         case .consent: captionString("Consent", font: Fonts.captionStrong, color: color)
-        case .origin(let text): captionString(text, color: color)
+        case .origin(let text), .integration(let text): captionString(text, color: color)
         case .mission(let text): captionString(text, font: Fonts.captionDigits, color: color)
         case .status(let text, let status):
             captionString(text, font: status == .quiet ? Fonts.caption : Fonts.captionStrong, color: color)
@@ -601,13 +620,17 @@ final class MacItemRowCell: MacDrawnCellView {
     /// The width an icon takes on the caption line: a label's fixed slot,
     /// or the comment glyph's own width.
     private static func iconSlot(_ icon: NSImage, of part: CaptionPart) -> CGFloat {
-        if case .comments = part { return ceil(icon.size.width) }
-        return Metrics.labelIconSlot
+        switch part {
+        case .comments, .integration: return ceil(icon.size.width)
+        default: return Metrics.labelIconSlot
+        }
     }
 
     private static func iconSpacing(of part: CaptionPart) -> CGFloat {
-        if case .comments = part { return Metrics.commentsIconSpacing }
-        return Metrics.labelIconSpacing
+        switch part {
+        case .comments, .integration: return Metrics.commentsIconSpacing
+        default: return Metrics.labelIconSpacing
+        }
     }
 
     // MARK: Drawing
@@ -661,6 +684,12 @@ final class MacItemRowCell: MacDrawnCellView {
     }
 
     private func drawCaption(_ part: CaptionPart, in frame: NSRect, color: NSColor) {
+        // A part squeezed to nothing draws nothing, icon included: a
+        // shortened origin must not spill over the next part.
+        guard frame.width > 0 else { return }
+        if let icon = Self.icon(of: part), frame.width < Self.iconSlot(icon, of: part) + Self.iconSpacing(of: part) {
+            return
+        }
         var textFrame = frame
         if let icon = Self.icon(of: part) {
             let side = Self.iconSlot(icon, of: part)
@@ -709,7 +738,10 @@ final class MacItemRowCell: MacDrawnCellView {
 
     static func accessibilityLabel(for item: TrackerItem, origin: String?, isClosedTab: Bool, now: Date) -> String {
         let caption = isClosedTab ? ItemGlyph.closedCaption(item, at: item.closedSortDate, now: now) : nil
-        return ItemRow.accessibilityLabel(for: item, caption: caption) + (origin.map { ", \($0)" } ?? "")
+        // An integration's item says "from GitHub" in place of its origin,
+        // as its caption does.
+        let spokenOrigin = item.integrationSource == nil ? origin : nil
+        return ItemRow.accessibilityLabel(for: item, caption: caption) + (spokenOrigin.map { ", \($0)" } ?? "")
     }
 }
 

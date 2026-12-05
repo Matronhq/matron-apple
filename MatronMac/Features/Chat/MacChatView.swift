@@ -248,6 +248,9 @@ struct MacChatView: View {
     var boxShort: String? = nil
     var roomBoxNames: [String] = []
     var roomBoxShorts: [String] = []
+    /// An integration's feed (ChatSummary.isIntegrationFeed): read-only,
+    /// so the composer gives way to `IntegrationFeedFooter`.
+    var isIntegrationFeed: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -805,7 +808,11 @@ struct MacChatView: View {
 
             // The composer spans the full pane width — only message bubbles
             // carry the readable cap.
-            MacComposerView(viewModel: composerVM, voiceNoteTitle: chatTitle)
+            if isIntegrationFeed {
+                IntegrationFeedFooter()
+            } else {
+                MacComposerView(viewModel: composerVM, voiceNoteTitle: chatTitle)
+            }
         }
         // matron-web's cream timeline gradient behind the whole chat
         // column — bubbles and the composer material share the warm ground.
@@ -820,7 +827,8 @@ struct MacChatView: View {
             delegate: ComposerDropDelegate(
                 composer: composerVM,
                 isTargeted: $isDropTargeted,
-                activity: dragActivity
+                activity: dragActivity,
+                acceptsDrops: !isIntegrationFeed
             )
         )
         // WhatsApp-style hover affordance: dashed border + "Drop here to
