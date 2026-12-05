@@ -123,13 +123,21 @@ final class IntegrationsViewModelTests: XCTestCase {
         XCTAssertNil(Integration(json: ["id": 80, "display_name": "No slug"]))
     }
 
-    func testRemoveIsOnlyForRevokedOnesAndKeepsTheHistory() async throws {
+    func testRemovingALiveOneRevokesItFirst() async throws {
         let model = model()
         await model.load()
         let live = try XCTUnwrap(model.live.first)
-        let refused = await model.remove(live)
-        XCTAssertFalse(refused)
-        XCTAssertEqual(model.errorMessage, IntegrationError.live.localizedDescription)
+        let done = await model.remove(live)
+        XCTAssertTrue(done)
+        XCTAssertNil(model.errorMessage)
+        let removed = try XCTUnwrap(model.integration(id: live.id))
+        XCTAssertTrue(removed.isRevoked && removed.isRemoved)
+        XCTAssertFalse(model.live.contains { $0.id == live.id })
+    }
+
+    func testRemovingARevokedOneKeepsTheHistory() async throws {
+        let model = model()
+        await model.load()
         let revoked = try XCTUnwrap(model.revoked.first)
         let removed = await model.remove(revoked)
         XCTAssertTrue(removed)

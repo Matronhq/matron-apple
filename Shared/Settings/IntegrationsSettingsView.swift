@@ -20,9 +20,8 @@ enum IntegrationsText {
         + "whenever an integration is allowed to ask them."
     static let tokenOnce = "Copy the token now. Matron shows it only once; if you lose it, rotate it."
     static let rotateConfirm = "The old token stops working at once. Anything using it must get the new one."
-    static let revokeConfirm = "Its token stops working at once. Its feed and the items it filed stay."
-    static let removeConfirm = "Its open notices and questions are cancelled, its feed is archived and its slug is "
-        + "freed. Items it filed keep its name, and its change history stays."
+    static let removeConfirm = "Its token stops working at once. Its open notices and questions are cancelled, "
+        + "its feed is archived and its slug is freed. Items it filed keep its name, and its change history stays."
 }
 
 /// Copies to the clipboard on either platform.
@@ -195,14 +194,13 @@ struct IntegrationRow: View {
     }
 }
 
-/// One integration: rename, scopes, quiet, rotate the token, revoke, and
+/// One integration: rename, scopes, quiet, rotate the token, remove, and
 /// its two logs.
 struct IntegrationDetailView: View {
     @Bindable var model: IntegrationsViewModel
     let id: Integration.ID
     @State private var name = ""
     @State private var confirmRotate = false
-    @State private var confirmRevoke = false
     @State private var confirmRemove = false
 
     var body: some View {
@@ -298,16 +296,17 @@ struct IntegrationDetailView: View {
                 Section {
                     Button("Rotate Token…") { confirmRotate = true }
                         .disabled(model.isWorking)
-                    Button("Revoke…", role: .destructive) { confirmRevoke = true }
-                        .disabled(model.isWorking)
                 }
-            } else if !integration.isRemoved {
+            }
+            // One step: Remove revokes a live integration and removes it.
+            // (Revoked ones come from the journal's command line.)
+            if !integration.isRemoved {
                 Section {
                     Button("Remove…", role: .destructive) { confirmRemove = true }
                         .disabled(model.isWorking)
                         .accessibilityIdentifier("integration.remove")
                 } footer: {
-                    Text("Removing frees its slug and archives its feed. Its change history stays.")
+                    Text("Removing stops its token, frees its slug and archives its feed. Its change history stays.")
                 }
             }
         }
@@ -325,12 +324,6 @@ struct IntegrationDetailView: View {
             Button("Rotate Token") { Task { await model.rotate(integration) } }
         } message: {
             Text(IntegrationsText.rotateConfirm)
-        }
-        .confirmationDialog("Revoke \(integration.displayName)?", isPresented: $confirmRevoke,
-                            titleVisibility: .visible) {
-            Button("Revoke", role: .destructive) { Task { await model.revoke(integration) } }
-        } message: {
-            Text(IntegrationsText.revokeConfirm)
         }
         .confirmationDialog("Remove \(integration.displayName)?", isPresented: $confirmRemove,
                             titleVisibility: .visible) {
