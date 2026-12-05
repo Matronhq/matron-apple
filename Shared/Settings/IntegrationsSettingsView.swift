@@ -79,15 +79,16 @@ struct IntegrationsSettingsView: View {
                         }
                     }
                 }
+                // Removed ones fold into one row: all that is left of
+                // each is its change history, rarely wanted.
                 if !model.removed.isEmpty {
                     Section {
-                        ForEach(model.removed) { integration in
-                            link(integration)
+                        NavigationLink {
+                            RemovedIntegrationsView(model: model)
+                        } label: {
+                            LabeledContent("Removed integrations", value: "\(model.removed.count)")
                         }
-                    } header: {
-                        Text("Removed")
-                    } footer: {
-                        Text("Only their change history is kept.")
+                        .accessibilityIdentifier("integrations.removed")
                     }
                 }
             }
@@ -110,6 +111,34 @@ struct IntegrationsSettingsView: View {
             IntegrationRow(integration: integration)
         }
         .accessibilityIdentifier("integrations.row.\(integration.slug.isEmpty ? String(integration.id) : integration.slug)")
+    }
+}
+
+/// The removed integrations, folded out of the main list. Each opens to
+/// its change history, the only thing the journal keeps of it.
+struct RemovedIntegrationsView: View {
+    @Bindable var model: IntegrationsViewModel
+
+    var body: some View {
+        Form {
+            Section {
+                if model.removed.isEmpty {
+                    Text("No removed integrations.").foregroundStyle(.secondary)
+                }
+                ForEach(model.removed) { integration in
+                    NavigationLink {
+                        IntegrationDetailView(model: model, id: integration.id)
+                    } label: {
+                        IntegrationRow(integration: integration)
+                    }
+                    .accessibilityIdentifier("integrations.row.\(integration.id)")
+                }
+            } footer: {
+                Text("Only their change history is kept.")
+            }
+        }
+        .formStyle(.grouped)
+        .navigationTitle("Removed Integrations")
     }
 }
 
