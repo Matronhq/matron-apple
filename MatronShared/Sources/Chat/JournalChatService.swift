@@ -169,10 +169,11 @@ public final class JournalChatService: ChatService, @unchecked Sendable {
         // The bridge bakes a `[bc] ` session short into earned titles —
         // peel it off so rows show the clean title and restyle the short
         // as part of the leading `A:bc` tag.
-        let (sessionShort, cleanTitle) = SessionTag.splitTitle(record.title)
-        // An integration's feed is never a box's: no box or room tag, in
-        // the list or the chat's header, whatever the row last recorded.
+        // An integration's feed is never a box's or a session's: no box,
+        // room or session tag, in the list or the chat's header, whatever
+        // the row last recorded. Its title is the integration's name.
         let isFeed = record.isIntegrationFeed
+        let (sessionShort, cleanTitle) = isFeed ? (nil, record.title) : SessionTag.splitTitle(record.title)
         let boxName = isFeed ? nil : Self.boxName(for: record, boxNames: boxNames)
         let roomTags = isFeed ? [] : Self.roomTags(for: record, boxNames: boxNames, boxLetters: boxLetters)
         return ChatSummary(
