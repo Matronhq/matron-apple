@@ -198,8 +198,10 @@ struct IntegrationDetailView: View {
                     LabeledContent("Slug") { Text(verbatim: integration.slug).font(.body.monospaced()).textSelection(.enabled) }
                     LabeledContent("Last write", value: integration.lastWriteAt.map { IntegrationRow.relative($0) } ?? "Never")
                     LabeledContent("Writes today", value: "\(integration.writesToday)")
-                    if let revoked = integration.revokedAt, IntegrationRow.isKnown(revoked) {
-                        LabeledContent("Revoked", value: IntegrationRow.relative(revoked))
+                    // "Revoked 1 wk. ago", or just "Revoked" when the journal
+                    // sent the flag without a time.
+                    if integration.isRevoked {
+                        LabeledContent("Status", value: IntegrationRow.activity(integration))
                     }
                 }
             }
@@ -255,6 +257,9 @@ struct IntegrationDetailView: View {
                     LabeledContent("Changes", value: "\(model.changes[id]?.count ?? 0)")
                 }
             }
+            // A rotated token is shown by this screen, so it stays on top
+            // until the rotation answers.
+            .disabled(model.isWorking)
             if !integration.isRevoked {
                 Section {
                     Button("Rotate Token…") { confirmRotate = true }
@@ -265,6 +270,9 @@ struct IntegrationDetailView: View {
             }
         }
         .formStyle(.grouped)
+        // Stay until a rotation answers: the token it brings is shown by
+        // this screen's sheet, and nowhere else.
+        .navigationBarBackButtonHidden(model.isWorking)
         // The rotated token, once. Presented here, where Rotate was tapped:
         // a sheet asked for by a screen that is not on top can be dropped.
         .sheet(item: $model.shownToken) { minted in
@@ -363,7 +371,10 @@ struct AddIntegrationSheet: View {
             #endif
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
+                    // Not while Create is on its way: its token is shown
+                    // once, by this sheet.
                     Button("Cancel") { isPresented = false }
+                        .disabled(model.isWorking)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create") {
@@ -374,6 +385,7 @@ struct AddIntegrationSheet: View {
                 }
             }
         }
+        .interactiveDismissDisabled(model.isWorking)
         #if os(macOS)
         .frame(minWidth: 460, minHeight: 440)
         #endif
