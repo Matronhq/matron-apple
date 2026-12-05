@@ -84,10 +84,11 @@ public struct IntegrationSource: Codable, Hashable, Sendable {
 
     enum CodingKeys: String, CodingKey { case slug, displayName = "display_name" }
 
-    /// The tag in `json`, when it is an integration's and the switch is on.
+    /// The tag in `json`, when it is an integration's. Decoded and cached
+    /// whatever the switch says, so turning it on later shows labels on
+    /// items fetched while it was off; the models' getters apply the switch.
     public init?(json: Any?) {
-        guard IntegrationIdentities.isEnabled,
-              let obj = json as? [String: Any], obj["type"] as? String == "integration",
+        guard let obj = json as? [String: Any], obj["type"] as? String == "integration",
               let raw = obj["display_name"] as? String else { return nil }
         let name = Self.cleanDisplayName(raw)
         guard !name.isEmpty else { return nil }

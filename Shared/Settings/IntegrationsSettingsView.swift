@@ -81,11 +81,8 @@ struct IntegrationsSettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle(IntegrationsText.title)
-        .sheet(isPresented: $adding) {
+        .sheet(isPresented: $adding, onDismiss: { model.dismissToken() }) {
             AddIntegrationSheet(model: model, isPresented: $adding)
-        }
-        .sheet(item: $model.shownToken) { minted in
-            IntegrationTokenSheet(minted: minted, curl: model.curlExample) { model.dismissToken() }
         }
         .task { await model.load() }
         .refreshable { await model.load() }
@@ -237,6 +234,11 @@ struct IntegrationDetailView: View {
             }
         }
         .formStyle(.grouped)
+        // The rotated token, once. Presented here, where Rotate was tapped:
+        // a sheet asked for by a screen that is not on top can be dropped.
+        .sheet(item: $model.shownToken) { minted in
+            IntegrationTokenSheet(minted: minted, curl: model.curlExample) { model.dismissToken() }
+        }
         .confirmationDialog("Rotate the token for \(integration.displayName)?", isPresented: $confirmRotate,
                             titleVisibility: .visible) {
             Button("Rotate Token") { Task { await model.rotate(integration) } }
@@ -272,6 +274,20 @@ struct AddIntegrationSheet: View {
     @State private var scopes = Set(IntegrationScope.defaults)
 
     var body: some View {
+        // After Create, the same sheet turns into the token, shown once:
+        // closing it and opening a second sheet in the same update can
+        // drop the second, and the token with it.
+        if let minted = model.shownToken {
+            IntegrationTokenSheet(minted: minted, curl: model.curlExample) {
+                model.dismissToken()
+                isPresented = false
+            }
+        } else {
+            form
+        }
+    }
+
+    private var form: some View {
         NavigationStack {
             Form {
                 if let error = model.errorMessage {
@@ -320,7 +336,7 @@ struct AddIntegrationSheet: View {
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("Create") {
-                        Task { if await model.create(name: name, slug: slug, scopes: scopes) { isPresented = false } }
+                        Task { await model.create(name: name, slug: slug, scopes: scopes) }
                     }
                     .disabled(model.isWorking || IntegrationSource.cleanDisplayName(name).isEmpty
                               || !IntegrationSlug.isValid(slug))

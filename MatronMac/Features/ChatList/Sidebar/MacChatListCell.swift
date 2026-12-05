@@ -556,6 +556,7 @@ final class MacChatListCell: MacDrawnCellView {
         var parts = [SessionTag.accessibilityTitle(chatTitle: summary.title, boxName: summary.boxName,
                                                    sessionShort: summary.sessionShort,
                                                    roomBoxNames: summary.roomBoxNames)]
+        if summary.isIntegrationFeed { parts.append("integration feed") }
         if !summary.snippet.isEmpty { parts.append(summary.snippet) }
         if summary.unreadCount > 0 { parts.append("\(summary.unreadCount) unread") }
         if summary.needsUserCount > 0 { parts.append("\(summary.needsUserCount) needs you") }

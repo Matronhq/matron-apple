@@ -148,8 +148,8 @@ public struct ItemRecord: Codable, FetchableRecord, PersistableRecord, Equatable
         subjectJson = i.subject.map { enc($0) }
         multiSelect = i.multiSelect ? true : nil
         chosenActionsJson = i.chosenActions.count > 1 || i.chosenActions.first != i.chosenAction ? enc(i.chosenActions) : nil
-        sourceJson = i.integrationSource.map { enc($0) }
-        pendingOwner = i.pendingOwner ? true : nil
+        sourceJson = i.storedIntegrationSource.map { enc($0) }
+        pendingOwner = i.storedPendingOwner ? true : nil
     }
 
     public var item: TrackerItem {
@@ -207,7 +207,7 @@ public struct ItemCommentRecord: Codable, FetchableRecord, PersistableRecord, Eq
             || c.deviceName != nil || c.convoID != nil || c.convoTitle != nil
             || c.contributor != nil || c.attribution != nil || c.replaces != nil
             || c.stepUp || c.subject != nil || c.signedKeyID != nil
-            || c.multiSelect || !c.selected.isEmpty || c.integrationSource != nil || c.chosenActions != (c.chosenAction.map { [$0] } ?? []) {
+            || c.multiSelect || !c.selected.isEmpty || c.storedIntegrationSource != nil || c.chosenActions != (c.chosenAction.map { [$0] } ?? []) {
             let snap = { (s: TrackerItem.StatusSnapshot?) in s.map { Snap(state: $0.state?.rawValue, resolution: $0.resolution?.rawValue, awaiting: $0.awaiting?.rawValue) } }
             metaJson = enc(Meta(from: snap(c.statusFrom), to: snap(c.statusTo), action: c.action,
                                 actions: c.actions.isEmpty ? nil : c.actions, chosenAction: c.chosenAction, replyTo: c.replyTo,
@@ -217,7 +217,7 @@ public struct ItemCommentRecord: Codable, FetchableRecord, PersistableRecord, Eq
                                 multiSelect: c.multiSelect ? true : nil,
                                 chosenActions: c.chosenActions == (c.chosenAction.map { [$0] } ?? []) ? nil : c.chosenActions,
                                 selected: c.selected.isEmpty ? nil : c.selected,
-                                source: c.integrationSource))
+                                source: c.storedIntegrationSource))
         } else { metaJson = nil }
     }
 

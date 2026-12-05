@@ -58,7 +58,7 @@ public struct ItemMarkerEvent: Equatable, Sendable {
                 awaiting: ItemAwaiting? = nil, resolution: ItemResolution? = nil, comment: Comment? = nil,
                 consent: String? = nil, consentAsk: String? = nil, consentOutcome: String? = nil,
                 decidedBy: String? = nil, integration: IntegrationSource? = nil) {
-        self.integration = by == .agent ? integration : nil
+        self.integration = by == .agent && IntegrationIdentities.isEnabled ? integration : nil
         self.itemID = itemID; self.num = num; self.kind = kind; self.title = title; self.action = action
         self.by = by; self.awaiting = awaiting; self.resolution = resolution; self.comment = comment
         self.consent = consent; self.consentAsk = consentAsk; self.consentOutcome = consentOutcome

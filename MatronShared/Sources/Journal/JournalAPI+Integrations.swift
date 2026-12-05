@@ -44,10 +44,14 @@ public enum IntegrationError: LocalizedError, Equatable {
 }
 
 extension JournalAPI: IntegrationsProviding {
-    static func integrationError(status: Int, data: Data) -> Error {
+    /// `listRoute`: the call is `GET /integrations`, where a 404 means the
+    /// journal has no integrations routes at all. Anywhere else a 404 is
+    /// that integration or its log missing.
+    static func integrationError(status: Int, data: Data, listRoute: Bool = false) -> Error {
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         switch (status, obj?["error"] as? String) {
-        case (403, "integrations_disabled"), (404, _): return IntegrationError.disabled
+        case (403, "integrations_disabled"): return IntegrationError.disabled
+        case (404, _) where listRoute: return IntegrationError.disabled
         case (400, "display_name_invalid"): return IntegrationError.nameInvalid
         case (409, "slug_taken"): return IntegrationError.slugTaken
         case (409, "integration_revoked"): return IntegrationError.revoked
@@ -56,10 +60,10 @@ extension JournalAPI: IntegrationsProviding {
     }
 
     private func integrationsRequest(_ path: String, method: String = "GET", body: [String: Any]? = nil,
-                                     query: [URLQueryItem] = []) async throws -> [String: Any] {
+                                     query: [URLQueryItem] = [], listRoute: Bool = false) async throws -> [String: Any] {
         let (data, response) = try await rawRequest(path: path, method: method, body: body, query: query)
         guard (200..<300).contains(response.statusCode) else {
-            throw Self.integrationError(status: response.statusCode, data: data)
+            throw Self.integrationError(status: response.statusCode, data: data, listRoute: listRoute)
         }
         guard let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             throw JournalAPIError.transport("non-JSON response for \(path)")
@@ -83,7 +87,7 @@ extension JournalAPI: IntegrationsProviding {
     }
 
     public func listIntegrations() async throws -> [Integration] {
-        let obj = try await integrationsRequest("/integrations")
+        let obj = try await integrationsRequest("/integrations", listRoute: true)
         return (obj["integrations"] as? [[String: Any]] ?? []).compactMap(Integration.init(json:))
     }
 

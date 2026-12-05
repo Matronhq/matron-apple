@@ -418,8 +418,14 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
     public var handover: ItemHandover? { storage.fields.handover }
     public var contributor: Contributor? { storage.fields.contributor }
     public var deviceName: String? { storage.fields.deviceName }
-    public var integrationSource: IntegrationSource? { storage.fields.integrationSource }
-    public var pendingOwner: Bool { storage.fields.pendingOwner }
+    /// The integration that filed the item; `nil` with the switch off.
+    public var integrationSource: IntegrationSource? {
+        IntegrationIdentities.isEnabled ? storage.fields.integrationSource : nil
+    }
+    public var pendingOwner: Bool { IntegrationIdentities.isEnabled && storage.fields.pendingOwner }
+    /// What the journal sent, whatever the switch says: what the cache keeps.
+    public var storedIntegrationSource: IntegrationSource? { storage.fields.integrationSource }
+    public var storedPendingOwner: Bool { storage.fields.pendingOwner }
 
     public init(id: String, num: Int, kind: ItemKind, state: ItemState = .open, resolution: ItemResolution? = nil,
                 awaiting: ItemAwaiting? = nil, rank: Double = 1024, title: String, body: String = "",
@@ -447,8 +453,7 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
                 return t.isEmpty ? nil : t
             },
             stepUp: stepUp, subject: subject, consentKind: consentKind,
-            integrationSource: IntegrationIdentities.isEnabled ? integrationSource : nil,
-            pendingOwner: IntegrationIdentities.isEnabled && pendingOwner))
+            integrationSource: integrationSource, pendingOwner: pendingOwner))
     }
 
     public static func == (lhs: TrackerItem, rhs: TrackerItem) -> Bool {
@@ -663,7 +668,11 @@ public struct TrackerComment: Identifiable, Equatable, Hashable, Sendable {
     /// the user, an agent or another person wrote — the user's tap on a
     /// button an integration labelled included — and whenever integration
     /// identities are switched off.
-    public let integrationSource: IntegrationSource?
+    public var integrationSource: IntegrationSource? {
+        IntegrationIdentities.isEnabled ? storedIntegrationSource : nil
+    }
+    /// What the journal sent, whatever the switch says: what the cache keeps.
+    public let storedIntegrationSource: IntegrationSource?
 
     public init(id: String, itemID: String, author: ItemAuthor, deviceID: Int64 = 0, kind: Kind = .comment,
                 body: String, attachments: [TrackerAttachment] = [], statusFrom: TrackerItem.StatusSnapshot? = nil,
@@ -674,7 +683,7 @@ public struct TrackerComment: Identifiable, Equatable, Hashable, Sendable {
                 stepUp: Bool = false, subject: [String: String]? = nil, signedKeyID: String? = nil,
                 multiSelect: Bool = false, chosenActions: [String]? = nil, selected: [String] = [],
                 integrationSource: IntegrationSource? = nil) {
-        self.integrationSource = IntegrationIdentities.isEnabled ? integrationSource : nil
+        self.storedIntegrationSource = integrationSource
         self.multiSelect = multiSelect
         self.chosenActions = chosenActions ?? chosenAction.map { [$0] } ?? []
         self.selected = selected

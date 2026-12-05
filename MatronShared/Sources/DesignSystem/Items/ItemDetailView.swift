@@ -1421,7 +1421,7 @@ public struct ItemDetailView: View {
     /// a body it already renders separately.
     public static func statusLine(_ c: TrackerComment) -> String? {
         // Another person's close or reopen is named as theirs.
-        let who = c.personAttribution ?? (c.author == .user ? "You" : "Agent")
+        let who = c.integrationSource?.displayName ?? c.personAttribution ?? (c.author == .user ? "You" : "Agent")
         guard let to = c.statusTo else { return "\(who) updated the item" }
         if to.state == .closed {
             return "\(who) closed this" + (to.resolution.map { " as \(ItemGlyph.label($0).lowercased())" } ?? "")

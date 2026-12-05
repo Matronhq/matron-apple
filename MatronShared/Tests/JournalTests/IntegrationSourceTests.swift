@@ -141,3 +141,34 @@ final class IntegrationMarkerTests: XCTestCase {
         XCTAssertEqual(filed.integration?.displayName, "GitHub")
     }
 }
+
+final class IntegrationSwitchTests: XCTestCase {
+    func testItemsCachedWhileOffShowTheirLabelsOnceOn() throws {
+        let was = IntegrationIdentities.isEnabled
+        defer { IntegrationIdentities.isEnabled = was }
+        IntegrationIdentities.isEnabled = false
+        let store = try JournalStore(databaseURL: nil, ownSender: "user:alice")
+        let json: [String: Any] = [
+            "id": "it_1", "num": 12, "kind": "question", "state": "open", "title": "Deploy?",
+            "origin_convo_id": "feed1", "created_by": "agent", "pending_owner": true,
+            "created_at": 1_700_000_000_000, "updated_at": 1_700_000_001_000,
+            "source": ["type": "integration", "slug": "github", "display_name": "GitHub"],
+        ]
+        try store.upsertItems([try XCTUnwrap(TrackerItem(json: json))])
+        XCTAssertNil(try store.item(id: "it_1")?.integrationSource)
+        IntegrationIdentities.isEnabled = true
+        let cached = try XCTUnwrap(store.item(id: "it_1"))
+        XCTAssertEqual(cached.integrationSource?.displayName, "GitHub")
+        XCTAssertTrue(cached.pendingOwner)
+    }
+}
+
+final class IntegrationsErrorTests: XCTestCase {
+    func testA404IsTheFeatureOffOnlyOnTheList() {
+        let data = Data("{}".utf8)
+        XCTAssertEqual(JournalAPI.integrationError(status: 404, data: data, listRoute: true) as? IntegrationError, .disabled)
+        XCTAssertNil(JournalAPI.integrationError(status: 404, data: data) as? IntegrationError)
+        let off = Data(#"{"error":"integrations_disabled"}"#.utf8)
+        XCTAssertEqual(JournalAPI.integrationError(status: 403, data: off) as? IntegrationError, .disabled)
+    }
+}

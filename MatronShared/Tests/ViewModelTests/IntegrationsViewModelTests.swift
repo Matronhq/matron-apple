@@ -95,3 +95,4 @@ final class IntegrationsViewModelTests: XCTestCase {
         XCTAssertFalse(integration.isRevoked)
     }
 }
+

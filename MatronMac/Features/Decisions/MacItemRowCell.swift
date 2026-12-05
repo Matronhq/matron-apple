@@ -684,6 +684,12 @@ final class MacItemRowCell: MacDrawnCellView {
     }
 
     private func drawCaption(_ part: CaptionPart, in frame: NSRect, color: NSColor) {
+        // A part squeezed to nothing draws nothing, icon included: a
+        // shortened origin must not spill over the next part.
+        guard frame.width > 0 else { return }
+        if let icon = Self.icon(of: part), frame.width < Self.iconSlot(icon, of: part) + Self.iconSpacing(of: part) {
+            return
+        }
         var textFrame = frame
         if let icon = Self.icon(of: part) {
             let side = Self.iconSlot(icon, of: part)
@@ -732,7 +738,10 @@ final class MacItemRowCell: MacDrawnCellView {
 
     static func accessibilityLabel(for item: TrackerItem, origin: String?, isClosedTab: Bool, now: Date) -> String {
         let caption = isClosedTab ? ItemGlyph.closedCaption(item, at: item.closedSortDate, now: now) : nil
-        return ItemRow.accessibilityLabel(for: item, caption: caption) + (origin.map { ", \($0)" } ?? "")
+        // An integration's item says "from GitHub" in place of its origin,
+        // as its caption does.
+        let spokenOrigin = item.integrationSource == nil ? origin : nil
+        return ItemRow.accessibilityLabel(for: item, caption: caption) + (spokenOrigin.map { ", \($0)" } ?? "")
     }
 }
 

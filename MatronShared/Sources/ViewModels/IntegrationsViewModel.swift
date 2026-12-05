@@ -25,6 +25,9 @@ public final class IntegrationsViewModel {
 
     public let serverURL: URL
     private let api: any IntegrationsProviding
+    /// Counts changes made here, so a list that was requested before one
+    /// of them cannot overwrite it when it arrives.
+    private var changeCount = 0
 
     public init(api: any IntegrationsProviding, serverURL: URL) {
         self.api = api
@@ -40,14 +43,23 @@ public final class IntegrationsViewModel {
     public func load() async {
         isLoading = true
         defer { isLoading = false }
+        let changesBefore = changeCount
         do {
-            integrations = Self.sorted(try await api.listIntegrations())
+            let list = try await api.listIntegrations()
             isDisabled = false
             errorMessage = nil
+            // A change made while the list was on its way is newer than
+            // the list: keep it, and read the list again.
+            guard changeCount == changesBefore else { return await load() }
+            integrations = Self.sorted(list)
         } catch IntegrationError.disabled {
             integrations = []
             isDisabled = true
+            errorMessage = nil
+        } catch where Self.isCancellation(error) {
+            return
         } catch {
+            isDisabled = false
             errorMessage = error.localizedDescription
         }
     }
@@ -118,9 +130,18 @@ public final class IntegrationsViewModel {
             async let changes = api.integrationChanges(id: integration.id, limit: 100)
             self.writes[integration.id] = try await writes
             self.changes[integration.id] = try await changes
+        } catch where Self.isCancellation(error) {
+            // The detail closed before its logs came: nothing went wrong.
         } catch {
             errorMessage = error.localizedDescription
         }
+    }
+
+    static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        if (error as? URLError)?.code == .cancelled { return true }
+        if (error as? JournalAPIError)?.isCancellation == true { return true }
+        return Task.isCancelled
     }
 
     public func dismissToken() { shownToken = nil }
@@ -141,6 +162,7 @@ public final class IntegrationsViewModel {
     }
 
     private func replace(_ integration: Integration) {
+        changeCount += 1
         var list = integrations.filter { $0.id != integration.id }
         list.append(integration)
         integrations = Self.sorted(list)

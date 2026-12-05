@@ -827,7 +827,8 @@ struct MacChatView: View {
             delegate: ComposerDropDelegate(
                 composer: composerVM,
                 isTargeted: $isDropTargeted,
-                activity: dragActivity
+                activity: dragActivity,
+                acceptsDrops: !isIntegrationFeed
             )
         )
         // WhatsApp-style hover affordance: dashed border + "Drop here to

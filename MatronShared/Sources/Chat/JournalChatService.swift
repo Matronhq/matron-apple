@@ -170,8 +170,11 @@ public final class JournalChatService: ChatService, @unchecked Sendable {
         // peel it off so rows show the clean title and restyle the short
         // as part of the leading `A:bc` tag.
         let (sessionShort, cleanTitle) = SessionTag.splitTitle(record.title)
-        let boxName = Self.boxName(for: record, boxNames: boxNames)
-        let roomTags = Self.roomTags(for: record, boxNames: boxNames, boxLetters: boxLetters)
+        // An integration's feed is never a box's: no box or room tag, in
+        // the list or the chat's header, whatever the row last recorded.
+        let isFeed = record.isIntegrationFeed
+        let boxName = isFeed ? nil : Self.boxName(for: record, boxNames: boxNames)
+        let roomTags = isFeed ? [] : Self.roomTags(for: record, boxNames: boxNames, boxLetters: boxLetters)
         return ChatSummary(
             id: record.id,
             title: cleanTitle.isEmpty ? record.id : cleanTitle,

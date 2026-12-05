@@ -26,6 +26,11 @@ struct ComposerDropDelegate: DropDelegate {
     /// goes stale (see `dragWatchdogGrace`).
     var activity: DragActivityBox = DragActivityBox()
 
+    /// False for a chat with no composer (an integration's feed): every
+    /// drop is declined, so nothing is staged where no one can see or send
+    /// it, and the "Drop here" overlay never shows.
+    var acceptsDrops = true
+
     /// How long the overlay survives without a single drag event before
     /// the watchdog assumes the session died. A cancelled drag (Esc, or
     /// released elsewhere) can end WITHOUT `dropExited` (bugbot, PR #86),
@@ -46,16 +51,18 @@ struct ComposerDropDelegate: DropDelegate {
     static let acceptedTypes: [UTType] = [.fileURL, .image, .movie, .audio, .pdf]
 
     func validateDrop(info: DropInfo) -> Bool {
-        info.hasItemsConforming(to: Self.acceptedTypes)
+        acceptsDrops && info.hasItemsConforming(to: Self.acceptedTypes)
     }
 
     func dropEntered(info: DropInfo) {
+        guard acceptsDrops else { return }
         activity.dropCompleted = false
         activity.lastEvent = ContinuousClock.now
         isTargeted.wrappedValue = true
     }
 
     func dropUpdated(info: DropInfo) -> DropProposal? {
+        guard acceptsDrops else { return DropProposal(operation: .forbidden) }
         activity.lastEvent = ContinuousClock.now
         // Self-heal after a watchdog false-positive: any drag movement
         // proves the session is alive, so re-raise the overlay. The
@@ -74,6 +81,7 @@ struct ComposerDropDelegate: DropDelegate {
     }
 
     func performDrop(info: DropInfo) -> Bool {
+        guard acceptsDrops else { return false }
         activity.dropCompleted = true
         isTargeted.wrappedValue = false
         let providers = info.itemProviders(for: Self.acceptedTypes)
