@@ -77,6 +77,17 @@ struct IntegrationsSettingsView: View {
                         }
                     }
                 }
+                if !model.removed.isEmpty {
+                    Section {
+                        ForEach(model.removed) { integration in
+                            link(integration)
+                        }
+                    } header: {
+                        Text("Removed")
+                    } footer: {
+                        Text("Only their change history is kept.")
+                    }
+                }
             }
         }
         .formStyle(.grouped)
@@ -96,7 +107,7 @@ struct IntegrationsSettingsView: View {
         } label: {
             IntegrationRow(integration: integration)
         }
-        .accessibilityIdentifier("integrations.row.\(integration.slug)")
+        .accessibilityIdentifier("integrations.row.\(integration.slug.isEmpty ? String(integration.id) : integration.slug)")
     }
 }
 
@@ -112,13 +123,17 @@ struct IntegrationRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(verbatim: integration.displayName).font(.body.weight(.medium))
-                    Text(verbatim: integration.slug).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    if !integration.slug.isEmpty {
+                        Text(verbatim: integration.slug).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    }
                     if integration.pushLevel == .quiet, !integration.isRevoked {
                         Image(systemName: "bell.slash").font(.caption).foregroundStyle(.secondary)
                             .accessibilityLabel("Quiet")
                     }
                 }
-                Text(verbatim: integration.scopeSummary).font(.caption).foregroundStyle(.secondary)
+                if !integration.isRemoved {
+                    Text(verbatim: integration.scopeSummary).font(.caption).foregroundStyle(.secondary)
+                }
                 Text(verbatim: Self.activity(integration)).font(.caption).foregroundStyle(.tertiary)
             }
         }
@@ -127,12 +142,18 @@ struct IntegrationRow: View {
     }
 
     static func activity(_ integration: Integration, now: Date = Date()) -> String {
+        if let removed = integration.removedAt {
+            return Self.isKnown(removed) ? "Removed " + relative(removed, now: now) : "Removed"
+        }
         if let revoked = integration.revokedAt {
-            return "Revoked " + relative(revoked, now: now)
+            return Self.isKnown(revoked) ? "Revoked " + relative(revoked, now: now) : "Revoked"
         }
         let last = integration.lastWriteAt.map { "Last write " + relative($0, now: now) } ?? "Never written"
         return last + " · \(integration.writesToday) today"
     }
+
+    /// A time the journal sent, not a flag without one (stored as 1970).
+    static func isKnown(_ date: Date) -> Bool { date.timeIntervalSince1970 > 0 }
 
     static func relative(_ date: Date, now: Date = Date()) -> String {
         let formatter = RelativeDateTimeFormatter()
@@ -166,12 +187,20 @@ struct IntegrationDetailView: View {
             if let error = model.errorMessage {
                 Section { Text(error).foregroundStyle(.red) }
             }
-            Section {
-                LabeledContent("Slug") { Text(verbatim: integration.slug).font(.body.monospaced()).textSelection(.enabled) }
-                LabeledContent("Last write", value: integration.lastWriteAt.map { IntegrationRow.relative($0) } ?? "Never")
-                LabeledContent("Writes today", value: "\(integration.writesToday)")
-                if let revoked = integration.revokedAt {
-                    LabeledContent("Revoked", value: IntegrationRow.relative(revoked))
+            if integration.isRemoved {
+                Section {
+                    LabeledContent("Status", value: IntegrationRow.activity(integration))
+                } footer: {
+                    Text("This integration was removed. Its slug is free again and its feed is archived.")
+                }
+            } else {
+                Section {
+                    LabeledContent("Slug") { Text(verbatim: integration.slug).font(.body.monospaced()).textSelection(.enabled) }
+                    LabeledContent("Last write", value: integration.lastWriteAt.map { IntegrationRow.relative($0) } ?? "Never")
+                    LabeledContent("Writes today", value: "\(integration.writesToday)")
+                    if let revoked = integration.revokedAt, IntegrationRow.isKnown(revoked) {
+                        LabeledContent("Revoked", value: IntegrationRow.relative(revoked))
+                    }
                 }
             }
             if !integration.isRevoked {
@@ -213,10 +242,12 @@ struct IntegrationDetailView: View {
                 }
             }
             Section("History") {
-                NavigationLink {
-                    IntegrationWritesView(writes: model.writes[id] ?? [])
-                } label: {
-                    LabeledContent("Recent writes", value: "\(model.writes[id]?.count ?? 0)")
+                if !integration.isRemoved {
+                    NavigationLink {
+                        IntegrationWritesView(writes: model.writes[id] ?? [])
+                    } label: {
+                        LabeledContent("Recent writes", value: "\(model.writes[id]?.count ?? 0)")
+                    }
                 }
                 NavigationLink {
                     IntegrationChangesView(changes: model.changes[id] ?? [])

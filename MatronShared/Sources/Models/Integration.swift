@@ -52,34 +52,45 @@ public struct Integration: Identifiable, Hashable, Sendable {
     public let lastWriteAt: Date?
     public let writesToday: Int
     public let revokedAt: Date?
+    /// When it was removed after its revoke: its slug is freed and its
+    /// feed archived, and only its "Changes" history is left to read.
+    public let removedAt: Date?
     /// Its feed conversation, to open from Settings.
     public let feedConvoID: String?
     public let createdAt: Date?
 
     public init(id: Int64, slug: String, displayName: String, scopes: [IntegrationScope],
                 pushLevel: IntegrationPushLevel = .normal, lastWriteAt: Date? = nil, writesToday: Int = 0,
-                revokedAt: Date? = nil, feedConvoID: String? = nil, createdAt: Date? = nil) {
+                revokedAt: Date? = nil, removedAt: Date? = nil, feedConvoID: String? = nil,
+                createdAt: Date? = nil) {
         self.id = id; self.slug = slug; self.displayName = displayName; self.scopes = scopes
         self.pushLevel = pushLevel; self.lastWriteAt = lastWriteAt; self.writesToday = writesToday
-        self.revokedAt = revokedAt; self.feedConvoID = feedConvoID; self.createdAt = createdAt
+        self.revokedAt = revokedAt; self.removedAt = removedAt; self.feedConvoID = feedConvoID; self.createdAt = createdAt
     }
 
     public init?(json: [String: Any]) {
         guard let id = (json["id"] as? NSNumber)?.int64Value ?? (json["device_id"] as? NSNumber)?.int64Value,
-              let slug = json["slug"] as? String,
               let name = json["display_name"] as? String else { return nil }
+        let removedAt = Self.date(json["removed_at"])
+            ?? ((json["removed"] as? Bool) == true ? Date(timeIntervalSince1970: 0) : nil)
+        // A removed integration's slug is freed, so the journal may send none.
+        guard let slug = json["slug"] as? String ?? (removedAt != nil ? "" : nil) else { return nil }
+        // `revoked: true` with no time still counts as revoked.
+        let revokedAt = Self.date(json["revoked_at"])
+            ?? ((json["revoked"] as? Bool) == true || removedAt != nil ? Date(timeIntervalSince1970: 0) : nil)
         self.init(
             id: id, slug: slug, displayName: IntegrationSource.cleanDisplayName(name),
             scopes: (json["scopes"] as? [String] ?? []).compactMap(IntegrationScope.init(rawValue:)),
             pushLevel: (json["push_level"] as? String).flatMap(IntegrationPushLevel.init(rawValue:)) ?? .normal,
             lastWriteAt: Self.date(json["last_write_at"]),
             writesToday: (json["writes_today"] as? NSNumber)?.intValue ?? 0,
-            revokedAt: Self.date(json["revoked_at"]),
+            revokedAt: revokedAt, removedAt: removedAt,
             feedConvoID: json["feed_convo_id"] as? String,
             createdAt: Self.date(json["created_at"]))
     }
 
     public var isRevoked: Bool { revokedAt != nil }
+    public var isRemoved: Bool { removedAt != nil }
 
     public var scopeSummary: String {
         let names: [IntegrationScope: String] = [.messages: "messages", .notices: "notices",

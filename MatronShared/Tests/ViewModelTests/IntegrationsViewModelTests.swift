@@ -14,6 +14,17 @@ final class IntegrationsViewModelTests: XCTestCase {
         await model.load()
         XCTAssertEqual(model.live.map(\.slug), ["github", "backups", "uptime"])
         XCTAssertEqual(model.revoked.map(\.slug), ["old-relay"])
+        XCTAssertEqual(model.removed.map(\.displayName), ["Staging deploys"])
+    }
+
+    func testARemovedIntegrationKeepsOnlyItsChanges() async throws {
+        let model = model()
+        await model.load()
+        let removed = try XCTUnwrap(model.removed.first)
+        await model.loadLogs(for: removed)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertEqual(model.changes[removed.id]?.first?.title, "Removed")
+        XCTAssertNil(model.writes[removed.id], "a removed integration's writes route answers 404")
     }
 
     func testCreateShowsTheTokenOnce() async throws {
@@ -93,6 +104,23 @@ final class IntegrationsViewModelTests: XCTestCase {
         XCTAssertEqual(integration.pushLevel, .quiet)
         XCTAssertEqual(integration.writesToday, 4)
         XCTAssertFalse(integration.isRevoked)
+    }
+
+    func testDecodesARemovedRow() throws {
+        let removed = try XCTUnwrap(Integration(json: [
+            "id": 78, "slug": NSNull(), "display_name": "Staging deploys", "scopes": ["messages"],
+            "revoked": true, "revoked_at": 1_700_000_000_000, "removed": true, "removed_at": 1_700_000_100_000,
+        ]))
+        XCTAssertTrue(removed.isRevoked)
+        XCTAssertTrue(removed.isRemoved)
+        XCTAssertEqual(removed.slug, "")
+        // Flags without times still count.
+        let flagged = try XCTUnwrap(Integration(json: [
+            "id": 79, "display_name": "Old", "revoked": true, "removed": true,
+        ]))
+        XCTAssertTrue(flagged.isRevoked && flagged.isRemoved)
+        // A live row still needs its slug.
+        XCTAssertNil(Integration(json: ["id": 80, "display_name": "No slug"]))
     }
 }
 

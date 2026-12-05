@@ -34,9 +34,11 @@ public final class IntegrationsViewModel {
         self.serverURL = serverURL
     }
 
-    /// Live integrations first, by name; revoked ones after.
+    /// Live integrations first, by name; then revoked ones, then removed
+    /// ones (whose "Changes" history the journal keeps).
     public var live: [Integration] { integrations.filter { !$0.isRevoked } }
-    public var revoked: [Integration] { integrations.filter(\.isRevoked) }
+    public var revoked: [Integration] { integrations.filter { $0.isRevoked && !$0.isRemoved } }
+    public var removed: [Integration] { integrations.filter(\.isRemoved) }
 
     public func integration(id: Integration.ID) -> Integration? { integrations.first { $0.id == id } }
 
@@ -126,6 +128,12 @@ public final class IntegrationsViewModel {
 
     public func loadLogs(for integration: Integration) async {
         do {
+            // A removed integration keeps only its changes; its writes
+            // route answers 404.
+            guard !integration.isRemoved else {
+                self.changes[integration.id] = try await api.integrationChanges(id: integration.id, limit: 100)
+                return
+            }
             async let writes = api.integrationWrites(id: integration.id, limit: 100)
             async let changes = api.integrationChanges(id: integration.id, limit: 100)
             self.writes[integration.id] = try await writes
@@ -171,6 +179,7 @@ public final class IntegrationsViewModel {
     static func sorted(_ list: [Integration]) -> [Integration] {
         list.sorted {
             if $0.isRevoked != $1.isRevoked { return !$0.isRevoked }
+            if $0.isRemoved != $1.isRemoved { return !$0.isRemoved }
             return $0.displayName.localizedCaseInsensitiveCompare($1.displayName) == .orderedAscending
         }
     }

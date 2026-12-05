@@ -8,7 +8,7 @@ import MatronModels
 /// `MATRON_DEBUG_INTEGRATIONS_DEMO` (see `IntegrationIdentities`).
 public actor IntegrationsDemoData: IntegrationsProviding {
     private var integrations: [Integration]
-    private var nextID: Int64 = 905
+    private var nextID: Int64 = 906
 
     public init() {
         let now = Date()
@@ -29,6 +29,9 @@ public actor IntegrationsDemoData: IntegrationsProviding {
                         scopes: [.messages], lastWriteAt: now.addingTimeInterval(-86_400 * 9),
                         revokedAt: now.addingTimeInterval(-86_400 * 8), feedConvoID: "feed-relay",
                         createdAt: now.addingTimeInterval(-86_400 * 90)),
+            Integration(id: 905, slug: "", displayName: "Staging deploys", scopes: [.messages],
+                        revokedAt: now.addingTimeInterval(-86_400 * 30), removedAt: now.addingTimeInterval(-86_400 * 21),
+                        createdAt: now.addingTimeInterval(-86_400 * 120)),
         ]
     }
 
@@ -45,7 +48,7 @@ public actor IntegrationsDemoData: IntegrationsProviding {
                       push: IntegrationPushLevel? = nil, revokedAt: Date? = nil) -> Integration {
         Integration(id: i.id, slug: i.slug, displayName: name ?? i.displayName, scopes: scopes ?? i.scopes,
                     pushLevel: push ?? i.pushLevel, lastWriteAt: i.lastWriteAt, writesToday: i.writesToday,
-                    revokedAt: revokedAt ?? i.revokedAt, feedConvoID: i.feedConvoID, createdAt: i.createdAt)
+                    revokedAt: revokedAt ?? i.revokedAt, removedAt: i.removedAt, feedConvoID: i.feedConvoID, createdAt: i.createdAt)
     }
 
     public func listIntegrations() async throws -> [Integration] { integrations }
@@ -103,6 +106,14 @@ public actor IntegrationsDemoData: IntegrationsProviding {
 
     public func integrationChanges(id: Int64, limit: Int) async throws -> [IntegrationChange] {
         let now = Date()
+        if let removed = integrations.first(where: { $0.id == id && $0.isRemoved }) {
+            func at(_ date: Date?) -> Date { date ?? now }
+            return [
+                IntegrationChange(id: "r3", at: at(removed.removedAt), action: "remove", actor: "alice's Mac"),
+                IntegrationChange(id: "r2", at: at(removed.revokedAt), action: "revoke", actor: "alice's iPhone"),
+                IntegrationChange(id: "r1", at: at(removed.createdAt), action: "create", actor: "alice's Mac"),
+            ].prefix(limit).map { $0 }
+        }
         return [
             IntegrationChange(id: "c3", at: now.addingTimeInterval(-86_400 * 2), action: "scopes", actor: "alice's Mac",
                               detail: "Added: ask questions"),
