@@ -86,6 +86,13 @@ public actor IntegrationsDemoData: IntegrationsProviding {
         return updated
     }
 
+    public func removeIntegration(id: Int64) async throws -> Int {
+        let i = try index(of: id)
+        guard integrations[i].isRevoked else { throw IntegrationError.live }
+        integrations[i] = integrations[i].removed(at: Date())
+        return 0
+    }
+
     public func integrationWrites(id: Int64, limit: Int) async throws -> [IntegrationWrite] {
         let now = Date()
         func ago(_ minutes: Double) -> Date { now.addingTimeInterval(-minutes * 60) }

@@ -17,6 +17,10 @@ public protocol IntegrationsProviding: Sendable {
     func rotateIntegrationToken(id: Int64) async throws -> IntegrationToken
     /// `DELETE /integrations/:id`: revoke. Its feed and items stay.
     func revokeIntegration(id: Int64) async throws -> Integration
+    /// `POST /integrations/:id/remove`, only after revoke: frees its slug,
+    /// cancels its feed's open items and archives the feed. Its change
+    /// history stays. Returns how many open items were cancelled.
+    func removeIntegration(id: Int64) async throws -> Int
     /// `GET /integrations/:id/writes`: what its token did, newest first.
     func integrationWrites(id: Int64, limit: Int) async throws -> [IntegrationWrite]
     /// `GET /integrations/:id/admin-log`: what was done to it, newest first.
@@ -30,6 +34,8 @@ public enum IntegrationError: LocalizedError, Equatable {
     case nameInvalid
     case slugTaken
     case revoked
+    /// Remove was asked of an integration that is not revoked yet.
+    case live
     case other(String)
 
     public var errorDescription: String? {
@@ -38,6 +44,7 @@ public enum IntegrationError: LocalizedError, Equatable {
         case .nameInvalid: "Use letters, digits, spaces and . _ - + & : ' @ # / only, up to 80 characters."
         case .slugTaken: "Another integration already uses that slug."
         case .revoked: "This integration is revoked. Its token can't be changed."
+        case .live: "Revoke this integration before you remove it."
         case .other(let message): message
         }
     }
@@ -55,6 +62,7 @@ extension JournalAPI: IntegrationsProviding {
         case (400, "display_name_invalid"): return IntegrationError.nameInvalid
         case (409, "slug_taken"): return IntegrationError.slugTaken
         case (409, "integration_revoked"): return IntegrationError.revoked
+        case (409, "integration_live"): return IntegrationError.live
         default: return JournalAPI.error(status: status, data: data)
         }
     }
@@ -116,6 +124,11 @@ extension JournalAPI: IntegrationsProviding {
         try Self.integration(in: try await integrationsRequest("/integrations/\(id)", method: "DELETE"))
     }
 
+    public func removeIntegration(id: Int64) async throws -> Int {
+        let obj = try await integrationsRequest("/integrations/\(id)/remove", method: "POST", body: [:])
+        return (obj["closed"] as? NSNumber)?.intValue ?? 0
+    }
+
     public func integrationWrites(id: Int64, limit: Int) async throws -> [IntegrationWrite] {
         let obj = try await integrationsRequest("/integrations/\(id)/writes",
                                                 query: [URLQueryItem(name: "limit", value: String(limit))])
@@ -125,7 +138,7 @@ extension JournalAPI: IntegrationsProviding {
     public func integrationChanges(id: Int64, limit: Int) async throws -> [IntegrationChange] {
         let obj = try await integrationsRequest("/integrations/\(id)/admin-log",
                                                 query: [URLQueryItem(name: "limit", value: String(limit))])
-        return (obj["changes"] as? [[String: Any]] ?? obj["log"] as? [[String: Any]] ?? [])
+        return (obj["entries"] as? [[String: Any]] ?? obj["changes"] as? [[String: Any]] ?? [])
             .compactMap(IntegrationChange.init(json:))
     }
 }

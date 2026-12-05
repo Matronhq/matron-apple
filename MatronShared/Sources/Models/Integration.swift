@@ -92,6 +92,14 @@ public struct Integration: Identifiable, Hashable, Sendable {
     public var isRevoked: Bool { revokedAt != nil }
     public var isRemoved: Bool { removedAt != nil }
 
+    /// This integration as the journal lists it once removed: its slug
+    /// freed, its feed archived.
+    public func removed(at date: Date) -> Integration {
+        Integration(id: id, slug: "", displayName: displayName, scopes: scopes, pushLevel: pushLevel,
+                    lastWriteAt: lastWriteAt, writesToday: 0, revokedAt: revokedAt ?? date, removedAt: date,
+                    feedConvoID: nil, createdAt: createdAt)
+    }
+
     public var scopeSummary: String {
         let names: [IntegrationScope: String] = [.messages: "messages", .notices: "notices",
                                                  .questions: "questions", .updateOwn: "updates"]

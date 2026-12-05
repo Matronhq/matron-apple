@@ -170,5 +170,7 @@ final class IntegrationsErrorTests: XCTestCase {
         XCTAssertNil(JournalAPI.integrationError(status: 404, data: data) as? IntegrationError)
         let off = Data(#"{"error":"integrations_disabled"}"#.utf8)
         XCTAssertEqual(JournalAPI.integrationError(status: 403, data: off) as? IntegrationError, .disabled)
+        let live = Data(#"{"error":"integration_live"}"#.utf8)
+        XCTAssertEqual(JournalAPI.integrationError(status: 409, data: live) as? IntegrationError, .live)
     }
 }

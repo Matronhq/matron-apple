@@ -126,6 +126,19 @@ public final class IntegrationsViewModel {
         await perform { self.replace(try await self.api.revokeIntegration(id: integration.id)) }
     }
 
+    /// Removes a revoked integration. It stays listed as removed, with
+    /// only its change history, until the next load says otherwise.
+    @discardableResult
+    public func remove(_ integration: Integration) async -> Bool {
+        let done = await perform {
+            _ = try await self.api.removeIntegration(id: integration.id)
+            self.replace(integration.removed(at: Date()))
+            self.writes[integration.id] = nil
+        }
+        if done { await load() }
+        return done
+    }
+
     public func loadLogs(for integration: Integration) async {
         do {
             // A removed integration keeps only its changes; its writes

@@ -21,6 +21,8 @@ enum IntegrationsText {
     static let tokenOnce = "Copy the token now. Matron shows it only once; if you lose it, rotate it."
     static let rotateConfirm = "The old token stops working at once. Anything using it must get the new one."
     static let revokeConfirm = "Its token stops working at once. Its feed and the items it filed stay."
+    static let removeConfirm = "Its open notices and questions are cancelled, its feed is archived and its slug is "
+        + "freed. Items it filed keep its name, and its change history stays."
 }
 
 /// Copies to the clipboard on either platform.
@@ -156,6 +158,8 @@ struct IntegrationRow: View {
     static func isKnown(_ date: Date) -> Bool { date.timeIntervalSince1970 > 0 }
 
     static func relative(_ date: Date, now: Date = Date()) -> String {
+        // A time set here a moment ago must not read "in 0 sec.".
+        if now.timeIntervalSince(date) < 60 { return "just now" }
         let formatter = RelativeDateTimeFormatter()
         formatter.unitsStyle = .short
         return formatter.localizedString(for: date, relativeTo: now)
@@ -170,6 +174,7 @@ struct IntegrationDetailView: View {
     @State private var name = ""
     @State private var confirmRotate = false
     @State private var confirmRevoke = false
+    @State private var confirmRemove = false
 
     var body: some View {
         if let integration = model.integration(id: id) {
@@ -267,6 +272,14 @@ struct IntegrationDetailView: View {
                     Button("Revoke…", role: .destructive) { confirmRevoke = true }
                         .disabled(model.isWorking)
                 }
+            } else if !integration.isRemoved {
+                Section {
+                    Button("Remove…", role: .destructive) { confirmRemove = true }
+                        .disabled(model.isWorking)
+                        .accessibilityIdentifier("integration.remove")
+                } footer: {
+                    Text("Removing frees its slug and archives its feed. Its change history stays.")
+                }
             }
         }
         .formStyle(.grouped)
@@ -289,6 +302,12 @@ struct IntegrationDetailView: View {
             Button("Revoke", role: .destructive) { Task { await model.revoke(integration) } }
         } message: {
             Text(IntegrationsText.revokeConfirm)
+        }
+        .confirmationDialog("Remove \(integration.displayName)?", isPresented: $confirmRemove,
+                            titleVisibility: .visible) {
+            Button("Remove", role: .destructive) { Task { await model.remove(integration) } }
+        } message: {
+            Text(IntegrationsText.removeConfirm)
         }
     }
 

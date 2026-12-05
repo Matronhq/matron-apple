@@ -122,5 +122,21 @@ final class IntegrationsViewModelTests: XCTestCase {
         // A live row still needs its slug.
         XCTAssertNil(Integration(json: ["id": 80, "display_name": "No slug"]))
     }
-}
 
+    func testRemoveIsOnlyForRevokedOnesAndKeepsTheHistory() async throws {
+        let model = model()
+        await model.load()
+        let live = try XCTUnwrap(model.live.first)
+        let refused = await model.remove(live)
+        XCTAssertFalse(refused)
+        XCTAssertEqual(model.errorMessage, IntegrationError.live.localizedDescription)
+        let revoked = try XCTUnwrap(model.revoked.first)
+        let removed = await model.remove(revoked)
+        XCTAssertTrue(removed)
+        XCTAssertNil(model.errorMessage)
+        XCTAssertTrue(model.revoked.isEmpty)
+        XCTAssertTrue(model.removed.contains { $0.id == revoked.id && $0.slug.isEmpty })
+        await model.loadLogs(for: try XCTUnwrap(model.integration(id: revoked.id)))
+        XCTAssertNotNil(model.changes[revoked.id])
+    }
+}
