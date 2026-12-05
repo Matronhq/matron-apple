@@ -1,5 +1,6 @@
 import XCTest
 import MatronModels
+import MatronEvents
 @testable import MatronJournal
 
 /// Integration identities: an item, comment or feed message an
@@ -113,5 +114,30 @@ final class IntegrationSourceTests: XCTestCase {
         XCTAssertTrue(IntegrationIdentities.isFeed(system: "integration:77"))
         XCTAssertFalse(IntegrationIdentities.isFeed(system: "inbound:alerts"))
         XCTAssertFalse(IntegrationIdentities.isFeed(system: nil))
+    }
+}
+
+final class IntegrationMarkerTests: XCTestCase {
+    func testAMarkerNamesTheIntegrationThatWroteIt() throws {
+        let was = IntegrationIdentities.isEnabled
+        IntegrationIdentities.isEnabled = true
+        defer { IntegrationIdentities.isEnabled = was }
+        let source: [String: Any] = ["type": "integration", "slug": "github", "display_name": "GitHub"]
+        let commented = try XCTUnwrap(ItemMarkerEvent.parse(payload: [
+            "item_id": "it_1", "num": 4, "kind": "question", "title": "Deploy?", "action": "commented", "by": "agent",
+            "source": source, "comment": ["id": "cm_1", "body": "Staging is free", "source": source],
+        ]))
+        XCTAssertEqual(commented.integration?.displayName, "GitHub")
+        // The user's own reply on an integration's item stays theirs.
+        let reply = try XCTUnwrap(ItemMarkerEvent.parse(payload: [
+            "item_id": "it_1", "num": 4, "kind": "question", "title": "Deploy?", "action": "commented", "by": "user",
+            "source": source, "comment": ["id": "cm_2", "body": "Yes"],
+        ]))
+        XCTAssertNil(reply.integration)
+        let filed = try XCTUnwrap(ItemMarkerEvent.parse(payload: [
+            "item_id": "it_1", "num": 4, "kind": "question", "title": "Deploy?", "action": "created", "by": "agent",
+            "source": source,
+        ]))
+        XCTAssertEqual(filed.integration?.displayName, "GitHub")
     }
 }

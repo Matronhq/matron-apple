@@ -47,11 +47,18 @@ public struct ItemMarkerEvent: Equatable, Sendable {
     public let consentOutcome: String?
     /// `"coordinator"` when the Coordinator, not a tap, decided the ask.
     public let decidedBy: String?
+    /// The integration that did what this marker records — filed, closed
+    /// or reopened its item (`payload.source`), or wrote the comment it
+    /// delivers (`payload.comment.source`) — when an agent-side write was
+    /// an integration's; `nil` otherwise and with integration identities
+    /// switched off.
+    public let integration: IntegrationSource?
 
     public init(itemID: String, num: Int, kind: ItemKind, title: String, action: Action, by: ItemAuthor,
                 awaiting: ItemAwaiting? = nil, resolution: ItemResolution? = nil, comment: Comment? = nil,
                 consent: String? = nil, consentAsk: String? = nil, consentOutcome: String? = nil,
-                decidedBy: String? = nil) {
+                decidedBy: String? = nil, integration: IntegrationSource? = nil) {
+        self.integration = by == .agent ? integration : nil
         self.itemID = itemID; self.num = num; self.kind = kind; self.title = title; self.action = action
         self.by = by; self.awaiting = awaiting; self.resolution = resolution; self.comment = comment
         self.consent = consent; self.consentAsk = consentAsk; self.consentOutcome = consentOutcome
@@ -78,7 +85,10 @@ public struct ItemMarkerEvent: Equatable, Sendable {
                                consent: nonEmpty(payload["consent"]),
                                consentAsk: nonEmpty(payload["consent_ask"]),
                                consentOutcome: nonEmpty(payload["consent_outcome"]),
-                               decidedBy: nonEmpty(payload["decided_by"]))
+                               decidedBy: nonEmpty(payload["decided_by"]),
+                               integration: action == .commented
+                                   ? IntegrationSource(json: (payload["comment"] as? [String: Any])?["source"])
+                                   : IntegrationSource(json: payload["source"]))
     }
 
     private static func nonEmpty(_ raw: Any?) -> String? {
@@ -107,7 +117,7 @@ public struct ItemMarkerEvent: Equatable, Sendable {
             resolution: closed ? (latest.resolution ?? resolution) : nil,
             comment: closed == (action == .closed) ? comment : nil,
             consent: consent, consentAsk: consentAsk, consentOutcome: consentOutcome,
-            decidedBy: decidedBy)
+            decidedBy: decidedBy, integration: integration)
         return restated == self ? self : restated
     }
 }
