@@ -393,7 +393,9 @@ extension AppDependencies {
         let api = core(for: session).api
         #if DEBUG
         if IntegrationIdentities.isDemo {
-            return IntegrationsViewModel(api: IntegrationsDemoData(), serverURL: api.serverURL)
+            // A made-up address, so screenshots show no real host.
+            return IntegrationsViewModel(api: IntegrationsDemoData(),
+                                         serverURL: URL(string: "https://journal.example.com")!)
         }
         #endif
         return IntegrationsViewModel(api: api, serverURL: api.serverURL)

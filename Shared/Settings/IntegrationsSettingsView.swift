@@ -60,8 +60,7 @@ struct IntegrationsSettingsView: View {
                         Text(model.isLoading ? "Loading…" : IntegrationsText.empty).foregroundStyle(.secondary)
                     }
                     ForEach(model.live) { integration in
-                        NavigationLink(value: integration.id) { IntegrationRow(integration: integration) }
-                            .accessibilityIdentifier("integrations.row.\(integration.slug)")
+                        link(integration)
                     }
                     Button {
                         adding = true
@@ -74,7 +73,7 @@ struct IntegrationsSettingsView: View {
                 if !model.revoked.isEmpty {
                     Section("Revoked") {
                         ForEach(model.revoked) { integration in
-                            NavigationLink(value: integration.id) { IntegrationRow(integration: integration) }
+                            link(integration)
                         }
                     }
                 }
@@ -82,9 +81,6 @@ struct IntegrationsSettingsView: View {
         }
         .formStyle(.grouped)
         .navigationTitle(IntegrationsText.title)
-        .navigationDestination(for: Integration.ID.self) { id in
-            IntegrationDetailView(model: model, id: id)
-        }
         .sheet(isPresented: $adding) {
             AddIntegrationSheet(model: model, isPresented: $adding)
         }
@@ -93,6 +89,17 @@ struct IntegrationsSettingsView: View {
         }
         .task { await model.load() }
         .refreshable { await model.load() }
+    }
+
+    /// A destination link, not a value link: the iPhone's Settings stack
+    /// routes values of its own type only.
+    private func link(_ integration: Integration) -> some View {
+        NavigationLink {
+            IntegrationDetailView(model: model, id: integration.id)
+        } label: {
+            IntegrationRow(integration: integration)
+        }
+        .accessibilityIdentifier("integrations.row.\(integration.slug)")
     }
 }
 
