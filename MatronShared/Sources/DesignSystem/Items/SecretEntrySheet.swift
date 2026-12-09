@@ -105,6 +105,11 @@ public struct SecretEntrySheet: View {
                     .frame(maxWidth: 560, alignment: .leading)
                     .frame(maxWidth: .infinity)
             }
+            // Pinned to the bottom of the sheet's safe area, so it rides on
+            // top of the keyboard instead of scrolling behind it.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if showsSend { sendBar }
+            }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -113,14 +118,8 @@ public struct SecretEntrySheet: View {
                         .disabled(isSending)
                         .accessibilityIdentifier("secret-cancel")
                 }
-                if showsSend {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Send", action: onSend)
-                            .fontWeight(.semibold)
-                            .disabled(!canSend)
-                            .accessibilityIdentifier("secret-send")
-                    }
-                }
+                // Send sits under the field instead, where the thumb
+                // and the eye go after pasting.
             }
         }
         // Once Send is pressed the value is on its way; closing the sheet
@@ -128,6 +127,42 @@ public struct SecretEntrySheet: View {
         .interactiveDismissDisabled(isSending)
         #endif
     }
+
+    #if os(iOS)
+    private var sendBar: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if case .failed(let error, _) = phase {
+                // The box's reason can be long: cap the bar's share of the
+                // space above the keyboard and let a long one scroll.
+                ViewThatFits(in: .vertical) {
+                    errorLine(error)
+                    ScrollView { errorLine(error).frame(maxWidth: .infinity, alignment: .leading) }
+                }
+                .frame(maxHeight: 96)
+            }
+            sendButton
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .frame(maxWidth: 560)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+    }
+
+    private var sendButton: some View {
+        Button(action: onSend) {
+            HStack(spacing: 8) {
+                if isSending { ProgressView().controlSize(.small) }
+                Text(isSending ? "Sending…" : "Send").fontWeight(.semibold)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .disabled(!canSend)
+        .accessibilityIdentifier("secret-send")
+    }
+    #endif
 
     private var title: String {
         switch phase {
@@ -223,24 +258,27 @@ public struct SecretEntrySheet: View {
         field(multiline: details.multiline)
             .disabled(sending)
 
+        #if os(iOS)
+        // On iPhone and iPad Send is the big button pinned under the content
+        // (see `sendBar`); Paste and Clear stay small, beside the field.
         HStack(spacing: 12) {
-            Button {
-                if let pasted = Self.pasteboardString() { value = pasted }
-            } label: { Label("Paste", systemImage: "doc.on.clipboard") }
-                .buttonStyle(.bordered)
-                .disabled(sending)
-                .accessibilityIdentifier("secret-paste")
-            if !value.isEmpty {
-                Button("Clear", role: .destructive) { value = "" }
-                    .buttonStyle(.bordered)
-                    .tint(.red)
-                    .disabled(sending)
-            }
+            pasteAndClear(sending: sending)
+            Spacer()
+        }
+        #else
+        HStack(spacing: 12) {
+            pasteAndClear(sending: sending)
             Spacer()
             if sending { ProgressView() }
         }
+        #endif
 
+        #if os(iOS)
+        // On iPhone and iPad a failed send shows in the pinned Send bar,
+        // where it stays in view with the keyboard up.
+        #else
         if let error { errorLine(error) }
+        #endif
 
         if let expires = details.expiresAt {
             Text("Expires in \(Text(expires, style: .relative)). Only the first answer counts.")
@@ -251,6 +289,22 @@ public struct SecretEntrySheet: View {
             .font(.footnote)
             .buttonStyle(.borderless)
             .disabled(sending)
+    }
+
+    @ViewBuilder
+    private func pasteAndClear(sending: Bool) -> some View {
+        Button {
+            if let pasted = Self.pasteboardString() { value = pasted }
+        } label: { Label("Paste", systemImage: "doc.on.clipboard") }
+            .buttonStyle(.bordered)
+            .disabled(sending)
+            .accessibilityIdentifier("secret-paste")
+        if !value.isEmpty {
+            Button("Clear", role: .destructive) { value = "" }
+                .buttonStyle(.bordered)
+                .tint(.red)
+                .disabled(sending)
+        }
     }
 
     @ViewBuilder
