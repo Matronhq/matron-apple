@@ -131,7 +131,15 @@ public struct SecretEntrySheet: View {
     #if os(iOS)
     private var sendBar: some View {
         VStack(alignment: .leading, spacing: 10) {
-            if case .failed(let error, _) = phase { errorLine(error) }
+            if case .failed(let error, _) = phase {
+                // The box's reason can be long: cap the bar's share of the
+                // space above the keyboard and let a long one scroll.
+                ViewThatFits(in: .vertical) {
+                    errorLine(error)
+                    ScrollView { errorLine(error).frame(maxWidth: .infinity, alignment: .leading) }
+                }
+                .frame(maxHeight: 96)
+            }
             sendButton
         }
         .padding(.horizontal, 20)
