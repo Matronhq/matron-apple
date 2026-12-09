@@ -113,14 +113,8 @@ public struct SecretEntrySheet: View {
                         .disabled(isSending)
                         .accessibilityIdentifier("secret-cancel")
                 }
-                if showsSend {
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Send", action: onSend)
-                            .fontWeight(.semibold)
-                            .disabled(!canSend)
-                            .accessibilityIdentifier("secret-send")
-                    }
-                }
+                // Send sits under the field instead, where the thumb
+                // and the eye go after pasting.
             }
         }
         // Once Send is pressed the value is on its way; closing the sheet
@@ -223,22 +217,31 @@ public struct SecretEntrySheet: View {
         field(multiline: details.multiline)
             .disabled(sending)
 
+        #if os(iOS)
+        // On iPhone and iPad the big button under the field is Send, as in
+        // any form; Paste and Clear sit beside it as smaller actions.
         HStack(spacing: 12) {
-            Button {
-                if let pasted = Self.pasteboardString() { value = pasted }
-            } label: { Label("Paste", systemImage: "doc.on.clipboard") }
-                .buttonStyle(.bordered)
-                .disabled(sending)
-                .accessibilityIdentifier("secret-paste")
-            if !value.isEmpty {
-                Button("Clear", role: .destructive) { value = "" }
-                    .buttonStyle(.bordered)
-                    .tint(.red)
-                    .disabled(sending)
+            pasteAndClear(sending: sending)
+            Spacer()
+        }
+        Button(action: onSend) {
+            HStack(spacing: 8) {
+                if sending { ProgressView().controlSize(.small) }
+                Text(sending ? "Sending…" : "Send").fontWeight(.semibold)
             }
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .disabled(!canSend)
+        .accessibilityIdentifier("secret-send")
+        #else
+        HStack(spacing: 12) {
+            pasteAndClear(sending: sending)
             Spacer()
             if sending { ProgressView() }
         }
+        #endif
 
         if let error { errorLine(error) }
 
@@ -251,6 +254,22 @@ public struct SecretEntrySheet: View {
             .font(.footnote)
             .buttonStyle(.borderless)
             .disabled(sending)
+    }
+
+    @ViewBuilder
+    private func pasteAndClear(sending: Bool) -> some View {
+        Button {
+            if let pasted = Self.pasteboardString() { value = pasted }
+        } label: { Label("Paste", systemImage: "doc.on.clipboard") }
+            .buttonStyle(.bordered)
+            .disabled(sending)
+            .accessibilityIdentifier("secret-paste")
+        if !value.isEmpty {
+            Button("Clear", role: .destructive) { value = "" }
+                .buttonStyle(.bordered)
+                .tint(.red)
+                .disabled(sending)
+        }
     }
 
     @ViewBuilder
