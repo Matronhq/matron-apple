@@ -130,6 +130,18 @@ public struct SecretEntrySheet: View {
 
     #if os(iOS)
     private var sendBar: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            if case .failed(let error, _) = phase { errorLine(error) }
+            sendButton
+        }
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .frame(maxWidth: 560)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+    }
+
+    private var sendButton: some View {
         Button(action: onSend) {
             HStack(spacing: 8) {
                 if isSending { ProgressView().controlSize(.small) }
@@ -141,11 +153,6 @@ public struct SecretEntrySheet: View {
         .controlSize(.large)
         .disabled(!canSend)
         .accessibilityIdentifier("secret-send")
-        .padding(.horizontal, 20)
-        .padding(.vertical, 12)
-        .frame(maxWidth: 560)
-        .frame(maxWidth: .infinity)
-        .background(.bar)
     }
     #endif
 
@@ -258,7 +265,12 @@ public struct SecretEntrySheet: View {
         }
         #endif
 
+        #if os(iOS)
+        // On iPhone and iPad a failed send shows in the pinned Send bar,
+        // where it stays in view with the keyboard up.
+        #else
         if let error { errorLine(error) }
+        #endif
 
         if let expires = details.expiresAt {
             Text("Expires in \(Text(expires, style: .relative)). Only the first answer counts.")
