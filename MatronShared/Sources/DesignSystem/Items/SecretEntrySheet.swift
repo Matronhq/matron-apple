@@ -105,6 +105,11 @@ public struct SecretEntrySheet: View {
                     .frame(maxWidth: 560, alignment: .leading)
                     .frame(maxWidth: .infinity)
             }
+            // Pinned to the bottom of the sheet's safe area, so it rides on
+            // top of the keyboard instead of scrolling behind it.
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if showsSend { sendBar }
+            }
             .navigationTitle(title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -122,6 +127,27 @@ public struct SecretEntrySheet: View {
         .interactiveDismissDisabled(isSending)
         #endif
     }
+
+    #if os(iOS)
+    private var sendBar: some View {
+        Button(action: onSend) {
+            HStack(spacing: 8) {
+                if isSending { ProgressView().controlSize(.small) }
+                Text(isSending ? "Sending…" : "Send").fontWeight(.semibold)
+            }
+            .frame(maxWidth: .infinity)
+        }
+        .buttonStyle(.borderedProminent)
+        .controlSize(.large)
+        .disabled(!canSend)
+        .accessibilityIdentifier("secret-send")
+        .padding(.horizontal, 20)
+        .padding(.vertical, 12)
+        .frame(maxWidth: 560)
+        .frame(maxWidth: .infinity)
+        .background(.bar)
+    }
+    #endif
 
     private var title: String {
         switch phase {
@@ -218,23 +244,12 @@ public struct SecretEntrySheet: View {
             .disabled(sending)
 
         #if os(iOS)
-        // On iPhone and iPad the big button under the field is Send, as in
-        // any form; Paste and Clear sit beside it as smaller actions.
+        // On iPhone and iPad Send is the big button pinned under the content
+        // (see `sendBar`); Paste and Clear stay small, beside the field.
         HStack(spacing: 12) {
             pasteAndClear(sending: sending)
             Spacer()
         }
-        Button(action: onSend) {
-            HStack(spacing: 8) {
-                if sending { ProgressView().controlSize(.small) }
-                Text(sending ? "Sending…" : "Send").fontWeight(.semibold)
-            }
-            .frame(maxWidth: .infinity)
-        }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.large)
-        .disabled(!canSend)
-        .accessibilityIdentifier("secret-send")
         #else
         HStack(spacing: 12) {
             pasteAndClear(sending: sending)
