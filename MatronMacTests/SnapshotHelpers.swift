@@ -18,21 +18,17 @@ import SnapshotTesting
 /// per call (`mac-{base}-{light,dark}`); macOS has no Dynamic Type, so an
 /// accessibility-size variant would only duplicate the light one.
 ///
-/// Set `MATRON_SKIP_SNAPSHOT_TESTS=1` in the environment to skip these tests.
-/// CI uses this because the runner's macOS / Xcode versions render
-/// `NSHostingView` pixels differently from a developer's local machine, and
-/// pixel-equality assertions across macOS versions are inherently fragile.
-/// Snapshots are still useful locally for visual regression review — they
-/// run by default unless the env var opts out.
+/// CI records these references and compares them on every PR: the
+/// `mac-build-and-test` job in `.github/workflows/ci.yml` runs this bundle
+/// with `TEST_RUNNER_MATRON_REQUIRE_SNAPSHOT_TESTS=1`. The references are
+/// 1× captures from GitHub's macOS runner, so on a Retina Mac the pixel
+/// comparison is skipped (see `macSnapshotScaleMatches`). To re-record
+/// them, run `scripts/record-mac-snapshots.sh` and commit what it writes.
 ///
-/// Note for `xcodebuild test`: unlike `swift test`, xcodebuild does **not**
-/// inherit the parent shell's env into the test runner. Pass it via the
-/// documented `TEST_RUNNER_*` prefix instead:
-///   `TEST_RUNNER_MATRON_SKIP_SNAPSHOT_TESTS=1 xcodebuild test …`
-/// CI's `mac-build-and-test` job uses this pattern. We accept both the
-/// unprefixed and the `TEST_RUNNER_*`-prefixed names so the same call site
-/// works whether this helper is invoked under `swift test` (inherits shell
-/// env) or `xcodebuild test` (only `TEST_RUNNER_*` propagates into the runner).
+/// Set `MATRON_SKIP_SNAPSHOT_TESTS=1` to skip these tests altogether.
+/// `xcodebuild test` does not pass the shell's env into the test runner,
+/// only `TEST_RUNNER_*` variables (prefix stripped), so pass
+/// `TEST_RUNNER_MATRON_SKIP_SNAPSHOT_TESTS=1` there. Both spellings are read.
 func assertVariants<V: View>(
     of view: V,
     named base: String,
@@ -40,8 +36,7 @@ func assertVariants<V: View>(
     testName: String = #function,
     line: UInt = #line
 ) {
-    let env = ProcessInfo.processInfo.environment
-    if ["MATRON_SKIP_SNAPSHOT_TESTS", "TEST_RUNNER_MATRON_SKIP_SNAPSHOT_TESTS"].contains(where: { env[$0] == "1" }) {
+    if snapshotSwitchIsOn("MATRON_SKIP_SNAPSHOT_TESTS") {
         return
     }
     MainActor.assumeIsolated {
@@ -57,12 +52,49 @@ func assertVariants<V: View>(
             XCTFail("mac-\(base)-\(name): render never stopped changing; the snapshot would be a random frame",
                     file: file, line: line)
         }
+        guard macSnapshotScaleMatches(light.window.backingScaleFactor, base: base, file: file, line: line) else {
+            return
+        }
         assertSnapshot(of: light.view, as: .image, named: "mac-\(base)-light",
                        file: file, testName: testName, line: line)
         assertSnapshot(of: dark.view, as: .image, named: "mac-\(base)-dark",
                        file: file, testName: testName, line: line)
     }
 }
+
+/// Mirrors `snapshotSwitchIsOn` in the SPM `SnapshotVariants.swift`.
+func snapshotSwitchIsOn(_ name: String) -> Bool {
+    let env = ProcessInfo.processInfo.environment
+    return env[name] == "1" || env["TEST_RUNNER_\(name)"] == "1"
+}
+
+/// The scale the committed Mac references were captured at: CI's macOS
+/// runners have a 1× screen.
+let macSnapshotReferenceScale: CGFloat = 1
+
+/// Mirrors `macSnapshotScaleMatches` in the SPM `SnapshotVariants.swift`:
+/// a capture takes the scale of the screen its window lands on, so a Retina
+/// Mac can never match CI's 1× references. Where the references are
+/// recorded and checked (`MATRON_REQUIRE_SNAPSHOT_TESTS=1`, set by CI) a
+/// mismatch is a failure; anywhere else the comparison is skipped.
+@MainActor
+func macSnapshotScaleMatches(_ scale: CGFloat, base: String, file: StaticString, line: UInt) -> Bool {
+    if scale == macSnapshotReferenceScale { return true }
+    if snapshotSwitchIsOn("MATRON_REQUIRE_SNAPSHOT_TESTS") {
+        XCTFail("mac-\(base): the screen renders at \(scale)×; the references are \(macSnapshotReferenceScale)× captures from CI",
+                file: file, line: line)
+    } else if !skippedComparisonsReported {
+        skippedComparisonsReported = true
+        print("""
+            Mac snapshots: this screen renders at \(scale)×, but the references are \
+            \(macSnapshotReferenceScale)× captures from CI, so the pixel comparisons are skipped. \
+            CI compares them on every PR; scripts/record-mac-snapshots.sh re-records them.
+            """)
+    }
+    return false
+}
+
+@MainActor private var skippedComparisonsReported = false
 
 /// Mirrors `MacSnapshotHost` in the SPM `SnapshotVariants.swift` (whose
 /// `SnapshotHarnessTests` pin the behaviour).
