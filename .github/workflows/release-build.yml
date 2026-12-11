@@ -52,7 +52,7 @@ jobs:
     # also rebuild, which costs a run but never turns a pass into a fail.
     env:
       FULL_BUILD: ${{ github.event_name == 'push' || (github.event.action == 'labeled' && contains(github.event.pull_request.labels.*.name, 'release-check')) }}
-    runs-on: ${{ (github.event_name == 'push' || (github.event.action == 'labeled' && contains(github.event.pull_request.labels.*.name, 'release-check'))) && 'macos-26' || 'ubuntu-latest' }}
+    runs-on: ${{ (github.event_name == 'push' || (github.event.action == 'labeled' && contains(github.event.pull_request.labels.*.name, 'release-check'))) && 'xcode-27' || 'ubuntu-latest' }}
     timeout-minutes: 30
     steps:
       - name: Release build not run on this head
