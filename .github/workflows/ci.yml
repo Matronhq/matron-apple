@@ -30,8 +30,9 @@ permissions:
 # release-build lives in release-build.yml: it runs on main and once
 # before a merge, not on every PR push.
 #
-# Every job runs on macos-26 with its newest stable Xcode, not the image
-# default: voice mode, CarPlay and VoiceCapture sit behind
+# Every job runs on GitHub's xcode-27 image (macOS 27) with its newest stable
+# Xcode, not the image default: App Store Connect requires the iOS 27 SDK
+# from April 2027, and voice mode, CarPlay and VoiceCapture sit behind
 # `#if compiler(>=6.2)`, so an older Xcode would skip their code and tests.
 #
 # Mac snapshot tests: the two Mac jobs compare every Mac snapshot with its
@@ -49,7 +50,7 @@ env:
 
 jobs:
   shared-package-tests:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -103,7 +104,7 @@ jobs:
   ios-build-and-test:
     # A snapshot-recording run only needs the two Mac jobs.
     if: ${{ !inputs.record_mac_snapshots }}
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -151,7 +152,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
 
   mac-build-and-test:
-    runs-on: macos-26
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5

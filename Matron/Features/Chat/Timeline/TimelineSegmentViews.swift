@@ -55,6 +55,7 @@ final class CodeBlockSegmentView: UIView, UITextViewDelegate {
         }
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.alwaysBounceVertical = false
+        scrollView.hideScrollEdgeEffects()
         scrollView.backgroundColor = .systemGray6
         scrollView.layer.cornerRadius = 6
         scrollView.clipsToBounds = true

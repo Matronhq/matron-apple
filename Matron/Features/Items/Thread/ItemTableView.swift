@@ -321,6 +321,7 @@ final class ItemTableView: UIView, UIContextMenuInteractionDelegate {
     override init(frame: CGRect) {
         super.init(frame: frame)
         scrollView.alwaysBounceVertical = false
+        scrollView.hideScrollEdgeEffects()
         scrollView.showsVerticalScrollIndicator = false
         addSubview(scrollView)
         scrollView.addSubview(canvas)
