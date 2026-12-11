@@ -7,10 +7,8 @@ import MatronModels
 /// Pins how the chooser's capacity block distinguishes numbers it just
 /// fetched from numbers it read out of the cache while the box is asleep.
 /// The clock is frozen so the reset and age captions don't churn between
-/// runs (same `fixedNow` idiom as `UsageMetersSnapshotTests`). The captions
-/// still render in the machine's locale and time zone, so — as with the
-/// usage-meter baselines — these PNGs are only stable on the machine that
-/// recorded them; CI skips them via `MATRON_SKIP_SNAPSHOT_TESTS`.
+/// runs (same `fixedNow` idiom as `UsageMetersSnapshotTests`), and
+/// `assertVariants` pins the locale and time zone the captions render in.
 final class AgentCapacityRowSnapshotTests: XCTestCase {
     /// 2026-08-11 08:13 UTC — the session line below resets later the same
     /// day, the weekly one four days out.
