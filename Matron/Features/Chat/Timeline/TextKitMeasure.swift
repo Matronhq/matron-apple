@@ -88,6 +88,15 @@ enum TimelineTextViewFactory {
         view.isEditable = false
         view.isSelectable = true
         view.isScrollEnabled = false
+        // A text view is a scroll view, and from iOS 26 a scroll view
+        // that sits in a safe area draws a scroll edge effect there: a row
+        // scrolled under the navigation bar had its text blurred. These
+        // text views never scroll, so they never need one.
+        if #available(iOS 26.0, *) {
+            for effect in [view.topEdgeEffect, view.bottomEdgeEffect, view.leftEdgeEffect, view.rightEdgeEffect] {
+                effect.isHidden = true
+            }
+        }
         view.backgroundColor = .clear
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
