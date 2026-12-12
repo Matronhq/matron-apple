@@ -55,17 +55,22 @@ public struct Integration: Identifiable, Hashable, Sendable {
     /// When it was removed after its revoke: its slug is freed and its
     /// feed archived, and only its "Changes" history is left to read.
     public let removedAt: Date?
+    /// When a panic lock suspended it. Its token is refused until the
+    /// user re-confirms it, one integration at a time. A revoked one is
+    /// never suspended.
+    public let suspendedAt: Date?
     /// Its feed conversation, to open from Settings.
     public let feedConvoID: String?
     public let createdAt: Date?
 
     public init(id: Int64, slug: String, displayName: String, scopes: [IntegrationScope],
                 pushLevel: IntegrationPushLevel = .normal, lastWriteAt: Date? = nil, writesToday: Int = 0,
-                revokedAt: Date? = nil, removedAt: Date? = nil, feedConvoID: String? = nil,
-                createdAt: Date? = nil) {
+                revokedAt: Date? = nil, removedAt: Date? = nil, suspendedAt: Date? = nil,
+                feedConvoID: String? = nil, createdAt: Date? = nil) {
         self.id = id; self.slug = slug; self.displayName = displayName; self.scopes = scopes
         self.pushLevel = pushLevel; self.lastWriteAt = lastWriteAt; self.writesToday = writesToday
-        self.revokedAt = revokedAt; self.removedAt = removedAt; self.feedConvoID = feedConvoID; self.createdAt = createdAt
+        self.revokedAt = revokedAt; self.removedAt = removedAt
+        self.suspendedAt = revokedAt == nil ? suspendedAt : nil; self.feedConvoID = feedConvoID; self.createdAt = createdAt
     }
 
     public init?(json: [String: Any]) {
@@ -85,12 +90,16 @@ public struct Integration: Identifiable, Hashable, Sendable {
             lastWriteAt: Self.date(json["last_write_at"]),
             writesToday: (json["writes_today"] as? NSNumber)?.intValue ?? 0,
             revokedAt: revokedAt, removedAt: removedAt,
+            // `suspended: true` with no time still counts as suspended.
+            suspendedAt: Self.date(json["suspended_at"])
+                ?? ((json["suspended"] as? Bool) == true ? Date(timeIntervalSince1970: 0) : nil),
             feedConvoID: json["feed_convo_id"] as? String,
             createdAt: Self.date(json["created_at"]))
     }
 
     public var isRevoked: Bool { revokedAt != nil }
     public var isRemoved: Bool { removedAt != nil }
+    public var isSuspended: Bool { suspendedAt != nil }
 
     /// This integration as the journal lists it once removed: its slug
     /// freed, its feed archived.
@@ -257,6 +266,8 @@ public struct IntegrationChange: Identifiable, Hashable, Sendable {
         case "revoke": "Revoked"
         case "remove": "Removed"
         case "adopt": "Adopted"
+        case "suspend": "Suspended"
+        case "confirm": "Re-confirmed"
         default: action
         }
     }
