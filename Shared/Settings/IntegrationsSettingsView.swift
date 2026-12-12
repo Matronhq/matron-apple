@@ -20,6 +20,9 @@ enum IntegrationsText {
         + "whenever an integration is allowed to ask them."
     static let tokenOnce = "Copy the token now. Matron shows it only once; if you lose it, rotate it."
     static let rotateConfirm = "The old token stops working at once. Anything using it must get the new one."
+    static let suspended = "The panic lock suspended this integration, so its token is refused. "
+        + "Re-confirm it with Face ID or Touch ID to let it write again. The token stays the same; "
+        + "rotate it as well if it may have leaked."
     static let removeConfirm = "Its token stops working at once. Its open notices and questions are cancelled, "
         + "its feed is archived and its slug is freed. Items it filed keep its name, and its change history stays."
 }
@@ -147,8 +150,9 @@ struct IntegrationRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: IntegrationIdentities.symbol)
-                .foregroundStyle(integration.isRevoked ? Color.secondary : Color.accentColor)
+            Image(systemName: integration.isSuspended ? "exclamationmark.triangle.fill" : IntegrationIdentities.symbol)
+                .foregroundStyle(integration.isRevoked ? Color.secondary
+                                 : integration.isSuspended ? Color.orange : Color.accentColor)
                 .frame(width: 22)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -177,6 +181,9 @@ struct IntegrationRow: View {
         }
         if let revoked = integration.revokedAt {
             return Self.isKnown(revoked) ? "Revoked " + relative(revoked, now: now) : "Revoked"
+        }
+        if let suspended = integration.suspendedAt {
+            return Self.isKnown(suspended) ? "Suspended " + relative(suspended, now: now) : "Suspended"
         }
         let last = integration.lastWriteAt.map { "Last write " + relative($0, now: now) } ?? "Never written"
         return last + " · \(integration.writesToday) today"
@@ -218,6 +225,16 @@ struct IntegrationDetailView: View {
         Form {
             if let error = model.errorMessage {
                 Section { Text(error).foregroundStyle(.red) }
+            }
+            if integration.isSuspended {
+                Section {
+                    LabeledContent("Status", value: IntegrationRow.activity(integration))
+                    Button("Re-confirm…") { Task { await model.confirm(integration) } }
+                        .disabled(model.isWorking)
+                        .accessibilityIdentifier("integration.reconfirm")
+                } footer: {
+                    Text(IntegrationsText.suspended)
+                }
             }
             if integration.isRemoved {
                 Section {

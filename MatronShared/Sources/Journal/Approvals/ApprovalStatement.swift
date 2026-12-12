@@ -1,5 +1,6 @@
 import CryptoKit
 import Foundation
+import MatronModels
 
 // Approval keys (step-up): the statement a device signs, and the encodings
 // around it. Pure: no keychain, no network, no UI. The journal's protocol
@@ -328,6 +329,31 @@ public enum ApprovalSubjects {
     /// `""` and an absent prompt hashes as `""`.
     public static func start(box: String, workdir: String?, prompt: String?) -> ApprovalSubject {
         build("start", [("box", box), ("workdir", workdir ?? "")], fixed: ["prompt_sha256": sha256(prompt ?? "")])
+    }
+
+    // MARK: Integrations
+
+    /// `scopes` as signed: the integration's final scopes in the
+    /// protocol's order, comma-separated.
+    public static func integrationScopes(_ scopes: [IntegrationScope]) -> String {
+        IntegrationScope.allCases.filter(scopes.contains).map(\.rawValue).joined(separator: ",")
+    }
+
+    public static func integrationCreate(slug: String, scopes: [IntegrationScope]) -> ApprovalSubject {
+        build("integration_create", [("slug", slug), ("scopes", integrationScopes(scopes))])
+    }
+
+    /// A change that adds a scope: `scopes` is the whole list it ends with.
+    public static func integrationScopes(id: Int64, scopes: [IntegrationScope]) -> ApprovalSubject {
+        build("integration_scopes", [("integration", String(id)), ("scopes", integrationScopes(scopes))])
+    }
+
+    public static func integrationRotate(id: Int64) -> ApprovalSubject {
+        ["op": "integration_rotate", "integration": String(id)]
+    }
+
+    public static func integrationConfirm(id: Int64) -> ApprovalSubject {
+        ["op": "integration_confirm", "integration": String(id)]
     }
 
     // MARK: Keys

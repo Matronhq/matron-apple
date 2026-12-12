@@ -97,10 +97,13 @@ public final class IntegrationsViewModel {
 
     @discardableResult
     public func setScopes(_ integration: Integration, _ scopes: Set<IntegrationScope>) async -> Bool {
-        await perform {
-            self.replace(try await self.api.updateIntegration(
-                id: integration.id, displayName: nil,
-                scopes: IntegrationScope.allCases.filter(scopes.contains), pushLevel: nil))
+        let list = IntegrationScope.allCases.filter(scopes.contains)
+        // Adding a scope needs Face ID or Touch ID; narrowing doesn't.
+        let widens = !scopes.isSubset(of: Set(integration.scopes))
+        return await perform {
+            self.replace(widens
+                ? try await self.api.widenIntegrationScopes(id: integration.id, name: integration.displayName, scopes: list)
+                : try await self.api.updateIntegration(id: integration.id, displayName: nil, scopes: list, pushLevel: nil))
         }
     }
 
@@ -115,9 +118,18 @@ public final class IntegrationsViewModel {
     @discardableResult
     public func rotate(_ integration: Integration) async -> Bool {
         await perform {
-            let minted = try await self.api.rotateIntegrationToken(id: integration.id)
+            let minted = try await self.api.rotateIntegrationToken(id: integration.id, name: integration.displayName)
             self.replace(minted.integration)
             self.shownToken = minted
+        }
+    }
+
+    /// Lifts the suspension a panic lock put on it, after Face ID or
+    /// Touch ID. Its token is the same one.
+    @discardableResult
+    public func confirm(_ integration: Integration) async -> Bool {
+        await perform {
+            self.replace(try await self.api.confirmIntegration(id: integration.id, name: integration.displayName))
         }
     }
 
@@ -180,6 +192,10 @@ public final class IntegrationsViewModel {
             try await work()
             errorMessage = nil
             return true
+        } catch ApprovalKeyFailure.cancelled {
+            // Backed out of Face ID or Touch ID: nothing changed, and
+            // nothing went wrong.
+            return false
         } catch {
             errorMessage = error.localizedDescription
             return false
