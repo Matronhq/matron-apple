@@ -185,6 +185,21 @@ final class IntegrationsViewModelTests: XCTestCase {
         XCTAssertTrue(model.errorMessage?.contains("approval key") == true)
     }
 
+    func testStaleScopesThatTurnOutToWidenAreSentSigned() async throws {
+        // Another device took questions away; this screen still shows them.
+        // Turning notices off here looks like a narrowing, but the journal
+        // sees questions being added back.
+        let api = StepUpRecorder(failure: nil, journalScopes: [.messages, .notices])
+        let model = IntegrationsViewModel(api: api, serverURL: URL(string: "https://journal.example.com")!)
+        await model.load()
+        let stale = Integration(id: 1, slug: "ci", displayName: "CI", scopes: [.messages, .notices, .questions])
+        let ok = await model.setScopes(stale, [.messages, .questions])
+        XCTAssertTrue(ok)
+        XCTAssertNil(model.errorMessage)
+        let calls = await api.calls
+        XCTAssertEqual(calls, ["update refused", "widen messages,questions"])
+    }
+
     func testOnlyAddingAScopeAsksForFaceID() async throws {
         let api = StepUpRecorder(failure: nil)
         let model = IntegrationsViewModel(api: api, serverURL: URL(string: "https://journal.example.com")!)
@@ -205,9 +220,14 @@ private actor StepUpRecorder: IntegrationsProviding {
     private var integration = Integration(id: 1, slug: "ci", displayName: "CI", scopes: [.messages, .notices],
                                           suspendedAt: Date())
     private let failure: Error?
+    /// What the journal holds, when it differs from what the list showed:
+    /// an unsigned change that adds to these is refused.
+    private let journalScopes: [IntegrationScope]?
     private(set) var calls: [String] = []
 
-    init(failure: Error?) { self.failure = failure }
+    init(failure: Error?, journalScopes: [IntegrationScope]? = nil) {
+        self.failure = failure; self.journalScopes = journalScopes
+    }
 
     private func signed() throws { if let failure { throw failure } }
     private func names(_ scopes: [IntegrationScope]) -> String { scopes.map(\.rawValue).joined(separator: ",") }
@@ -219,6 +239,10 @@ private actor StepUpRecorder: IntegrationsProviding {
     }
     func updateIntegration(id: Int64, displayName: String?, scopes: [IntegrationScope]?,
                            pushLevel: IntegrationPushLevel?) async throws -> Integration {
+        if let journalScopes, let scopes, !Set(scopes).isSubset(of: Set(journalScopes)) {
+            calls.append("update refused")
+            throw IntegrationError.approvalKeyNeeded
+        }
         calls.append("update " + names(scopes ?? []))
         integration = Integration(id: 1, slug: "ci", displayName: "CI", scopes: scopes ?? integration.scopes)
         return integration

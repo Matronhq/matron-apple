@@ -101,9 +101,20 @@ public final class IntegrationsViewModel {
         // Adding a scope needs Face ID or Touch ID; narrowing doesn't.
         let widens = !scopes.isSubset(of: Set(integration.scopes))
         return await perform {
-            self.replace(widens
-                ? try await self.api.widenIntegrationScopes(id: integration.id, name: integration.displayName, scopes: list)
-                : try await self.api.updateIntegration(id: integration.id, displayName: nil, scopes: list, pushLevel: nil))
+            if widens {
+                self.replace(try await self.api.widenIntegrationScopes(
+                    id: integration.id, name: integration.displayName, scopes: list))
+                return
+            }
+            do {
+                self.replace(try await self.api.updateIntegration(id: integration.id, displayName: nil,
+                                                                  scopes: list, pushLevel: nil))
+            } catch IntegrationError.approvalKeyNeeded {
+                // The scopes shown here were out of date and the change
+                // adds one after all: ask for Face ID and send it signed.
+                self.replace(try await self.api.widenIntegrationScopes(
+                    id: integration.id, name: integration.displayName, scopes: list))
+            }
         }
     }
 
