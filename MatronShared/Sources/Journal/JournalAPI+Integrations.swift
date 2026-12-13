@@ -8,13 +8,23 @@ import MatronModels
 public protocol IntegrationsProviding: Sendable {
     /// `GET /integrations`.
     func listIntegrations() async throws -> [Integration]
-    /// `POST /integrations`: the token comes back this once.
+    /// `POST /integrations`: the token comes back this once. Signed with
+    /// the user's approval key.
     func createIntegration(slug: String, displayName: String, scopes: [IntegrationScope]) async throws -> IntegrationToken
-    /// `PATCH /integrations/:id`: only the fields given change.
+    /// `PATCH /integrations/:id`: only the fields given change. Never
+    /// signed, so the journal refuses it when it adds a scope: use
+    /// `widenIntegrationScopes` for that.
     func updateIntegration(id: Int64, displayName: String?, scopes: [IntegrationScope]?,
                            pushLevel: IntegrationPushLevel?) async throws -> Integration
-    /// `POST /integrations/:id/rotate`: the old token stops working at once.
-    func rotateIntegrationToken(id: Int64) async throws -> IntegrationToken
+    /// `PATCH /integrations/:id` with `scopes` that add at least one
+    /// scope, signed with the user's approval key.
+    func widenIntegrationScopes(id: Int64, name: String, scopes: [IntegrationScope]) async throws -> Integration
+    /// `POST /integrations/:id/rotate`: the old token stops working at
+    /// once. Signed with the user's approval key.
+    func rotateIntegrationToken(id: Int64, name: String) async throws -> IntegrationToken
+    /// `POST /integrations/:id/confirm`: lifts the suspension a panic lock
+    /// put on it. Signed with the user's approval key.
+    func confirmIntegration(id: Int64, name: String) async throws -> Integration
     /// `DELETE /integrations/:id`: revoke. Its feed and items stay.
     func revokeIntegration(id: Int64) async throws -> Integration
     /// `POST /integrations/:id/remove`, only after revoke: frees its slug,
@@ -36,6 +46,13 @@ public enum IntegrationError: LocalizedError, Equatable {
     case revoked
     /// Remove was asked of an integration that is not revoked yet.
     case live
+    /// A panic lock suspended it, and the user has not re-confirmed it.
+    case suspended
+    /// Re-confirm was asked of an integration that is not suspended.
+    case notSuspended
+    /// The call needs the user's approval key and the account has none.
+    /// The journal never takes these calls unsigned.
+    case approvalKeyNeeded
     case other(String)
 
     public var errorDescription: String? {
@@ -45,6 +62,10 @@ public enum IntegrationError: LocalizedError, Equatable {
         case .slugTaken: "Another integration already uses that slug."
         case .revoked: "This integration is revoked. Its token can't be changed."
         case .live: "Revoke this integration before you remove it."
+        case .suspended: "This integration is suspended. Re-confirm it first."
+        case .notSuspended: "This integration isn't suspended."
+        case .approvalKeyNeeded:
+            "Creating an integration, giving it more to do, rotating its token or re-confirming it needs Face ID or Touch ID. Set up an approval key in Settings ▸ Approval keys first."
         case .other(let message): message
         }
     }
@@ -63,6 +84,9 @@ extension JournalAPI: IntegrationsProviding {
         case (409, "slug_taken"): return IntegrationError.slugTaken
         case (409, "integration_revoked"): return IntegrationError.revoked
         case (409, "integration_live"): return IntegrationError.live
+        case (403, "integration_suspended"): return IntegrationError.suspended
+        case (409, "integration_not_suspended"): return IntegrationError.notSuspended
+        case (403, "approval_required"): return IntegrationError.approvalKeyNeeded
         default: return JournalAPI.error(status: status, data: data)
         }
     }
@@ -94,6 +118,15 @@ extension JournalAPI: IntegrationsProviding {
         return IntegrationToken(integration: try integration(in: obj), token: token)
     }
 
+    /// `body` signed for `request`. Unlike other account actions these
+    /// calls have no unsigned form: an account with no approval key is
+    /// told it needs one, and nothing is sent.
+    private func signed(_ body: [String: Any], _ request: ApprovalRequest) async throws -> [String: Any] {
+        let signed = try await approved(body, request)
+        guard signed["approval"] != nil else { throw IntegrationError.approvalKeyNeeded }
+        return signed
+    }
+
     public func listIntegrations() async throws -> [Integration] {
         let obj = try await integrationsRequest("/integrations", listRoute: true)
         return (obj["integrations"] as? [[String: Any]] ?? []).compactMap(Integration.init(json:))
@@ -101,9 +134,11 @@ extension JournalAPI: IntegrationsProviding {
 
     public func createIntegration(slug: String, displayName: String,
                                   scopes: [IntegrationScope]) async throws -> IntegrationToken {
-        let obj = try await integrationsRequest("/integrations", method: "POST", body: [
+        let body = try await signed([
             "slug": slug, "display_name": displayName, "scopes": scopes.map(\.rawValue),
-        ])
+        ], ApprovalRequest(kind: .account, subject: ApprovalSubjects.integrationCreate(slug: slug, scopes: scopes),
+                           headline: "Create the integration \(displayName)"))
+        let obj = try await integrationsRequest("/integrations", method: "POST", body: body)
         return try Self.token(in: obj)
     }
 
@@ -116,8 +151,26 @@ extension JournalAPI: IntegrationsProviding {
         return try Self.integration(in: try await integrationsRequest("/integrations/\(id)", method: "PATCH", body: body))
     }
 
-    public func rotateIntegrationToken(id: Int64) async throws -> IntegrationToken {
-        try Self.token(in: try await integrationsRequest("/integrations/\(id)/rotate", method: "POST", body: [:]))
+    public func widenIntegrationScopes(id: Int64, name: String, scopes: [IntegrationScope]) async throws -> Integration {
+        let body = try await signed(["scopes": scopes.map(\.rawValue)], ApprovalRequest(
+            kind: .account, subject: ApprovalSubjects.integrationScopes(id: id, scopes: scopes),
+            headline: "Let \(name) do more"))
+        return try Self.integration(in: try await integrationsRequest("/integrations/\(id)", method: "PATCH", body: body))
+    }
+
+    public func rotateIntegrationToken(id: Int64, name: String) async throws -> IntegrationToken {
+        let body = try await signed([:], ApprovalRequest(
+            kind: .account, subject: ApprovalSubjects.integrationRotate(id: id),
+            headline: "Rotate the token of \(name)"))
+        return try Self.token(in: try await integrationsRequest("/integrations/\(id)/rotate", method: "POST", body: body))
+    }
+
+    public func confirmIntegration(id: Int64, name: String) async throws -> Integration {
+        let body = try await signed([:], ApprovalRequest(
+            kind: .account, subject: ApprovalSubjects.integrationConfirm(id: id),
+            headline: "Re-confirm \(name)",
+            detail: "The panic lock suspended this integration. Re-confirming lets its token write again. Rotate the token as well if it may have leaked."))
+        return try Self.integration(in: try await integrationsRequest("/integrations/\(id)/confirm", method: "POST", body: body))
     }
 
     public func revokeIntegration(id: Int64) async throws -> Integration {

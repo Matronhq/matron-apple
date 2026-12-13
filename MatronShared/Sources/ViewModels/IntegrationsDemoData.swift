@@ -24,6 +24,7 @@ public actor IntegrationsDemoData: IntegrationsProviding {
             Integration(id: 903, slug: "uptime", displayName: "Uptime monitor",
                         scopes: [.messages, .notices, .updateOwn],
                         lastWriteAt: now.addingTimeInterval(-60 * 18), writesToday: 11,
+                        suspendedAt: now.addingTimeInterval(-3600 * 3),
                         feedConvoID: "feed-uptime", createdAt: now.addingTimeInterval(-86_400 * 5)),
             Integration(id: 904, slug: "old-relay", displayName: "Old webhook relay",
                         scopes: [.messages], lastWriteAt: now.addingTimeInterval(-86_400 * 9),
@@ -45,10 +46,12 @@ public actor IntegrationsDemoData: IntegrationsProviding {
     }
 
     private func with(_ i: Integration, name: String? = nil, scopes: [IntegrationScope]? = nil,
-                      push: IntegrationPushLevel? = nil, revokedAt: Date? = nil) -> Integration {
+                      push: IntegrationPushLevel? = nil, revokedAt: Date? = nil,
+                      confirmed: Bool = false) -> Integration {
         Integration(id: i.id, slug: i.slug, displayName: name ?? i.displayName, scopes: scopes ?? i.scopes,
                     pushLevel: push ?? i.pushLevel, lastWriteAt: i.lastWriteAt, writesToday: i.writesToday,
-                    revokedAt: revokedAt ?? i.revokedAt, removedAt: i.removedAt, feedConvoID: i.feedConvoID, createdAt: i.createdAt)
+                    revokedAt: revokedAt ?? i.revokedAt, removedAt: i.removedAt,
+                    suspendedAt: confirmed ? nil : i.suspendedAt, feedConvoID: i.feedConvoID, createdAt: i.createdAt)
     }
 
     public func listIntegrations() async throws -> [Integration] { integrations }
@@ -73,7 +76,19 @@ public actor IntegrationsDemoData: IntegrationsProviding {
         return updated
     }
 
-    public func rotateIntegrationToken(id: Int64) async throws -> IntegrationToken {
+    public func widenIntegrationScopes(id: Int64, name: String, scopes: [IntegrationScope]) async throws -> Integration {
+        try await updateIntegration(id: id, displayName: nil, scopes: scopes, pushLevel: nil)
+    }
+
+    public func confirmIntegration(id: Int64, name: String) async throws -> Integration {
+        let i = try index(of: id)
+        guard integrations[i].isSuspended else { throw IntegrationError.notSuspended }
+        let updated = with(integrations[i], confirmed: true)
+        integrations[i] = updated
+        return updated
+    }
+
+    public func rotateIntegrationToken(id: Int64, name: String) async throws -> IntegrationToken {
         let i = try index(of: id)
         guard !integrations[i].isRevoked else { throw IntegrationError.revoked }
         return IntegrationToken(integration: integrations[i], token: Self.demoToken())
