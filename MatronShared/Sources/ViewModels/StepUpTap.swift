@@ -122,6 +122,12 @@ public enum StepUpTap {
     public static func send(item: TrackerItem, comment: TrackerComment?, label: String, verifiedText: String? = nil,
                             chatAsks: (any AgentChatPendingReading)? = nil,
                             api: any ItemsProviding, sync: any ItemsSyncing, signer: ApprovalSigner?) async -> Outcome {
+        // A shared secret's View button: the signed tap goes to the box
+        // that holds the value (`SecretViewModel`), never to the journal,
+        // where it would close the card and show nothing.
+        if comment == nil, SecretViewLink.isViewCard(item) {
+            return .failed("Open this card and tap View secret. The secret comes straight to this device.")
+        }
         guard mayNeedSignature(item: item, comment: comment, label: label) else { return .unsigned }
         guard let signer else {
             return .failed(ApprovalError.noKeyOnThisDevice.localizedDescription)

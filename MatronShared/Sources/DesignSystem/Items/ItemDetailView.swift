@@ -177,6 +177,10 @@ public struct ItemDetailView: View {
     /// (`SecretRequestLink(item:)`). `nil` draws no card: the request's
     /// link still opens the browser form.
     let onEnterSecret: ((SecretRequestLink) -> Void)?
+    /// Opens the View secret sheet for a shared secret's View card
+    /// (`SecretViewLink(item:)`). `nil` draws no card. The card's own View
+    /// button is never drawn: its tap goes to the box, not the journal.
+    let onViewSecret: ((SecretViewLink) -> Void)?
 
     public struct MultiSelectActions {
         /// Ticks or unticks a label: the asking comment's id (`nil` for the
@@ -322,7 +326,8 @@ public struct ItemDetailView: View {
                 onOpenMission: ((Int) -> Void)? = nil,
                 attachmentActions: AttachmentActions = .init(),
                 multiSelectActions: MultiSelectActions = .init(),
-                onEnterSecret: ((SecretRequestLink) -> Void)? = nil) {
+                onEnterSecret: ((SecretRequestLink) -> Void)? = nil,
+                onViewSecret: ((SecretViewLink) -> Void)? = nil) {
         self.init(model: model, draft: ItemReplyDraft(draft), image: image, animation: animation, expired: expired,
                   onOpenAttachment: onOpenAttachment,
                   onOpenLink: onOpenLink, onOpenConversation: onOpenConversation, onSubmit: onSubmit, onAttach: onAttach,
@@ -331,7 +336,7 @@ public struct ItemDetailView: View {
                   onAction: onAction, onRemoveAttachment: onRemoveAttachment, replyDelivery: replyDelivery,
                   onCommentAction: onCommentAction, onOpenMission: onOpenMission,
                   attachmentActions: attachmentActions, multiSelectActions: multiSelectActions,
-                  onEnterSecret: onEnterSecret)
+                  onEnterSecret: onEnterSecret, onViewSecret: onViewSecret)
     }
 
     public init(model: Model, draft: ItemReplyDraft, image: @escaping (TrackerAttachment) -> Image?,
@@ -348,9 +353,11 @@ public struct ItemDetailView: View {
                 onOpenMission: ((Int) -> Void)? = nil,
                 attachmentActions: AttachmentActions = .init(),
                 multiSelectActions: MultiSelectActions = .init(),
-                onEnterSecret: ((SecretRequestLink) -> Void)? = nil) {
+                onEnterSecret: ((SecretRequestLink) -> Void)? = nil,
+                onViewSecret: ((SecretViewLink) -> Void)? = nil) {
         self.multiSelectActions = multiSelectActions
         self.onEnterSecret = onEnterSecret
+        self.onViewSecret = onViewSecret
         self.model = model; self.draft = draft; self.image = image; self.animation = animation
         self.expired = expired
         self.onOpenAttachment = onOpenAttachment
@@ -414,7 +421,8 @@ public struct ItemDetailView: View {
     /// What a host that draws the thread itself reads back: the model, the
     /// rows, and the scroll behaviour the scrolling stack would have had.
     public var threadModel: Model { model }
-    public var threadRows: [ItemThreadRow] { Self.rows(for: model, offersActions: onAction != nil, offersSecret: onEnterSecret != nil) }
+    public var threadRows: [ItemThreadRow] { Self.rows(for: model, offersActions: onAction != nil, offersSecret: onEnterSecret != nil,
+                                                 offersSecretView: onViewSecret != nil) }
     public var answersCommentActions: Bool { onCommentAction != nil }
     public var threadStartsAtBottom: Bool { startsAtBottom }
     /// The instant the captions' relative dates are drawn against.
@@ -533,7 +541,8 @@ public struct ItemDetailView: View {
                     // (`SelectableMessageText.defersTextView`).
                     // `ItemDetailDeferredThreadTests` pins both.
                     VStack(alignment: .leading, spacing: ItemTypography.threadSpacing) {
-                        ForEach(Self.rows(for: model, offersActions: onAction != nil, offersSecret: onEnterSecret != nil)) { row in rowView(row) }
+                        ForEach(Self.rows(for: model, offersActions: onAction != nil, offersSecret: onEnterSecret != nil,
+                                                 offersSecretView: onViewSecret != nil)) { row in rowView(row) }
                         Color.clear.frame(height: 1).id(Self.bottomAnchorID)
                     }
                     // A reading measure, not a chat column: the thread caps
@@ -650,8 +659,10 @@ public struct ItemDetailView: View {
     /// The thread's rows for `model`, top to bottom. `offersActions` is
     /// whether the host answers the item's action buttons (`onAction`), and
     /// `offersSecret` whether it opens the secret entry sheet
-    /// (`onEnterSecret`).
-    public static func rows(for model: Model, offersActions: Bool, offersSecret: Bool = false) -> [ItemThreadRow] {
+    /// (`onEnterSecret`), and `offersSecretView` the View secret sheet
+    /// (`onViewSecret`).
+    public static func rows(for model: Model, offersActions: Bool, offersSecret: Bool = false,
+                            offersSecretView: Bool = false) -> [ItemThreadRow] {
         let item = model.item
         var rows: [ItemThreadRow] = [.header]
         // The phone's header carries the links and leaves the labels out.
@@ -662,8 +673,12 @@ public struct ItemDetailView: View {
         // Above the body: the bridge's body is long, and the button is what
         // the user came for.
         if offersSecret, SecretRequestLink(item: item) != nil { rows.append(.secret) }
+        else if offersSecretView, SecretViewLink(item: item) != nil { rows.append(.secret) }
         if drawsBody(model) { rows.append(.body) }
-        if offersActions, showsActions(model.actions, isOpen: item.state == .open) { rows.append(.actions) }
+        // A View card's View button is the card above, or nothing: as an
+        // ordinary tap it would go to the journal and show no secret.
+        if offersActions, showsActions(model.actions, isOpen: item.state == .open),
+           !SecretViewLink.isViewCard(item) { rows.append(.actions) }
         rows.append(.divider)
         rows += model.comments.map { .comment($0.id) }
         rows += model.pending.map { .pending($0.id) }
@@ -686,6 +701,8 @@ public struct ItemDetailView: View {
         case .secret:
             if let link = SecretRequestLink(item: item), let onEnterSecret {
                 SecretRequestCard(host: link.host, onEnter: { onEnterSecret(link) }, onOpenInBrowser: { onOpenLink(link.url) })
+            } else if let link = SecretViewLink(item: item), let onViewSecret {
+                SecretViewCard(host: link.host, onView: { onViewSecret(link) })
             }
         case .actions:
             if let state = model.multiSelect {
