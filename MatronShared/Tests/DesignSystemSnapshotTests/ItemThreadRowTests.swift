@@ -54,6 +54,25 @@ final class ItemThreadRowTests: XCTestCase {
         XCTAssertFalse(ItemDetailView.rows(for: model(item: item(body: "Body")), offersActions: true, offersSecret: true).contains(.secret))
     }
 
+    /// A shared secret's View card gets its View secret card, and never
+    /// its ordinary View button: that tap would go to the journal.
+    func test_aViewCard_getsItsCardAndNoActionButtons() {
+        let card = TrackerItem(id: "it_1", num: 1, kind: .question, title: "🔐 View secret: Deploy key",
+                               body: "An agent shared it.", labels: ["secret-view"],
+                               links: [TrackerLink(url: "https://viewer.example.com/sensitive?token=x", title: "View secret")],
+                               originConvoID: "c1", actions: ["View"], stepUp: true,
+                               subject: ["op": "view_secret", "box": "box-a", "secret": "s1"])
+        #if os(macOS)
+        let meta: [ItemThreadRow] = [.meta]
+        #else
+        let meta: [ItemThreadRow] = []
+        #endif
+        XCTAssertEqual(ItemDetailView.rows(for: model(item: card, actions: ["View"]), offersActions: true, offersSecretView: true),
+                       [.header] + meta + [.secret, .body, .divider])
+        XCTAssertEqual(ItemDetailView.rows(for: model(item: card, actions: ["View"]), offersActions: true),
+                       [.header] + meta + [.body, .divider], "no sheet to open, and still no View button")
+    }
+
     /// The working indicator is the last row, under replies still sending.
     func test_theWorkingRow_closesTheThread_whileTheAgentIsBusy() {
         let pending = [ItemDetailView.PendingComment(id: "p", body: "Three", attachmentCount: 0, attempts: 0, lastError: nil)]

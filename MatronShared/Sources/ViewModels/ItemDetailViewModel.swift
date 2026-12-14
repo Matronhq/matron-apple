@@ -1606,6 +1606,13 @@ public final class ItemDetailViewModel {
         if !queued, !recorded, enqueueingCommentActions[commentID] == label { clearEnqueueingCommentAction(commentID) }
     }
 
+    /// The View secret sheet's model for this item's View card: it signs
+    /// the tap with this view model's signer and reads the card through
+    /// the same journal.
+    public func secretViewer(for link: SecretViewLink) -> SecretViewModel {
+        SecretViewModel(link: link, api: api, signer: approvalSigner)
+    }
+
     /// Sends a tap that needs a signature. `nil` when no signature applies
     /// and the outbox should take it; otherwise whether it was sent (not
     /// sent: cancelled, or refused with `error` saying why).
