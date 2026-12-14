@@ -34,9 +34,15 @@ final class JournalVoiceFeedTests: XCTestCase {
         return seq
     }
 
-    /// The feed's clock: moved on by hand.
+    /// The feed's clock: moved on by hand. Read from the feed's sleeps,
+    /// off the main actor, so behind a lock.
     final class Clock: @unchecked Sendable {
-        var offset: TimeInterval = 0
+        private let lock = NSLock()
+        private var _offset: TimeInterval = 0
+        var offset: TimeInterval {
+            get { lock.withLock { _offset } }
+            set { lock.withLock { _offset = newValue } }
+        }
         var now: Date { Date().addingTimeInterval(offset) }
     }
     let clock = Clock()
