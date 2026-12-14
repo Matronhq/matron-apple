@@ -96,7 +96,8 @@ final class VoiceModeSession {
     static func voiceNoteTarget(_ target: VoiceModeEngine.SendTarget, store: JournalStore) -> VoiceNoteSession.Target {
         switch target {
         case .conversation(let id):
-            let title = (try? store.conversation(id: id))?.title.map { SessionTag.splitTitle($0).title } ?? ""
+            let stored = (try? store.conversation(id: id))?.title ?? ""
+            let title = SessionTag.splitTitle(stored).title
             return .init(kind: .conversation(id), title: title.isEmpty ? "this conversation" : title)
         case .item(let id):
             let title = (try? store.item(id: id))?.title ?? ""
