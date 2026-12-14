@@ -111,7 +111,6 @@ public final class JournalVoiceFeed: VoiceFeeding {
         let changes = needsChanges()
         let settle = needsSettle
         let sleep = self.sleep
-        refreshNeeds()
         needsTask = Task { [weak self] in
             for await _ in changes {
                 do { try await sleep(settle) } catch { return }
@@ -119,6 +118,9 @@ public final class JournalVoiceFeed: VoiceFeeding {
                 self?.refreshNeeds()
             }
         }
+        // After `needsTask` is set: this read arms the expiry of any
+        // permission prompt already waiting, the queue's included.
+        refreshNeeds()
     }
 
     /// Reads the queue again when the soonest permission prompt it holds

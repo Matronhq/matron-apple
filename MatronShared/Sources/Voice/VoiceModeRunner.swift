@@ -393,14 +393,17 @@ public final class VoiceModeRunner {
     /// goes when the connection is back; the engine is told (`sendFailed`)
     /// only when it does not already know. Once voice mode has ended a
     /// failed note is handed to `onUnsent` instead.
+    ///
+    /// The send holds the runner (`self`, not `weak self`) until it
+    /// settles: voice mode's owner lets go of it when it ends, and a note
+    /// whose send fails after that must still reach `onUnsent`. Each send
+    /// finishes, so nothing is kept for ever.
     private func deliver(_ recording: Recording, to target: VoiceModeEngine.SendTarget, announceFailure: Bool) {
-        Task { [weak self, sender] in
+        Task { [self, sender] in
             var recording = recording
             do {
                 if recording.blob == nil {
-                    let upload = recording.upload ?? self?.startUpload(of: recording.url)
-                    guard let upload else { return }
-                    recording.blob = try await upload.value
+                    recording.blob = try await (recording.upload ?? startUpload(of: recording.url)).value
                 }
                 guard let blob = recording.blob else { return }
                 try await sender.sendVoiceNote(blobRef: blob.ref, size: blob.size, to: target)
@@ -409,13 +412,12 @@ public final class VoiceModeRunner {
                 // A failed upload is not waited on again: the retry makes
                 // a fresh one.
                 recording.upload = nil
-                guard let self else { return }
-                if self.ended {
-                    self.onUnsent?(UnsentVoiceNote(url: recording.url, target: target))
+                if ended {
+                    onUnsent?(UnsentVoiceNote(url: recording.url, target: target))
                     return
                 }
-                self.unsent.append((recording, target))
-                if announceFailure { self.send(.sendFailed) }
+                unsent.append((recording, target))
+                if announceFailure { send(.sendFailed) }
             }
         }
     }

@@ -654,6 +654,33 @@ final class VoiceModeRunnerTests: XCTestCase {
         XCTAssertEqual(handed, [UnsentVoiceNote(url: file, target: .conversation("c1"))])
     }
 
+    /// The owner lets go of the runner as soon as voice mode ends: a send
+    /// that fails after that still reaches `onUnsent`.
+    func testANoteThatFailsAfterTheRunnerIsLetGoIsStillHandedOver() async {
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        sender.uploadGate = gate
+        var runner: VoiceModeRunner? = makeRunner()
+        final class Box { var handed: [UnsentVoiceNote] = [] }
+        let box = Box()
+        runner?.onUnsent = { box.handed.append($0) }
+        runner?.start(.conversation(id: "c1", title: "T", boxName: nil))
+        let file = recordingFile()
+        capture.fileToReturn = file
+        runner?.send(.words("merge it"))
+        fire(runner!, .silence)
+        await drain(runner!)
+        weak var gone = runner
+        runner?.send(.end)
+        runner = nil
+        await waitUntil { self.feed.stopped }
+        sender.uploadError = Offline()
+        open.yield()
+        await waitUntil { !box.handed.isEmpty }
+        XCTAssertEqual(box.handed, [UnsentVoiceNote(url: file, target: .conversation("c1"))])
+        await waitUntil { gone == nil }
+        XCTAssertNil(gone, "and then it goes")
+    }
+
     /// A line nothing could say: the screen gets it as unspoken, with the
     /// error sound, and the loop carries on.
     func testALineThatCouldNotBeSaidIsKeptForTheScreen() async {

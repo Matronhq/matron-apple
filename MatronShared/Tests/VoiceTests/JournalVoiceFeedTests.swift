@@ -317,6 +317,27 @@ final class JournalVoiceFeedTests: XCTestCase {
         feed.stop()
     }
 
+    /// A permission prompt already waiting when the watch starts (read
+    /// out from the queue) still leaves it when it runs out.
+    func testAPermissionPromptInTheInitialQueueAlsoExpires() async throws {
+        let seq = try apply("prompt", [
+            "question": "🔐 Permission: Claude wants to run Bash\nls",
+            "mode": "pick_one",
+            "options": [
+                ["id": "a", "label": "Allow once", "value": "perm:11111111-2222-3333-4444-555555555555:allow"],
+                ["id": "d", "label": "Deny", "value": "perm:11111111-2222-3333-4444-555555555555:deny"],
+            ],
+        ])
+        let feed = makeFeed(.everything)
+        XCTAssertEqual(feed.initialQueue().map(\.id), ["prompt:\(seq)"])
+        feed.startWatchingNeeds()
+        await settle(0.1)
+        clock.offset = NeedsYouQueue.permissionTTL + 1
+        await waitUntil { self.collected.last == .resolved(id: "prompt:\(seq)", expired: true) }
+        XCTAssertEqual(collected.last, .resolved(id: "prompt:\(seq)", expired: true))
+        feed.stop()
+    }
+
     /// What arrives is read off the store's change signal, once per burst.
     func testAnItemArrivesFromTheStoresChangeSignal() async throws {
         let (changes, signal) = AsyncStream<Void>.makeStream()

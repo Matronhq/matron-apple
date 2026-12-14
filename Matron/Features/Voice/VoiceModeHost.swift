@@ -53,10 +53,13 @@ final class VoiceModeSession {
     /// - Parameters:
     ///   - keepsScreenAwake: `false` for a sitting on the car's display,
     ///     which has no business with the iPhone's idle timer.
-    ///   - voiceNotes: where notes voice mode could not send go when it
-    ///     ends, each with Retry and Discard. `nil` leaves their files.
+    ///   - voiceNotes: the voice-note list that notes voice mode could not
+    ///     send go to when it ends, each with Retry and Discard. Asked when
+    ///     a note is handed over, not now: on the car, the iPhone's screen
+    ///     may set it up after voice mode has opened. `nil` then leaves the
+    ///     file where it is.
     init(entry: VoiceModeEntry, session: UserSession, deps: AppDependencies, settings: VoiceSettings,
-         keepsScreenAwake: Bool = true, voiceNotes: VoiceNoteSession? = nil) {
+         keepsScreenAwake: Bool = true, voiceNotes: @escaping @MainActor () -> VoiceNoteSession? = { nil }) {
         let audio = VoiceAudioEngine()
         let scope: JournalVoiceFeed.Scope
         switch entry {
@@ -70,17 +73,20 @@ final class VoiceModeSession {
             capture: VoiceCapture(audio: audio), audio: VoiceAudioSession(engine: audio), player: player,
             sender: deps.voiceSender(for: session), feed: feed, settings: settings,
             setScreenAwake: { if keepsScreenAwake { UIApplication.shared.isIdleTimerDisabled = $0 } })
-        if let voiceNotes {
-            let store = deps.journalStore(for: session)
-            let deliverer = deps.voiceNoteDeliverer(for: session)
-            runner.onUnsent = { note in
-                let target = Self.voiceNoteTarget(note.target, store: store)
-                guard let deliver = deliverer(target) else { return }
-                Task { @MainActor in
-                    let duration = await VoiceNoteSession.audioDuration(of: note.url) ?? 0
-                    voiceNotes.keepUnsent(note.url, duration: duration, to: target, deliver: deliver)
-                }
+        let store = deps.journalStore(for: session)
+        let deliverer = deps.voiceNoteDeliverer(for: session)
+        // The list's sign-in generation while this account is in use: a
+        // note handed over after a sign-out is the old account's.
+        let generation = voiceNotes()?.generation
+        runner.onUnsent = { note in
+            guard let list = voiceNotes() else { return }
+            guard generation == nil || generation == list.generation else {
+                try? FileManager.default.removeItem(at: note.url)
+                return
             }
+            let target = Self.voiceNoteTarget(note.target, store: store)
+            guard let deliver = deliverer(target) else { return }
+            list.keepUnsent(note.url, to: target, deliver: deliver, generation: generation ?? list.generation)
         }
         // A note kept while offline goes as soon as the socket is back.
         let sync = deps.syncEngine(for: session)
@@ -183,8 +189,9 @@ struct VoiceModeHost: View {
         // yet: it is dropped, and none can start while voice mode is on.
         voiceNotes?.cancel()
         voiceNotes?.isVoiceModeOn = true
+        let voiceNotes = self.voiceNotes
         let made = VoiceModeSession(entry: entry, session: session, deps: deps, settings: settings,
-                                    voiceNotes: voiceNotes)
+                                    voiceNotes: { voiceNotes })
         made.runner.onEnded = { _ in onClose() }
         voice = made
         made.start(entry)
