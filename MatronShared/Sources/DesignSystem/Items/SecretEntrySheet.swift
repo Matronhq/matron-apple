@@ -202,11 +202,6 @@ public struct SecretEntrySheet: View {
                 ProgressView()
                 Text("Opening the request…").foregroundStyle(.secondary)
             }
-        case .locked:
-            Label("Unlock with Face ID, Touch ID or your passcode to enter the secret.", systemImage: "lock")
-                .fixedSize(horizontal: false, vertical: true)
-            Button("Unlock", action: onRetry).buttonStyle(.borderedProminent)
-                .accessibilityIdentifier("secret-unlock")
         case .ready(let details):
             form(details, sending: false, error: nil)
         case .sending(let details):

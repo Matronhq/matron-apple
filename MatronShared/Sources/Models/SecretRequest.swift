@@ -98,7 +98,7 @@ public enum SecretRequestError: Error, Equatable, Sendable {
 
 /// Where the secret entry sheet is.
 public enum SecretEntryPhase: Equatable, Sendable {
-    /// Unlocking with Face ID, then reading the request from the box.
+    /// Reading the request from the box.
     case loading
     /// Waiting for the value.
     case ready(SecretRequestDetails)
@@ -106,6 +106,4 @@ public enum SecretEntryPhase: Equatable, Sendable {
     case sent(label: String)
     /// `details` is `nil` when the request could not be read at all.
     case failed(SecretRequestError, details: SecretRequestDetails?)
-    /// The user cancelled Face ID.
-    case locked
 }

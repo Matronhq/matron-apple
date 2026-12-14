@@ -1,23 +1,13 @@
 import XCTest
-import MatronAuth
 import MatronModels
 @testable import MatronViewModels
 
-/// The secret entry sheet's model: Face ID first, then the request, then
-/// one send. The value is a fixed dummy string, never a real secret.
+/// The secret entry sheet's model: the request, then one send. No Face ID. The value is a fixed dummy string, never a real secret.
 @MainActor
 final class SecretEntryModelTests: XCTestCase {
     private let dummy = "dummy-value-not-a-secret"
     private let link = SecretRequestLink(url: URL(string: "https://viewer.example.com/l/AbCdEfGh1234")!)
     private let details = SecretRequestDetails(label: "Deploy key", multiline: true, context: nil, expiresAt: nil, token: "tok")
-
-    private final class Auth: BiometricAuthenticating, @unchecked Sendable {
-        var method: String? = "Face ID"
-        var unlocks = true
-        var calls = 0
-        func availableMethodName() -> String? { method }
-        func authenticate(reason: String) async throws -> Bool { calls += 1; return unlocks }
-    }
 
     private final class Box: SecretRequestBox, @unchecked Sendable {
         var detailsResult: Result<SecretRequestDetails, SecretRequestError>
@@ -31,33 +21,16 @@ final class SecretEntryModelTests: XCTestCase {
         }
     }
 
-    func testUnlocksThenReadsTheRequest() async {
-        let auth = Auth(); let box = Box(details: .success(details))
-        let model = SecretEntryModel(link: link, box: box, auth: auth)
+    func testReadsTheRequestWithNoUnlockStep() async {
+        let model = SecretEntryModel(link: link, box: Box(details: .success(details)))
         await model.start()
-        XCTAssertEqual(auth.calls, 1)
         XCTAssertEqual(model.phase, .ready(details))
         XCTAssertEqual(model.host, "viewer.example.com")
     }
 
-    func testACancelledFaceIDReadsNothing() async {
-        let auth = Auth(); auth.unlocks = false
-        let model = SecretEntryModel(link: link, box: Box(details: .success(details)), auth: auth)
-        await model.start()
-        XCTAssertEqual(model.phase, .locked)
-    }
-
-    func testADeviceWithNoWayToUnlockGoesStraightOn() async {
-        let auth = Auth(); auth.method = nil
-        let model = SecretEntryModel(link: link, box: Box(details: .success(details)), auth: auth)
-        await model.start()
-        XCTAssertEqual(auth.calls, 0)
-        XCTAssertEqual(model.phase, .ready(details))
-    }
-
     func testSendsOnceAndWipesTheValue() async {
         let box = Box(details: .success(details))
-        let model = SecretEntryModel(link: link, box: box, auth: Auth())
+        let model = SecretEntryModel(link: link, box: box)
         await model.start()
         XCTAssertFalse(model.canSend, "nothing typed")
         model.value = dummy
@@ -73,7 +46,7 @@ final class SecretEntryModelTests: XCTestCase {
 
     func testAnotherDeviceGotThereFirst() async {
         let box = Box(details: .success(details)); box.submitError = .answered
-        let model = SecretEntryModel(link: link, box: box, auth: Auth())
+        let model = SecretEntryModel(link: link, box: box)
         await model.start()
         model.value = dummy
         await model.send()
@@ -84,7 +57,7 @@ final class SecretEntryModelTests: XCTestCase {
 
     func testANetworkFailureKeepsTheValueForAnotherTry() async {
         let box = Box(details: .success(details)); box.submitError = .unreachable
-        let model = SecretEntryModel(link: link, box: box, auth: Auth())
+        let model = SecretEntryModel(link: link, box: box)
         await model.start()
         model.value = dummy
         await model.send()
@@ -98,7 +71,7 @@ final class SecretEntryModelTests: XCTestCase {
     }
 
     func testAnAnsweredRequestIsSaidBeforeTyping() async {
-        let model = SecretEntryModel(link: link, box: Box(details: .failure(.answered)), auth: Auth())
+        let model = SecretEntryModel(link: link, box: Box(details: .failure(.answered)))
         await model.start()
         XCTAssertEqual(model.phase, .failed(.answered, details: nil))
         model.value = dummy
@@ -106,7 +79,7 @@ final class SecretEntryModelTests: XCTestCase {
     }
 
     func testClearWipesTheValue() {
-        let model = SecretEntryModel(link: link, box: Box(details: .success(details)), auth: Auth())
+        let model = SecretEntryModel(link: link, box: Box(details: .success(details)))
         model.value = dummy
         model.clear()
         XCTAssertEqual(model.value, "")

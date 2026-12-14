@@ -27,7 +27,8 @@ struct SecretEntryPresentation: ViewModifier {
                 })
             }
             .onChange(of: scenePhase) { _, phase in
-                // Not on `.inactive`: Face ID itself makes the scene inactive.
+                // Not on `.inactive`: a system alert or Control Centre makes
+                // the scene inactive while the user is still on the sheet.
                 if phase == .background { entry?.clear() }
             }
     }
@@ -58,7 +59,7 @@ extension View {
 }
 
 extension SecretEntryModel {
-    /// A new sheet's model, already unlocking and reading the request.
+    /// A new sheet's model, already reading the request.
     @MainActor
     static func started(for link: SecretRequestLink) -> SecretEntryModel {
         let model = SecretEntryModel(link: link)

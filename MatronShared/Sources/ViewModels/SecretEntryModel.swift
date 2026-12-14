@@ -1,6 +1,5 @@
 import Foundation
 import Observation
-import MatronAuth
 import MatronJournal
 import MatronModels
 
@@ -11,8 +10,12 @@ public protocol SecretRequestBox: Sendable {
     func submit(_ value: String, details: SecretRequestDetails, to link: SecretRequestLink) async throws
 }
 
-/// Drives the secret entry sheet: Face ID first, then the request from the
-/// box, then the value, posted straight back to the box.
+/// Drives the secret entry sheet: the request from the box, then the value,
+/// posted straight back to the box.
+///
+/// There is no Face ID step. Sending a value reveals nothing, and the link
+/// alone answers the request in a browser too, so a check here would guard
+/// nothing the box enforces.
 ///
 /// The value lives in `value` while the sheet is open and nowhere else. It
 /// is never logged, saved as a draft or put in the journal, and `clear()`
@@ -26,11 +29,9 @@ public final class SecretEntryModel: Identifiable {
     public var value: String = ""
 
     private let box: any SecretRequestBox
-    private let auth: any BiometricAuthenticating
 
-    public init(link: SecretRequestLink, box: any SecretRequestBox = SecretRequestClient(),
-                auth: any BiometricAuthenticating = LocalBiometricAuthenticator()) {
-        self.link = link; self.box = box; self.auth = auth
+    public init(link: SecretRequestLink, box: any SecretRequestBox = SecretRequestClient()) {
+        self.link = link; self.box = box
     }
 
     /// The box the value goes to.
@@ -47,15 +48,9 @@ public final class SecretEntryModel: Identifiable {
         }
     }
 
-    /// Unlocks with Face ID or Touch ID (or the device passcode), then
-    /// reads the request. A device with no way to unlock at all goes
-    /// straight on: the link alone answers the request in a browser too.
+    /// Reads the request from the box.
     public func start() async {
         phase = .loading
-        if auth.availableMethodName() != nil {
-            let unlocked = (try? await auth.authenticate(reason: "Send a secret to the agent that asked for it")) ?? false
-            guard unlocked else { phase = .locked; return }
-        }
         do {
             phase = .ready(try await box.details(for: link))
         } catch let error as SecretRequestError {
