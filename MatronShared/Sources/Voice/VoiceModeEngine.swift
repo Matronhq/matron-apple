@@ -350,8 +350,11 @@ private struct Machine {
             playbackFinished(id)
         case .playbackFailed(let id):
             guard s.phase == .speaking, let line = s.playing, line.id == id else { return }
-            fx.append(.earcon(.error))
+            let start = fx.count
             playbackFinished(id)
+            // The error sound, where the audio stays on to play it: moving
+            // on to waiting lets go of the audio, which would cut it off.
+            if s.audioActive { fx.insert(.earcon(.error), at: start) }
             // Moving on may have started the next line already: that one
             // is on the screen then, and this one is not kept.
             if s.playing == nil { s.unspoken = line.text }

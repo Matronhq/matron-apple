@@ -53,13 +53,13 @@ final class VoiceModeSession {
     /// - Parameters:
     ///   - keepsScreenAwake: `false` for a sitting on the car's display,
     ///     which has no business with the iPhone's idle timer.
-    ///   - voiceNotes: the voice-note list that notes voice mode could not
-    ///     send go to when it ends, each with Retry and Discard. Asked when
-    ///     a note is handed over, not now: on the car, the iPhone's screen
-    ///     may set it up after voice mode has opened. `nil` then leaves the
-    ///     file where it is.
+    ///   - voiceNotes: hands the voice-note list, once there is one, to the
+    ///     closure it is given. Notes voice mode could not send go on it
+    ///     when it ends, each with Retry and Discard. On the car the list
+    ///     belongs to the iPhone's screen, which may come up later.
     init(entry: VoiceModeEntry, session: UserSession, deps: AppDependencies, settings: VoiceSettings,
-         keepsScreenAwake: Bool = true, voiceNotes: @escaping @MainActor () -> VoiceNoteSession? = { nil }) {
+         keepsScreenAwake: Bool = true,
+         voiceNotes: @escaping @MainActor (@escaping @MainActor (VoiceNoteSession) -> Void) -> Void = { _ in }) {
         let audio = VoiceAudioEngine()
         let scope: JournalVoiceFeed.Scope
         switch entry {
@@ -74,25 +74,40 @@ final class VoiceModeSession {
             sender: deps.voiceSender(for: session), feed: feed, settings: settings,
             setScreenAwake: { if keepsScreenAwake { UIApplication.shared.isIdleTimerDisabled = $0 } })
         let store = deps.journalStore(for: session)
-        let deliverer = deps.voiceNoteDeliverer(for: session)
-        // The list's sign-in generation while this account is in use: a
-        // note handed over after a sign-out is the old account's.
-        let generation = voiceNotes()?.generation
+        let sender = deps.voiceSender(for: session)
         runner.onUnsent = { note in
-            guard let list = voiceNotes() else { return }
-            guard generation == nil || generation == list.generation else {
-                try? FileManager.default.removeItem(at: note.url)
-                return
+            voiceNotes { list in
+                // Only onto this account's list: after a sign-out the
+                // note is the old account's, and is deleted.
+                guard CarPlayLink.shared.session?.isSameSignIn(as: session) == true else {
+                    try? FileManager.default.removeItem(at: note.url)
+                    return
+                }
+                list.keepUnsent(note.url, to: Self.voiceNoteTarget(note.target, store: store),
+                                deliver: Self.noteOnly(sender: sender, to: note.target), generation: list.generation)
             }
-            let target = Self.voiceNoteTarget(note.target, store: store)
-            guard let deliver = deliverer(target) else { return }
-            list.keepUnsent(note.url, to: target, deliver: deliver, generation: generation ?? list.generation)
         }
         // A note kept while offline goes as soon as the socket is back.
         let sync = deps.syncEngine(for: session)
         connectionTask = Task { [weak runner] in
             for await state in sync.stateStream() {
                 if case .running = state { runner?.connectionRestored() }
+            }
+        }
+    }
+
+    /// Retry for a note recorded in voice mode: the note alone, as voice
+    /// mode sends it. Not through the place's composer, which would send
+    /// a draft left there along with it.
+    static func noteOnly(sender: any VoiceSending, to target: VoiceModeEngine.SendTarget) -> VoiceNoteSession.Deliver {
+        { url, _ in
+            do {
+                let data = try Data(contentsOf: url)
+                let ref = try await sender.upload(data)
+                try await sender.sendVoiceNote(blobRef: ref, size: data.count, to: target)
+                return nil
+            } catch {
+                return "Not sent: \(error.localizedDescription)"
             }
         }
     }
@@ -191,7 +206,7 @@ struct VoiceModeHost: View {
         voiceNotes?.isVoiceModeOn = true
         let voiceNotes = self.voiceNotes
         let made = VoiceModeSession(entry: entry, session: session, deps: deps, settings: settings,
-                                    voiceNotes: { voiceNotes })
+                                    voiceNotes: { body in if let voiceNotes { body(voiceNotes) } })
         made.runner.onEnded = { _ in onClose() }
         voice = made
         made.start(entry)

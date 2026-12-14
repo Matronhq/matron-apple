@@ -16,7 +16,7 @@ public final class VoiceModeRunner {
     /// whose send fails after that. The receiver owns the file (the app
     /// puts it on the voice-note Retry / Discard list). Unset, the files
     /// are left where they are.
-    @ObservationIgnored public var onUnsent: ((UnsentVoiceNote) -> Void)?
+    @ObservationIgnored public var onUnsent: (@MainActor (UnsentVoiceNote) -> Void)?
 
     @ObservationIgnored private let capture: any VoiceCapturing
     @ObservationIgnored private let audio: any VoiceAudioControlling

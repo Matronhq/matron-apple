@@ -1414,6 +1414,19 @@ final class VoiceModeEngineTests: XCTestCase {
         XCTAssertEqual(waitingAgain.unspoken, "Done.", "still on the screen while nothing else is")
         XCTAssertNil(run(waitingAgain, .arrived(next)).0.unspoken)
     }
+
+    /// A failed line that leads to waiting lets go of the audio: no error
+    /// sound is started only to be cut off. The line is still kept.
+    func testAFailedLineBeforeWaitingPlaysNoErrorSound() {
+        let (failing, _) = run(waiting(), .sendFailed)
+        XCTAssertEqual(failing.phase, .speaking)
+        XCTAssertEqual(failing.after, .wait)
+        let (failed, effects) = run(failing, .playbackFailed(failing.playing!.id))
+        XCTAssertEqual(failed.phase, .waiting)
+        XCTAssertTrue(effects.contains(.releaseAudio))
+        XCTAssertFalse(effects.contains(.earcon(.error)))
+        XCTAssertEqual(failed.unspoken, VoicePhrases.notSentOffline)
+    }
 }
 
 // MARK: - Token-less spellings

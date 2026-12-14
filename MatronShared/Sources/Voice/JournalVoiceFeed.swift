@@ -128,9 +128,11 @@ public final class JournalVoiceFeed: VoiceFeeding {
     private func armExpiry() {
         expiryTask?.cancel()
         expiryTask = nil
-        let current = now()
-        guard needsTask != nil, let next = permissionDeadlines.values.filter({ $0 > current }).min() else { return }
-        let wait = next.timeIntervalSince(current)
+        // Every deadline still held is a prompt still in the queue (one
+        // that leaves drops its deadline), so one already past, crossed
+        // during the read, is read again almost at once.
+        guard needsTask != nil, let next = permissionDeadlines.values.min() else { return }
+        let wait = max(next.timeIntervalSince(now()), 0.05)
         let sleep = self.sleep
         expiryTask = Task { [weak self] in
             do { try await sleep(wait) } catch { return }

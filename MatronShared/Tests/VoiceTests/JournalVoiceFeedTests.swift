@@ -47,10 +47,10 @@ final class JournalVoiceFeedTests: XCTestCase {
                                     needsSettle: 0.02, now: { clock.now },
                                     sleep: { seconds in
                                         // A long wait (a permission running out) ends
-                                        // when the test moves the clock past it.
+                                        // once the test has moved the clock past it,
+                                        // whether before or after this began.
                                         guard seconds > 60 else { return try await Task.sleep(for: .seconds(seconds)) }
-                                        let start = clock.offset
-                                        while clock.offset - start < seconds - 1 { try await Task.sleep(for: .milliseconds(10)) }
+                                        while clock.offset < seconds - 1 { try await Task.sleep(for: .milliseconds(10)) }
                                     })
         let events = feed.events
         collector = Task { [weak self] in
