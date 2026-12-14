@@ -359,6 +359,37 @@ final class VoiceNoteSessionTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 
+    /// A note voice mode could not send joins the list with Retry and
+    /// Discard, and Retry sends that file to its place.
+    func test_keepUnsent_putsANoteFromVoiceModeOnTheRetryList() async throws {
+        let session = makeSession()
+        let inbox = Inbox()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("voice-\(UUID()).m4a")
+        try Data("AUDIO".utf8).write(to: url)
+        await session.keepUnsent(url, to: chatA, deliver: inbox.deliver, generation: session.generation).value
+        let failure = try XCTUnwrap(session.failures.first)
+        XCTAssertEqual(failure.target, chatA)
+        XCTAssertEqual(failure.message, VoiceNoteSession.unsentFromVoiceModeMessage)
+        XCTAssertTrue(failure.canRetry)
+        await session.retry(failure.id)?.value
+        XCTAssertEqual(inbox.delivered.map(\.0), [url])
+        XCTAssertTrue(session.failures.isEmpty)
+    }
+
+    /// Handed over after a sign-out: the old account's note is deleted,
+    /// not put on the next account's list.
+    func test_keepUnsent_afterASignOut_dropsTheNote() async throws {
+        let session = makeSession()
+        let inbox = Inbox()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("voice-\(UUID()).m4a")
+        try Data("AUDIO".utf8).write(to: url)
+        let before = session.generation
+        session.reset()
+        await session.keepUnsent(url, to: chatA, deliver: inbox.deliver, generation: before).value
+        XCTAssertTrue(session.failures.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
     func test_discardFailed_deletesTheFile() async throws {
         let session = makeSession()
         let inbox = Inbox()

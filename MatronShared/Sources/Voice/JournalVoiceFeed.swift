@@ -42,7 +42,10 @@ public final class JournalVoiceFeed: VoiceFeeding {
     /// cleaner's version is used (spec: up to four seconds).
     private let summaryWait: TimeInterval
     private let poll: TimeInterval
-    private let needsPoll: TimeInterval
+    /// How long a change to the store waits before "what needs you" is
+    /// read again, so a burst of commits costs one read.
+    private let needsSettle: TimeInterval
+    private let needsChanges: () -> AsyncStream<Void>
     private let now: @Sendable () -> Date
     private let sleep: @Sendable (TimeInterval) async throws -> Void
 
@@ -51,11 +54,15 @@ public final class JournalVoiceFeed: VoiceFeeding {
     /// Per conversation: nothing at or below this seq is a new reply.
     private var floors: [String: Int64] = [:]
     private var needsTask: Task<Void, Never>?
+    /// Wakes the queue when the next permission prompt runs out: that
+    /// changes "what needs you" with nothing written to the store.
+    private var expiryTask: Task<Void, Never>?
     private var known: Set<String> = []
     private var permissionDeadlines: [String: Date] = [:]
 
     public init(store: JournalStore, text: VoiceTextMaker, scope: Scope, summaryWait: TimeInterval = 4,
-                poll: TimeInterval = 0.25, needsPoll: TimeInterval = 2,
+                poll: TimeInterval = 0.25, needsSettle: TimeInterval = 0.25,
+                needsChanges: (() -> AsyncStream<Void>)? = nil,
                 now: @escaping @Sendable () -> Date = { Date() },
                 sleep: @escaping @Sendable (TimeInterval) async throws -> Void = { try await Task.sleep(for: .seconds($0)) }) {
         self.store = store
@@ -63,7 +70,8 @@ public final class JournalVoiceFeed: VoiceFeeding {
         self.scope = scope
         self.summaryWait = summaryWait
         self.poll = poll
-        self.needsPoll = needsPoll
+        self.needsSettle = needsSettle
+        self.needsChanges = needsChanges ?? { [store] in store.needsYouChangesStream() }
         self.now = now
         self.sleep = sleep
         (events, continuation) = AsyncStream.makeStream(of: VoiceModeEngine.Event.self)
@@ -87,7 +95,9 @@ public final class JournalVoiceFeed: VoiceFeeding {
     }
 
     /// Starts telling the engine about prompts and items as they start and
-    /// stop needing the user.
+    /// stop needing the user: read again after each change to the store,
+    /// and when a permission prompt runs out. Nothing is read while
+    /// nothing changes.
     public func startWatchingNeeds() {
         guard needsTask == nil else { return }
         if case .conversation = scope {
@@ -98,13 +108,36 @@ public final class JournalVoiceFeed: VoiceFeeding {
             }
             known.formUnion(items.map(\.id))
         }
-        let interval = needsPoll
+        let changes = needsChanges()
+        let settle = needsSettle
         let sleep = self.sleep
         needsTask = Task { [weak self] in
-            while !Task.isCancelled {
+            for await _ in changes {
+                do { try await sleep(settle) } catch { return }
+                guard !Task.isCancelled else { return }
                 self?.refreshNeeds()
-                do { try await sleep(interval) } catch { return }
             }
+        }
+        // After `needsTask` is set: this read arms the expiry of any
+        // permission prompt already waiting, the queue's included.
+        refreshNeeds()
+    }
+
+    /// Reads the queue again when the soonest permission prompt it holds
+    /// runs out (the bridge denies it then, and it leaves the queue).
+    private func armExpiry() {
+        expiryTask?.cancel()
+        expiryTask = nil
+        // Every deadline still held is a prompt still in the queue (one
+        // that leaves drops its deadline), so one already past, crossed
+        // during the read, is read again almost at once.
+        guard needsTask != nil, let next = permissionDeadlines.values.min() else { return }
+        let wait = max(next.timeIntervalSince(now()), 0.05)
+        let sleep = self.sleep
+        expiryTask = Task { [weak self] in
+            do { try await sleep(wait) } catch { return }
+            guard !Task.isCancelled else { return }
+            self?.refreshNeeds()
         }
     }
 
@@ -142,6 +175,7 @@ public final class JournalVoiceFeed: VoiceFeeding {
             let expired = permissionDeadlines.removeValue(forKey: id).map { now() >= $0 } ?? false
             continuation.yield(.resolved(id: id, expired: expired))
         }
+        armExpiry()
     }
 
     private func boxName(_ deviceID: Int64?) -> String? {
@@ -242,6 +276,8 @@ public final class JournalVoiceFeed: VoiceFeeding {
         replies = [:]
         needsTask?.cancel()
         needsTask = nil
+        expiryTask?.cancel()
+        expiryTask = nil
         continuation.finish()
     }
 }

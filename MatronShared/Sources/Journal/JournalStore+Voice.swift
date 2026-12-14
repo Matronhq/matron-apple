@@ -1,5 +1,8 @@
 import Foundation
 import GRDB
+import os
+
+private let voiceStoreLogger = Logger(subsystem: "chat.matron", category: "journal-store-voice")
 
 // Voice mode reads (spec 2026-10-03 §3, §5). Everything here is derived
 // from tables the sync engine already fills: no new table, no new sync.
@@ -85,6 +88,11 @@ extension JournalStore {
     /// The journal's old-client mirror of an item marker (`fallback_for`)
     /// is not a reply and is skipped. `message_ref` needs no column: the
     /// mirror stores every payload whole.
+    ///
+    /// A reply is published while its turn runs. Text that lands after the
+    /// turn has ended (a long reply's late chunk, a bridge notice such as
+    /// "Always allowing Bash") is not a new reply and is skipped: see
+    /// `isInsideTurn`.
     public func lastAgentReply(convoID: String, afterSeq: Int64 = 0) throws -> AgentReplyRow? {
         let own = ownSender
         return try db.read { db in
@@ -100,6 +108,7 @@ extension JournalStore {
                 // A silent line is a record, not part of a reply to read out.
                 if JournalEventType.isSilent(payload: payload) { continue }
                 guard let body = payload["body"] as? String, !body.isEmpty else { continue }
+                guard try Self.isInsideTurn(db, convoID: convoID, seq: row.seq) else { continue }
                 guard let ref = payload["message_ref"] as? String, !ref.isEmpty else {
                     if newestPlain == nil { newestPlain = AgentReplyRow(seq: row.seq, messageRef: nil, body: body) }
                     continue
@@ -123,6 +132,37 @@ extension JournalStore {
                 return AgentReplyRow(seq: row.seq, messageRef: ref, body: chunks.joined(separator: "\n\n"))
             }
             return newestPlain
+        }
+    }
+
+    /// Whether the row at `seq` was published while a turn ran: the
+    /// newest `session_status` before it says `running`. A conversation
+    /// with no status before the row (an old bridge, the first events of
+    /// a conversation) gives no evidence either way and counts as inside.
+    static func isInsideTurn(_ db: Database, convoID: String, seq: Int64) throws -> Bool {
+        guard let status = try EventRecord.fetchOne(db, sql: """
+            SELECT * FROM event WHERE convo_id = ? AND type = 'session_status' AND seq < ?
+            ORDER BY seq DESC LIMIT 1
+            """, arguments: [convoID, seq]) else { return true }
+        return (status.journalEvent.payload["state"] as? String) == "running"
+    }
+
+    /// One signal per commit that may change "what needs you": a prompt
+    /// or its answer, an item, a conversation's unread count or state, an
+    /// agent's name. Coalesced to the newest, so a reader that is busy
+    /// refreshing gets one more signal, not a backlog.
+    public func needsYouChangesStream() -> AsyncStream<Void> {
+        AsyncStream(bufferingPolicy: .bufferingNewest(1)) { continuation in
+            let observation = DatabaseRegionObservation(
+                tracking: Table("event"), Table(ItemRecord.databaseTableName),
+                Table(ConversationRecord.databaseTableName), Table("agent"))
+            let cancellable = observation.start(in: db) { error in
+                voiceStoreLogger.error("needs-you observation failed: \(error.localizedDescription, privacy: .public)")
+                continuation.finish()
+            } onChange: { _ in
+                continuation.yield()
+            }
+            continuation.onTermination = { _ in cancellable.cancel() }
         }
     }
 

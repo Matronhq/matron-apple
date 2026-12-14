@@ -119,7 +119,7 @@ public final class VoiceNoteSession {
     /// Bumped by `reset()`: a send still uploading for the signed-out
     /// account settles into nothing rather than into the next account's
     /// failures.
-    private var generation = 0
+    public private(set) var generation = 0
     /// Surfaces currently showing the owning composer's own recording bar
     /// (`ownerAppeared(_:)`): the app-wide indicator hides while one is on
     /// screen rather than doubling up the controls.
@@ -361,6 +361,32 @@ public final class VoiceNoteSession {
         guard let saved = savedNotes[id], let resolveDeliver, let deliver = resolveDeliver(target) else { return nil }
         return (saved.url, saved.duration, deliver)
     }
+
+    /// Takes a note recorded elsewhere that could not be sent (voice mode
+    /// ending while offline) onto `failures`, with Retry and Discard,
+    /// like a note of its own whose delivery failed. The file becomes
+    /// this session's.
+    ///
+    /// `generation` is this session's `generation` when the note's account
+    /// was in use. After a sign-out since then (`reset()`), or one while
+    /// the file is measured, the note is the old account's: its file is
+    /// deleted and it is not listed.
+    @discardableResult
+    public func keepUnsent(_ url: URL, to target: Target, deliver: @escaping Deliver, generation: Int,
+                           message: String = VoiceNoteSession.unsentFromVoiceModeMessage) -> Task<Void, Never> {
+        Task { @MainActor in
+            let duration = generation == self.generation ? await measureAudio(url) : nil
+            guard generation == self.generation else {
+                try? FileManager.default.removeItem(at: url)
+                return
+            }
+            let id = UUID()
+            keepForRetry(id, url: url, duration: duration ?? 0, deliver: deliver,
+                         failure: Failure(id: id, target: target, message: message, canRetry: true))
+        }
+    }
+
+    nonisolated public static let unsentFromVoiceModeMessage = "Recorded in voice mode with no connection. Retry sends it."
 
     /// Gives up on a failed note and deletes its file.
     public func discard(_ id: Failure.ID) {

@@ -67,6 +67,10 @@ final class VoiceModeTests: XCTestCase {
         XCTAssertEqual(model.boxName, "box-a")
         XCTAssertEqual(model.labels, ["Go", "Wait"])
         XCTAssertEqual(model.caption, "Sending: Go.")
+        state.unspoken = "Done."
+        XCTAssertEqual(VoiceModeScreenMapping.model(state, unsentCount: 0).unspoken, "Done.",
+                       "a line that could not be said reaches the screen")
+        state.unspoken = nil
         for (phase, expected) in [(VoiceModeEngine.Phase.listening, VoiceModeScreen.Model.Phase.listening),
                                   (.sending, .sending), (.confirming, .confirming)] {
             state.phase = phase

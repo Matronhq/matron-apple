@@ -34,8 +34,30 @@ final class JournalVoiceFeedTests: XCTestCase {
         return seq
     }
 
+    /// The feed's clock: moved on by hand. Read from the feed's sleeps,
+    /// off the main actor, so behind a lock.
+    final class Clock: @unchecked Sendable {
+        private let lock = NSLock()
+        private var _offset: TimeInterval = 0
+        var offset: TimeInterval {
+            get { lock.withLock { _offset } }
+            set { lock.withLock { _offset = newValue } }
+        }
+        var now: Date { Date().addingTimeInterval(offset) }
+    }
+    let clock = Clock()
+
     func makeFeed(_ scope: JournalVoiceFeed.Scope = .conversation("c1"), summaryWait: TimeInterval = 0.2) -> JournalVoiceFeed {
-        let feed = JournalVoiceFeed(store: store, text: Self.text, scope: scope, summaryWait: summaryWait, poll: 0.02, needsPoll: 0.05)
+        let clock = self.clock
+        let feed = JournalVoiceFeed(store: store, text: Self.text, scope: scope, summaryWait: summaryWait, poll: 0.02,
+                                    needsSettle: 0.02, now: { clock.now },
+                                    sleep: { seconds in
+                                        // A long wait (a permission running out) ends
+                                        // once the test has moved the clock past it,
+                                        // whether before or after this began.
+                                        guard seconds > 60 else { return try await Task.sleep(for: .seconds(seconds)) }
+                                        while clock.offset < seconds - 1 { try await Task.sleep(for: .milliseconds(10)) }
+                                    })
         let events = feed.events
         collector = Task { [weak self] in
             for await event in events { self?.collected.append(event) }
@@ -146,7 +168,9 @@ final class JournalVoiceFeedTests: XCTestCase {
         await settle()
         XCTAssertEqual(arrivedReplies, [])
         // A message that is its own summary has nothing more to read.
+        try apply("session_status", ["state": "running"])
         try apply("text", ["body": "Done.", "message_ref": "m1"])
+        try apply("session_status", ["state": "waiting"])
         await waitUntil { !self.arrivedReplies.isEmpty }
         XCTAssertEqual(arrivedReplies.map(\.short), ["Done."])
         XCTAssertEqual(arrivedReplies.first?.sections, [])
@@ -217,6 +241,126 @@ final class JournalVoiceFeedTests: XCTestCase {
                        "nothing in the queue arrives a second time")
         XCTAssertEqual(feed.lastConversation()?.id, "c2")
         XCTAssertEqual(feed.lastConversation(excluding: "c2")?.title, "Auth refactor")
+        feed.stop()
+    }
+
+    // MARK: Text outside a turn
+
+    /// A long reply's chunk that lands after its turn ended is not read
+    /// out as a reply of its own.
+    func testALateChunkAfterTheTurnIsNotANewReply() async throws {
+        try apply("session_status", ["state": "waiting"])
+        let feed = makeFeed(summaryWait: 0.05)
+        feed.watch(convoID: "c1")
+        await settle()
+        try apply("session_status", ["state": "running"])
+        try apply("text", ["body": "Part one.", "message_ref": "m1"])
+        try apply("session_status", ["state": "waiting"])
+        await waitUntil { !self.arrivedReplies.isEmpty }
+        XCTAssertEqual(arrivedReplies.map(\.short), ["Part one."])
+        try apply("text", ["body": "Part two."])
+        try apply("convo_meta", ["title": "[ab] Renamed"])
+        await settle()
+        XCTAssertEqual(arrivedReplies.map(\.short), ["Part one."], "the late chunk is not said")
+        feed.stop()
+    }
+
+    /// A bridge notice outside a turn is not a reply, whether or not it
+    /// carries a ref.
+    func testABridgeNoticeOutsideATurnIsNotSpoken() async throws {
+        try apply("session_status", ["state": "waiting"])
+        let feed = makeFeed(summaryWait: 0.05)
+        feed.watch(convoID: "c1")
+        await settle()
+        try apply("text", ["body": "Always allowing Bash for this session."])
+        try apply("text", ["body": "Session restarted.", "message_ref": "n1"])
+        try apply("convo_meta", ["title": "[ab] Renamed"])
+        await settle()
+        XCTAssertEqual(arrivedReplies, [])
+        // The next real turn is still heard.
+        try apply("session_status", ["state": "running"])
+        try apply("text", ["body": "Back.", "message_ref": "m2"])
+        try apply("session_status", ["state": "waiting"])
+        await waitUntil { !self.arrivedReplies.isEmpty }
+        XCTAssertEqual(arrivedReplies.map(\.short), ["Back."])
+        feed.stop()
+    }
+
+    /// Opened mid-turn: the reply that ends it is still said, though the
+    /// turn's start is below what was already there.
+    func testOpenedMidTurnTheTurnsReplyIsSpoken() async throws {
+        try apply("session_status", ["state": "running"])
+        let feed = makeFeed(summaryWait: 0.05)
+        feed.watch(convoID: "c1")
+        await settle()
+        try apply("text", ["body": "Finished.", "message_ref": "m1"])
+        try apply("session_status", ["state": "waiting"])
+        await waitUntil { !self.arrivedReplies.isEmpty }
+        XCTAssertEqual(arrivedReplies.map(\.short), ["Finished."])
+        feed.stop()
+    }
+
+    // MARK: Watching what needs you
+
+    /// No timer reads the queue: a permission prompt that runs out with
+    /// nothing written to the store still leaves it, as expired.
+    func testAPermissionPromptThatRunsOutIsResolvedAsExpired() async throws {
+        let feed = makeFeed(.everything)
+        feed.startWatchingNeeds()
+        let seq = try apply("prompt", [
+            "question": "🔐 Permission: Claude wants to run Bash\nls",
+            "mode": "pick_one",
+            "options": [
+                ["id": "a", "label": "Allow once", "value": "perm:11111111-2222-3333-4444-555555555555:allow"],
+                ["id": "d", "label": "Deny", "value": "perm:11111111-2222-3333-4444-555555555555:deny"],
+            ],
+        ])
+        await waitUntil { self.arrivedIDs == ["prompt:\(seq)"] }
+        XCTAssertEqual(arrivedIDs, ["prompt:\(seq)"])
+        clock.offset = NeedsYouQueue.permissionTTL + 1
+        await waitUntil { self.collected.last == .resolved(id: "prompt:\(seq)", expired: true) }
+        XCTAssertEqual(collected.last, .resolved(id: "prompt:\(seq)", expired: true))
+        feed.stop()
+    }
+
+    /// A permission prompt already waiting when the watch starts (read
+    /// out from the queue) still leaves it when it runs out.
+    func testAPermissionPromptInTheInitialQueueAlsoExpires() async throws {
+        let seq = try apply("prompt", [
+            "question": "🔐 Permission: Claude wants to run Bash\nls",
+            "mode": "pick_one",
+            "options": [
+                ["id": "a", "label": "Allow once", "value": "perm:11111111-2222-3333-4444-555555555555:allow"],
+                ["id": "d", "label": "Deny", "value": "perm:11111111-2222-3333-4444-555555555555:deny"],
+            ],
+        ])
+        let feed = makeFeed(.everything)
+        XCTAssertEqual(feed.initialQueue().map(\.id), ["prompt:\(seq)"])
+        feed.startWatchingNeeds()
+        await settle(0.1)
+        clock.offset = NeedsYouQueue.permissionTTL + 1
+        await waitUntil { self.collected.last == .resolved(id: "prompt:\(seq)", expired: true) }
+        XCTAssertEqual(collected.last, .resolved(id: "prompt:\(seq)", expired: true))
+        feed.stop()
+    }
+
+    /// What arrives is read off the store's change signal, once per burst.
+    func testAnItemArrivesFromTheStoresChangeSignal() async throws {
+        let (changes, signal) = AsyncStream<Void>.makeStream()
+        let feed = JournalVoiceFeed(store: store, text: Self.text, scope: .everything, needsSettle: 0.01,
+                                    needsChanges: { changes })
+        let events = feed.events
+        collector = Task { [weak self] in
+            for await event in events { self?.collected.append(event) }
+        }
+        feed.startWatchingNeeds()
+        try store.upsertItems([TrackerItem(id: "it_1", num: 1, kind: .question, awaiting: .user, title: "Pick",
+                                           originConvoID: "c1")])
+        await settle(0.2)
+        XCTAssertEqual(arrivedIDs, [], "nothing is read until the store says it changed")
+        signal.yield()
+        await waitUntil { self.arrivedIDs == ["item:it_1"] }
+        XCTAssertEqual(arrivedIDs, ["item:it_1"])
         feed.stop()
     }
 }
