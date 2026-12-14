@@ -37,6 +37,9 @@ public final class SecretViewModel: Identifiable {
     private var run: Task<Void, Never>?
     /// A run is under way: one at a time.
     public private(set) var isRunning = false
+    /// The signed request went to the box on this run: a one-time secret
+    /// may be spent even if the answer never arrives.
+    private var revealSent = false
     /// Bumped by every run and by `clear()`. A run whose number has moved
     /// on by the time an await returns drops what it got.
     private var generation = 0
@@ -67,16 +70,18 @@ public final class SecretViewModel: Identifiable {
     /// Does nothing while another run is under way. A run that `clear()`
     /// overtook keeps nothing it fetched.
     public func start() async {
-        guard !isRunning else { return }
+        // Cancelled by `clear()` before it began: nothing to do.
+        guard !isRunning, !Task.isCancelled else { return }
         isRunning = true
         generation += 1
         let mine = generation
         defer { if generation == mine { isRunning = false; run = nil } }
         phase = .loading
+        revealSent = false
         let outcome: SecretViewPhase
         do {
             let details = try await box.details(for: link)
-            guard generation == mine else { return }
+            guard generation == mine, !Task.isCancelled else { return }
             oneTime = details.oneTime
             guard details.approvalRequired else {
                 // The card says Face ID; a link that says otherwise is not
@@ -85,6 +90,7 @@ public final class SecretViewModel: Identifiable {
             }
             let approval = try await sign()
             guard generation == mine, !Task.isCancelled else { return }
+            revealSent = true
             outcome = .shown(try await box.reveal(details: details, approval: approval, from: link))
         } catch let error as SecretViewError {
             outcome = .failed(error)
@@ -136,7 +142,11 @@ public final class SecretViewModel: Identifiable {
         run = nil
         isRunning = false
         switch phase {
-        case .shown, .loading: phase = .cleared(oneTime: oneTime)
+        case .shown: phase = .cleared(oneTime: oneTime)
+        case .loading:
+            // Before the signed request went out nothing was opened, and
+            // the user can simply try again.
+            phase = revealSent ? .cleared(oneTime: oneTime) : .cancelled
         default: break
         }
     }

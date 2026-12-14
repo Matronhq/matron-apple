@@ -216,6 +216,26 @@ final class SecretViewModelTests: XCTestCase {
         XCTAssertEqual(model.phase, .shown(value))
     }
 
+    func testClosingBeforeTheRequestWentOutSaysNothingWasOpened() async {
+        let signed = Signed()
+        let model = model(api: API(card()), box: Box(details: .success(details), reveal: .success(value)), signed: signed)
+        model.begin()
+        model.clear()
+        await waitFor { !model.isRunning }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(model.phase, .cancelled, "nothing went out, so the sheet offers View secret again")
+        XCTAssertNil(model.value)
+        let requests = await signed.requests
+        XCTAssertTrue(requests.isEmpty, "a run cancelled before it began asks for no approval")
+    }
+
+    func testHidingAShownOneTimeSecretSaysItIsSpent() async {
+        let model = model(api: API(card()), box: Box(details: .success(details), reveal: .success(value)))
+        await model.start()
+        model.clear()
+        XCTAssertEqual(model.phase, .cleared(oneTime: true), "shown, then hidden: a one-time secret is spent")
+    }
+
     func testAnOrdinaryTapOnTheViewButtonIsNeverSentToTheJournal() async {
         let api = API(card())
         let outcome = await StepUpTap.send(item: card(), comment: nil, label: "View", api: api, sync: NoSync(),
