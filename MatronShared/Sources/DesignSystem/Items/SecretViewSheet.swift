@@ -146,7 +146,9 @@ public struct SecretViewSheet: View {
         ScrollView(.vertical) {
             Text(verbatim: value.content)
                 .font(.system(.footnote, design: .monospaced))
-                .textSelection(.enabled)
+                // Not selectable: the system's Copy, Share and drag would
+                // put it on the shared clipboard with no time limit. Copy
+                // below is the one way out.
                 .multilineTextAlignment(.leading)
                 .fixedSize(horizontal: false, vertical: true)
                 .frame(maxWidth: .infinity, alignment: .leading)

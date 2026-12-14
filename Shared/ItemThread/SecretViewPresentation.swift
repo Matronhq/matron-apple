@@ -35,7 +35,7 @@ private struct SecretViewSheetHost: View {
 
     var body: some View {
         SecretViewSheet(phase: model.phase, host: model.host,
-                        onRetry: { Task { await model.start() } },
+                        onRetry: { model.begin() },
                         onClose: onClose)
             .onDisappear { model.clear() }
     }
@@ -53,7 +53,7 @@ extension SecretViewModel {
     /// Face ID or Touch ID.
     @MainActor
     static func started(_ model: SecretViewModel) -> SecretViewModel {
-        Task { await model.start() }
+        model.begin()
         return model
     }
 }

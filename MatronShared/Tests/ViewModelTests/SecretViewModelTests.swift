@@ -169,6 +169,53 @@ final class SecretViewModelTests: XCTestCase {
         XCTAssertFalse(String(describing: model.phase).contains(dummy))
     }
 
+    /// A reveal that waits until the test lets it answer.
+    private final class SlowBox: SecretViewBox, @unchecked Sendable {
+        let value: SecretViewValue
+        let details: SecretViewDetails
+        var reveals = 0
+        private var waiting: CheckedContinuation<Void, Never>?
+        init(details: SecretViewDetails, value: SecretViewValue) { self.details = details; self.value = value }
+        func details(for link: SecretViewLink) async throws -> SecretViewDetails { details }
+        func reveal(details: SecretViewDetails, approval: SignedApproval, from link: SecretViewLink) async throws -> SecretViewValue {
+            reveals += 1
+            await withCheckedContinuation { waiting = $0 }
+            return value
+        }
+        var isWaiting: Bool { waiting != nil }
+        func answer() { waiting?.resume(); waiting = nil }
+    }
+
+    private func waitFor(_ condition: @escaping () -> Bool) async {
+        for _ in 0..<200 where !condition() { try? await Task.sleep(nanoseconds: 5_000_000) }
+    }
+
+    func testClosingDuringTheRevealDropsTheValue() async {
+        let box = SlowBox(details: details, value: value)
+        let model = SecretViewModel(link: link, api: API(card()), signer: { _ in SignedApproval(statement: "{}", signature: "sig") }, box: box)
+        let run = Task { await model.start() }
+        await waitFor { box.isWaiting }
+        model.clear()
+        box.answer()
+        await run.value
+        XCTAssertEqual(model.phase, .cleared(oneTime: true))
+        XCTAssertNil(model.value, "the answer that came after closing is never stored")
+    }
+
+    func testASecondTapWhileOneIsRunningSendsNothing() async {
+        let box = SlowBox(details: details, value: value)
+        let model = SecretViewModel(link: link, api: API(card()), signer: { _ in SignedApproval(statement: "{}", signature: "sig") }, box: box)
+        model.begin()
+        await waitFor { box.isWaiting }
+        XCTAssertTrue(model.isRunning)
+        model.begin()
+        await model.start()
+        box.answer()
+        await waitFor { !model.isRunning }
+        XCTAssertEqual(box.reveals, 1)
+        XCTAssertEqual(model.phase, .shown(value))
+    }
+
     func testAnOrdinaryTapOnTheViewButtonIsNeverSentToTheJournal() async {
         let api = API(card())
         let outcome = await StepUpTap.send(item: card(), comment: nil, label: "View", api: api, sync: NoSync(),

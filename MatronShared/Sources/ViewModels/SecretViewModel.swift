@@ -33,6 +33,13 @@ public final class SecretViewModel: Identifiable {
     private let api: any ItemsProviding
     private let signer: ApprovalSigner?
     private var oneTime = true
+    /// The task `begin()` started, cancelled by `clear()`.
+    private var run: Task<Void, Never>?
+    /// A run is under way: one at a time.
+    public private(set) var isRunning = false
+    /// Bumped by every run and by `clear()`. A run whose number has moved
+    /// on by the time an await returns drops what it got.
+    private var generation = 0
 
     public init(link: SecretViewLink, api: any ItemsProviding, signer: ApprovalSigner?,
                 box: any SecretViewBox = SecretViewClient()) {
@@ -48,11 +55,28 @@ public final class SecretViewModel: Identifiable {
         return nil
     }
 
+    /// Starts a run unless one is under way: a second tap on Try again
+    /// must not send a second reveal that could replace the first one's
+    /// value with "already viewed".
+    public func begin() {
+        guard !isRunning else { return }
+        run = Task { await self.start() }
+    }
+
     /// Reads the share, asks for the user's approval and fetches the value.
+    /// Does nothing while another run is under way. A run that `clear()`
+    /// overtook keeps nothing it fetched.
     public func start() async {
+        guard !isRunning else { return }
+        isRunning = true
+        generation += 1
+        let mine = generation
+        defer { if generation == mine { isRunning = false; run = nil } }
         phase = .loading
+        let outcome: SecretViewPhase
         do {
             let details = try await box.details(for: link)
+            guard generation == mine else { return }
             oneTime = details.oneTime
             guard details.approvalRequired else {
                 // The card says Face ID; a link that says otherwise is not
@@ -60,19 +84,23 @@ public final class SecretViewModel: Identifiable {
                 throw SecretViewError.mismatch("This card's link doesn't ask for Face ID, so the app won't open it. Ask the agent to share the secret again.")
             }
             let approval = try await sign()
-            let value = try await box.reveal(details: details, approval: approval, from: link)
-            phase = .shown(value)
+            guard generation == mine, !Task.isCancelled else { return }
+            outcome = .shown(try await box.reveal(details: details, approval: approval, from: link))
         } catch let error as SecretViewError {
-            phase = .failed(error)
+            outcome = .failed(error)
         } catch ApprovalKeyFailure.cancelled {
-            phase = .cancelled
+            outcome = .cancelled
         } catch is CancellationError {
-            phase = .cancelled
+            outcome = .cancelled
         } catch let error as ApprovalError {
-            phase = .failed(.noKey(error.localizedDescription))
+            outcome = .failed(.noKey(error.localizedDescription))
         } catch {
-            phase = .failed(.failed(error.localizedDescription))
+            outcome = .failed(.failed(error.localizedDescription))
         }
+        // Closed or backgrounded meanwhile: the value is dropped here, never
+        // stored on a sheet that is gone or hidden.
+        guard generation == mine else { return }
+        phase = outcome
     }
 
     /// The signed tap on View, over the card as the journal stores it now.
@@ -100,8 +128,16 @@ public final class SecretViewModel: Identifiable {
         return approval
     }
 
-    /// Wipes the value. A sheet still open then says it was hidden.
+    /// Wipes the value and stops a run under way, whose answer is then
+    /// dropped. A sheet still open then says it was hidden.
     public func clear() {
-        if case .shown = phase { phase = .cleared(oneTime: oneTime) }
+        generation += 1
+        run?.cancel()
+        run = nil
+        isRunning = false
+        switch phase {
+        case .shown, .loading: phase = .cleared(oneTime: oneTime)
+        default: break
+        }
     }
 }
