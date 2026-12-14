@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import MatronChat
 import MatronDesignSystem
 import MatronJournal
 import MatronModels
@@ -22,7 +23,7 @@ enum VoiceModeScreenMapping {
         }
         return VoiceModeScreen.Model(title: state.title, boxName: state.current?.boxName ?? state.boxName, phase: phase,
                                      caption: state.caption ?? confirmCaption(state), labels: state.labels,
-                                     unsentCount: unsentCount)
+                                     unsentCount: unsentCount, unspoken: state.unspoken)
     }
 
     /// The engine clears its caption when a confirmation's clip ends, but
@@ -49,10 +50,13 @@ final class VoiceModeSession {
     @ObservationIgnored private let player: SpeechPlayer
     @ObservationIgnored private var connectionTask: Task<Void, Never>?
 
-    /// - Parameter keepsScreenAwake: `false` for a sitting on the car's
-    ///   display, which has no business with the iPhone's idle timer.
+    /// - Parameters:
+    ///   - keepsScreenAwake: `false` for a sitting on the car's display,
+    ///     which has no business with the iPhone's idle timer.
+    ///   - voiceNotes: where notes voice mode could not send go when it
+    ///     ends, each with Retry and Discard. `nil` leaves their files.
     init(entry: VoiceModeEntry, session: UserSession, deps: AppDependencies, settings: VoiceSettings,
-         keepsScreenAwake: Bool = true) {
+         keepsScreenAwake: Bool = true, voiceNotes: VoiceNoteSession? = nil) {
         let audio = VoiceAudioEngine()
         let scope: JournalVoiceFeed.Scope
         switch entry {
@@ -66,12 +70,37 @@ final class VoiceModeSession {
             capture: VoiceCapture(audio: audio), audio: VoiceAudioSession(engine: audio), player: player,
             sender: deps.voiceSender(for: session), feed: feed, settings: settings,
             setScreenAwake: { if keepsScreenAwake { UIApplication.shared.isIdleTimerDisabled = $0 } })
+        if let voiceNotes {
+            let store = deps.journalStore(for: session)
+            let deliverer = deps.voiceNoteDeliverer(for: session)
+            runner.onUnsent = { note in
+                let target = Self.voiceNoteTarget(note.target, store: store)
+                guard let deliver = deliverer(target) else { return }
+                Task { @MainActor in
+                    let duration = await VoiceNoteSession.audioDuration(of: note.url) ?? 0
+                    voiceNotes.keepUnsent(note.url, duration: duration, to: target, deliver: deliver)
+                }
+            }
+        }
         // A note kept while offline goes as soon as the socket is back.
         let sync = deps.syncEngine(for: session)
         connectionTask = Task { [weak runner] in
             for await state in sync.stateStream() {
                 if case .running = state { runner?.connectionRestored() }
             }
+        }
+    }
+
+    /// Where an unsent note goes on the voice-note list, named as the
+    /// list names it.
+    static func voiceNoteTarget(_ target: VoiceModeEngine.SendTarget, store: JournalStore) -> VoiceNoteSession.Target {
+        switch target {
+        case .conversation(let id):
+            let title = (try? store.conversation(id: id))?.title.map { SessionTag.splitTitle($0).title } ?? ""
+            return .init(kind: .conversation(id), title: title.isEmpty ? "this conversation" : title)
+        case .item(let id):
+            let title = (try? store.item(id: id))?.title ?? ""
+            return .init(kind: .item(id), title: title.isEmpty ? "this item" : title)
         }
     }
 
@@ -153,7 +182,8 @@ struct VoiceModeHost: View {
         // yet: it is dropped, and none can start while voice mode is on.
         voiceNotes?.cancel()
         voiceNotes?.isVoiceModeOn = true
-        let made = VoiceModeSession(entry: entry, session: session, deps: deps, settings: settings)
+        let made = VoiceModeSession(entry: entry, session: session, deps: deps, settings: settings,
+                                    voiceNotes: voiceNotes)
         made.runner.onEnded = { _ in onClose() }
         voice = made
         made.start(entry)

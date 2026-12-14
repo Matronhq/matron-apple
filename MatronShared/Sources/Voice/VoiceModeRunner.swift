@@ -11,6 +11,12 @@ public final class VoiceModeRunner {
     public private(set) var state = VoiceModeEngine.State()
     /// Called once when voice mode has ended, by the user or by itself.
     @ObservationIgnored public var onEnded: ((VoiceModeEngine.EndReason) -> Void)?
+    /// A note voice mode could not send and will no longer retry: every
+    /// note still waiting for a connection when voice mode ends, and any
+    /// whose send fails after that. The receiver owns the file (the app
+    /// puts it on the voice-note Retry / Discard list). Unset, the files
+    /// are left where they are.
+    @ObservationIgnored public var onUnsent: ((UnsentVoiceNote) -> Void)?
 
     @ObservationIgnored private let capture: any VoiceCapturing
     @ObservationIgnored private let audio: any VoiceAudioControlling
@@ -21,8 +27,9 @@ public final class VoiceModeRunner {
     @ObservationIgnored private let setScreenAwake: (Bool) -> Void
     @ObservationIgnored private let sleep: @Sendable (TimeInterval) async throws -> Void
     /// How long the microphone is given to open before it is given up on.
-    /// Opening it can wait on things with no end of their own: the
-    /// permission prompt, and the recogniser's model being downloaded.
+    /// Opening it can wait on the recogniser's model being downloaded,
+    /// which has no end of its own. The permission prompt is answered
+    /// first and is not timed: a slow first answer is not a failure.
     @ObservationIgnored private let captureStartTimeout: TimeInterval
 
     @ObservationIgnored private var timers: [VoiceModeEngine.TimerID: Task<Void, Never>] = [:]
@@ -45,11 +52,19 @@ public final class VoiceModeRunner {
     /// are finished and it does not start again.
     @ObservationIgnored private var ended = false
 
-    /// The utterance last kept: its file, and its blob once uploaded.
+    struct Blob: Sendable {
+        let ref: String
+        let size: Int
+    }
+
+    /// The utterance last kept: its file, its blob once uploaded, and the
+    /// upload while it is still going, so a send that comes before the
+    /// upload has finished waits for it rather than uploading again.
     private struct Recording {
         let id: Int
         let url: URL
-        var blob: (ref: String, size: Int)?
+        var blob: Blob?
+        var upload: Task<Blob, any Error>?
     }
     @ObservationIgnored private var recording: Recording?
     @ObservationIgnored private var nextRecordingID = 1
@@ -208,11 +223,14 @@ public final class VoiceModeRunner {
                     guard let self, !Task.isCancelled, self.playGeneration == generation else { return }
                     let source = await self.player.speak(utterance.text)
                     guard source != .stopped, !Task.isCancelled else { return }
-                    // Nothing could say it. The engine still moves on (it
-                    // has no other way out of `speaking`); the caption was
-                    // on the screen.
-                    if source == .failed { Self.logger.error("a line could not be said") }
-                    self.send(.playbackFinished(utterance.id))
+                    // Nothing could say it. The engine moves on as if it
+                    // had been said and shows the line as unspoken.
+                    if source == .failed {
+                        Self.logger.error("a line could not be said")
+                        self.send(.playbackFailed(utterance.id))
+                    } else {
+                        self.send(.playbackFinished(utterance.id))
+                    }
                 }
             }
         case .upload:
@@ -221,12 +239,15 @@ public final class VoiceModeRunner {
             enqueue { [self] in
                 guard let recording else { return }
                 self.recording = nil
-                deliver(recording, to: target, announceFailure: recording.blob != nil)
+                // The engine already knows only when the upload failed
+                // (it said so); one still going, or done, it does not.
+                deliver(recording, to: target, announceFailure: recording.blob != nil || recording.upload != nil)
             }
         case .discardRecording:
             enqueue { [self] in
                 guard let recording else { return }
                 self.recording = nil
+                recording.upload?.cancel()
                 try? FileManager.default.removeItem(at: recording.url)
             }
         case .sendItemAction(let itemID, let label):
@@ -248,11 +269,13 @@ public final class VoiceModeRunner {
         }
     }
 
-    /// Opens the microphone, for at most `captureStartTimeout`. Everything
-    /// queued behind this waits for it, the end of voice mode included, so
-    /// a start that never returns must not be waited on for ever. One that
-    /// is given up on (timed out, or voice mode ended) is left to finish
-    /// by itself, and whatever it opened is closed again when it does.
+    /// Asks for the microphone, then opens it for at most
+    /// `captureStartTimeout`. Everything queued behind this waits for it,
+    /// the end of voice mode included, so a start that never returns must
+    /// not be waited on for ever. One that is given up on (timed out, or
+    /// voice mode ended) is left to finish by itself, and whatever it
+    /// opened is closed again when it does. The permission prompt is not
+    /// timed: the clock starts once it has been answered.
     private func openCapture(_ mode: VoiceModeEngine.CaptureMode) async {
         guard !ended else { return }
         guard abandonedStarts == 0 else {
@@ -263,7 +286,24 @@ public final class VoiceModeRunner {
         let capture = self.capture
         let (outcomes, outcome) = AsyncStream<StartOutcome>.makeStream()
         pendingStart = outcome
-        let attempt = Task { @MainActor () -> Bool in
+        let sleep = self.sleep
+        let timeout = captureStartTimeout
+        let clock = StartClock()
+        let attempt = Task { @MainActor [weak self] () -> Bool in
+            guard await capture.requestPermission() else {
+                Self.logger.error("capture: no microphone permission")
+                outcome.yield(.failed)
+                return false
+            }
+            // Ended while the prompt was up: nothing is opened.
+            guard let self, !self.ended else {
+                outcome.yield(.abandoned)
+                return false
+            }
+            clock.task = Task {
+                do { try await sleep(timeout) } catch { return }
+                outcome.yield(.timedOut)
+            }
             do {
                 try await capture.start(mode)
                 outcome.yield(.started)
@@ -274,12 +314,6 @@ public final class VoiceModeRunner {
                 return false
             }
         }
-        let sleep = self.sleep
-        let timeout = captureStartTimeout
-        let clock = Task {
-            do { try await sleep(timeout) } catch { return }
-            outcome.yield(.timedOut)
-        }
         var first = StartOutcome.failed
         for await value in outcomes {
             first = value
@@ -287,7 +321,7 @@ public final class VoiceModeRunner {
         }
         outcome.finish()
         pendingStart = nil
-        clock.cancel()
+        clock.task?.cancel()
         switch first {
         case .started:
             break
@@ -311,51 +345,75 @@ public final class VoiceModeRunner {
     }
 
     private func replaceRecording(with url: URL) {
-        if let old = recording { try? FileManager.default.removeItem(at: old.url) }
+        if let old = recording {
+            old.upload?.cancel()
+            try? FileManager.default.removeItem(at: old.url)
+        }
         recording = Recording(id: nextRecordingID, url: url, blob: nil)
         nextRecordingID += 1
     }
 
     /// Uploads the current recording and asks for its words. The answer is
-    /// dropped if the recording was discarded or replaced meanwhile.
+    /// dropped if the recording was discarded or replaced meanwhile; the
+    /// upload itself is kept on the recording, so a send of it that comes
+    /// first (the transcript wait ran out) waits for this one.
     private func upload() {
         guard let recording else {
             send(.uploadFailed)
             return
         }
+        let task = recording.upload ?? startUpload(of: recording.url)
+        self.recording?.upload = task
         let wait = Int(state.config.transcriptTimeout.rounded(.up))
         Task { [weak self, sender] in
             do {
-                let data = try Data(contentsOf: recording.url)
-                let ref = try await sender.upload(data)
+                let blob = try await task.value
                 guard let self, self.recording?.id == recording.id else { return }
-                self.recording?.blob = (ref, data.count)
-                let words = await sender.transcript(blobRef: ref, waitSeconds: wait)
+                self.recording?.blob = blob
+                let words = await sender.transcript(blobRef: blob.ref, waitSeconds: wait)
                 guard self.recording?.id == recording.id else { return }
                 self.send(.transcript(words))
             } catch {
                 guard let self, self.recording?.id == recording.id else { return }
+                self.recording?.upload = nil
                 self.send(.uploadFailed)
             }
         }
     }
 
-    /// Sends a kept note, uploading it first when that has not happened.
-    /// Offline, it is kept and goes when the connection is back; the
-    /// engine is told (`sendFailed`) only when it does not already know.
+    private func startUpload(of url: URL) -> Task<Blob, any Error> {
+        Task { [sender] in
+            let data = try Data(contentsOf: url)
+            return Blob(ref: try await sender.upload(data), size: data.count)
+        }
+    }
+
+    /// Sends a kept note, uploading it first when that has not happened
+    /// (or waiting for the upload already going). Offline, it is kept and
+    /// goes when the connection is back; the engine is told (`sendFailed`)
+    /// only when it does not already know. Once voice mode has ended a
+    /// failed note is handed to `onUnsent` instead.
     private func deliver(_ recording: Recording, to target: VoiceModeEngine.SendTarget, announceFailure: Bool) {
         Task { [weak self, sender] in
             var recording = recording
             do {
                 if recording.blob == nil {
-                    let data = try Data(contentsOf: recording.url)
-                    recording.blob = (try await sender.upload(data), data.count)
+                    let upload = recording.upload ?? self?.startUpload(of: recording.url)
+                    guard let upload else { return }
+                    recording.blob = try await upload.value
                 }
                 guard let blob = recording.blob else { return }
                 try await sender.sendVoiceNote(blobRef: blob.ref, size: blob.size, to: target)
                 try? FileManager.default.removeItem(at: recording.url)
             } catch {
+                // A failed upload is not waited on again: the retry makes
+                // a fresh one.
+                recording.upload = nil
                 guard let self else { return }
+                if self.ended {
+                    self.onUnsent?(UnsentVoiceNote(url: recording.url, target: target))
+                    return
+                }
                 self.unsent.append((recording, target))
                 if announceFailure { self.send(.sendFailed) }
             }
@@ -370,9 +428,31 @@ public final class VoiceModeRunner {
         playTask?.cancel()
         playTask = nil
         feed.stop()
+        // Voice mode no longer retries: what is still waiting goes to
+        // whoever can (`onUnsent`).
+        let waiting = unsent
+        unsent = []
+        if let onUnsent {
+            for entry in waiting { onUnsent(UnsentVoiceNote(url: entry.recording.url, target: entry.target)) }
+        }
         onEnded?(reason)
     }
 
     /// Notes still waiting for a connection, for the host to show.
     public var unsentCount: Int { unsent.count }
+}
+
+/// A note voice mode recorded but could not send: its file, and where it
+/// was going.
+public struct UnsentVoiceNote: Equatable, Sendable {
+    public let url: URL
+    public let target: VoiceModeEngine.SendTarget
+    public init(url: URL, target: VoiceModeEngine.SendTarget) { self.url = url; self.target = target }
+}
+
+/// The microphone start's clock, set once the permission prompt has been
+/// answered.
+@MainActor
+private final class StartClock {
+    var task: Task<Void, Never>?
 }

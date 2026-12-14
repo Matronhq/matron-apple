@@ -335,7 +335,12 @@ public final class VoiceCapture: VoiceCapturing {
         (events, continuation) = AsyncStream.makeStream(of: VoiceCaptureEvent.self)
     }
 
+    public func requestPermission() async -> Bool {
+        await AVAudioApplication.requestRecordPermission()
+    }
+
     public func start(_ mode: VoiceModeEngine.CaptureMode) async throws {
+        // Asked already (`requestPermission`); this only answers at once.
         guard await AVAudioApplication.requestRecordPermission() else { throw VoiceCaptureError.microphoneDenied }
         _ = await stop(keep: false)
         try audio.start()

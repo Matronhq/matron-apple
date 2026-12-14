@@ -17,7 +17,22 @@ final class VoiceModeRunnerTests: XCTestCase {
         /// A stop that does not return until `releaseStop()`.
         var holdsStop = false
         private var heldStop: CheckedContinuation<Void, Never>?
+        /// The permission prompt's answer.
+        var permitted = true
+        /// A prompt left up until `answerPermission()`.
+        var holdsPermission = false
+        private var heldPermission: CheckedContinuation<Void, Never>?
         init() { (events, continuation) = AsyncStream.makeStream(of: VoiceCaptureEvent.self) }
+        var permissionAsks = 0
+        func requestPermission() async -> Bool {
+            permissionAsks += 1
+            if holdsPermission { await withCheckedContinuation { heldPermission = $0 } }
+            return permitted
+        }
+        func answerPermission() {
+            heldPermission?.resume()
+            heldPermission = nil
+        }
         func start(_ mode: VoiceModeEngine.CaptureMode) async throws {
             if let startError { throw startError }
             log.append("start \(mode.rawValue)")
@@ -84,7 +99,10 @@ final class VoiceModeRunnerTests: XCTestCase {
         var sendError: Error?
         var itemActions: [(String, String)] = []
         var promptReplies: [(String, Int64, String?, String?)] = []
+        /// Uploads wait for this to yield (a slow connection).
+        var uploadGate: AsyncStream<Void>?
         func upload(_ audio: Data) async throws -> String {
+            if let uploadGate { for await _ in uploadGate { break } }
             if let uploadError { throw uploadError }
             uploads.append(audio)
             return "m-\(uploads.count)"
@@ -535,5 +553,161 @@ final class VoiceModeRunnerTests: XCTestCase {
         XCTAssertTrue(changed.raised, "the count's readers are told")
         await drain(runner)
         XCTAssertEqual(runner.unsentCount, 0)
+    }
+
+    // MARK: Review fixes
+
+    /// The transcript wait runs out while the upload is still going: the
+    /// note goes as a plain voice note, once, from the upload in flight.
+    func testASlowUploadIsNotUploadedAgainWhenTheTranscriptWaitRunsOut() async {
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        sender.uploadGate = gate
+        let runner = makeRunner()
+        runner.start(.conversation(id: "c1", title: "T", boxName: nil))
+        let file = recordingFile()
+        capture.fileToReturn = file
+        runner.send(.words("merge it"))
+        fire(runner, .silence)
+        await drain(runner)
+        XCTAssertEqual(runner.state.phase, .sending)
+        fire(runner, .transcript)
+        await drain(runner)
+        XCTAssertTrue(sender.voiceNotes.isEmpty, "it waits for the upload already going")
+        open.yield()
+        await waitUntil { !self.sender.voiceNotes.isEmpty }
+        await drain(runner)
+        XCTAssertEqual(sender.uploads.count, 1, "uploaded once")
+        XCTAssertEqual(sender.voiceNotes.map(\.ref), ["m-1"])
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /// The slow upload fails after the note was announced as sent: the
+    /// engine is told, and the retry uploads afresh.
+    func testASlowUploadThatFailsIsAnnouncedAndRetried() async {
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        sender.uploadGate = gate
+        let runner = makeRunner()
+        runner.start(.conversation(id: "c1", title: "T", boxName: nil))
+        capture.fileToReturn = recordingFile()
+        runner.send(.words("merge it"))
+        fire(runner, .silence)
+        await drain(runner)
+        fire(runner, .transcript)
+        await drain(runner)
+        sender.uploadError = Offline()
+        open.yield()
+        await waitUntil { runner.unsentCount == 1 }
+        XCTAssertEqual(runner.unsentCount, 1)
+        XCTAssertTrue(player.earcons.contains(.error), "the engine was told")
+        sender.uploadGate = nil
+        sender.uploadError = nil
+        runner.connectionRestored()
+        await waitUntil { !self.sender.voiceNotes.isEmpty }
+        XCTAssertEqual(sender.voiceNotes.count, 1)
+    }
+
+    /// Voice mode ends with a note still waiting for a connection: it is
+    /// handed over (to the voice-note Retry / Discard list), not lost.
+    func testEndingHandsOverNotesStillWaitingForAConnection() async {
+        let runner = makeRunner()
+        var handed: [UnsentVoiceNote] = []
+        runner.onUnsent = { handed.append($0) }
+        runner.start(.conversation(id: "c1", title: "T", boxName: nil))
+        let file = recordingFile()
+        capture.fileToReturn = file
+        sender.uploadError = Offline()
+        runner.send(.words("merge it"))
+        fire(runner, .silence)
+        await drain(runner)
+        XCTAssertEqual(runner.unsentCount, 1)
+        XCTAssertTrue(handed.isEmpty, "while voice mode is on it still retries itself")
+        runner.send(.end)
+        await drain(runner)
+        XCTAssertEqual(handed, [UnsentVoiceNote(url: file, target: .conversation("c1"))])
+        XCTAssertEqual(runner.unsentCount, 0)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path), "the file is the receiver's now")
+        runner.connectionRestored()
+        await drain(runner)
+        XCTAssertTrue(sender.voiceNotes.isEmpty, "and voice mode no longer sends it")
+    }
+
+    /// Ended mid-send while offline: the send fails after the end, and
+    /// that note is handed over too.
+    func testANoteThatFailsAfterTheEndIsHandedOver() async {
+        let (gate, open) = AsyncStream<Void>.makeStream()
+        sender.uploadGate = gate
+        let runner = makeRunner()
+        var handed: [UnsentVoiceNote] = []
+        runner.onUnsent = { handed.append($0) }
+        runner.start(.conversation(id: "c1", title: "T", boxName: nil))
+        let file = recordingFile()
+        capture.fileToReturn = file
+        runner.send(.words("merge it"))
+        fire(runner, .silence)
+        await drain(runner)
+        XCTAssertEqual(runner.state.phase, .sending)
+        runner.send(.end)
+        await drain(runner)
+        sender.uploadError = Offline()
+        open.yield()
+        await waitUntil { !handed.isEmpty }
+        XCTAssertEqual(handed, [UnsentVoiceNote(url: file, target: .conversation("c1"))])
+    }
+
+    /// A line nothing could say: the screen gets it as unspoken, with the
+    /// error sound, and the loop carries on.
+    func testALineThatCouldNotBeSaidIsKeptForTheScreen() async {
+        player.source = .failed
+        let runner = makeRunner()
+        runner.start(.conversation(id: "c1", title: "T", boxName: nil))
+        fire(runner, .noSpeech)
+        await drain(runner)
+        runner.send(.arrived(.reply(SpokenReply(convoID: "c1", seq: 9, short: "Done."), convoTitle: "T")))
+        await drain(runner)
+        XCTAssertEqual(runner.state.phase, .listening)
+        XCTAssertEqual(runner.state.unspoken, "Done.")
+        XCTAssertTrue(player.earcons.contains(.error))
+    }
+
+    /// A slow answer to the permission prompt is not a microphone failure:
+    /// the start is timed only once the prompt has been answered.
+    func testThePermissionPromptIsNotTimed() async {
+        capture.holdsPermission = true
+        let runner = makeRunner(startTimesOut: true)
+        runner.start(.conversation(id: "c1", title: "T", boxName: nil))
+        await waitUntil { self.capture.permissionAsks == 1 }
+        try? await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(player.spoken, [], "no \"I can't use the microphone\" while the prompt is up")
+        XCTAssertEqual(capture.log, [])
+        capture.answerPermission()
+        await drain(runner)
+        XCTAssertEqual(capture.log, ["start record"])
+        XCTAssertEqual(runner.state.phase, .listening)
+        XCTAssertEqual(player.spoken, [])
+    }
+
+    func testARefusedPermissionIsReported() async {
+        capture.permitted = false
+        let runner = makeRunner()
+        runner.start(.conversation(id: "c1", title: "T", boxName: nil))
+        await drain(runner)
+        XCTAssertEqual(player.spoken, ["I can't use the microphone."])
+        XCTAssertEqual(capture.log, [], "nothing opened")
+    }
+
+    /// Ended while the prompt is up: answering it afterwards opens nothing.
+    func testEndingWhileThePromptIsUpOpensNothingAfterwards() async {
+        capture.holdsPermission = true
+        let runner = makeRunner()
+        var ended: VoiceModeEngine.EndReason?
+        runner.onEnded = { ended = $0 }
+        runner.start(.conversation(id: "c1", title: "T", boxName: nil))
+        await waitUntil { self.capture.permissionAsks == 1 }
+        runner.send(.end)
+        await waitUntil { ended != nil }
+        XCTAssertEqual(ended, .user)
+        capture.answerPermission()
+        await drain(runner)
+        XCTAssertFalse(capture.log.contains("start record"))
     }
 }

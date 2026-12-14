@@ -196,7 +196,7 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
             return
         }
         let made = VoiceModeSession(entry: entry, session: session, deps: deps, settings: settings,
-                                    keepsScreenAwake: false)
+                                    keepsScreenAwake: false, voiceNotes: link.voiceNotes)
         // The iPhone gets the microphone back even if the car has gone and
         // taken this controller with it.
         made.runner.onEnded = { [weak self, link] _ in

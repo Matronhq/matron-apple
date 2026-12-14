@@ -19,6 +19,9 @@ final class CarPlayLink {
     /// recorded, or its own voice mode). Set by the app shell; the car
     /// does not open over it.
     @ObservationIgnored var phoneHoldsMicrophone: () -> Bool = { false }
+    /// The app's voice-note session, set by the app shell: notes the car's
+    /// voice mode could not send go on its Retry / Discard list.
+    @ObservationIgnored weak var voiceNotes: VoiceNoteSession?
 
     /// The signed-in session, as the iPhone's window last published it.
     /// `nil` before the window has restored one: the car then restores it
@@ -64,6 +67,7 @@ struct CarPlayMicrophoneRule: ViewModifier {
                 CarPlayLink.shared.phoneHoldsMicrophone = { [voiceNotes, nav] in
                     voiceNotes.isRecording || nav.voiceMode != nil
                 }
+                CarPlayLink.shared.voiceNotes = voiceNotes
                 if CarPlayLink.shared.carIsActive { apply(true) }
             }
             .onChange(of: CarPlayLink.shared.carIsActive) { _, active in apply(active) }

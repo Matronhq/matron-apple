@@ -362,6 +362,19 @@ public final class VoiceNoteSession {
         return (saved.url, saved.duration, deliver)
     }
 
+    /// Takes a note recorded elsewhere that could not be sent (voice mode
+    /// ending while offline) onto `failures`, with Retry and Discard,
+    /// like a note of its own whose delivery failed. The file becomes
+    /// this session's.
+    public func keepUnsent(_ url: URL, duration: TimeInterval, to target: Target, deliver: @escaping Deliver,
+                           message: String = VoiceNoteSession.unsentFromVoiceModeMessage) {
+        let id = UUID()
+        keepForRetry(id, url: url, duration: duration, deliver: deliver,
+                     failure: Failure(id: id, target: target, message: message, canRetry: true))
+    }
+
+    nonisolated public static let unsentFromVoiceModeMessage = "Recorded in voice mode with no connection. Retry sends it."
+
     /// Gives up on a failed note and deletes its file.
     public func discard(_ id: Failure.ID) {
         if let note = failedNotes[id] { try? FileManager.default.removeItem(at: note.url) }
