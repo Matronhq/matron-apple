@@ -236,6 +236,30 @@ final class SecretViewModelTests: XCTestCase {
         XCTAssertEqual(model.phase, .cleared(oneTime: true), "shown, then hidden: a one-time secret is spent")
     }
 
+    func testARetryWaitsForAnApprovalPromptTheClosedRunLeftOpen() async {
+        let gate = PromptGate()
+        let box = Box(details: .success(details), reveal: .success(value))
+        let model = SecretViewModel(link: link, api: API(card()), signer: { _ in
+            await gate.wait()
+            return SignedApproval(statement: "{}", signature: "sig")
+        }, box: box)
+        model.begin()
+        await waitFor { gate.isWaiting }
+        model.clear()
+        XCTAssertEqual(model.phase, .cancelled)
+        model.begin()
+        XCTAssertTrue(model.isRunning, "the old prompt still holds the turn")
+        gate.answer()
+        await waitFor { !model.isRunning }
+        XCTAssertTrue(box.revealed.isEmpty, "the closed run's approval is thrown away")
+        XCTAssertEqual(model.phase, .cancelled)
+        model.begin()
+        await waitFor { gate.isWaiting }
+        gate.answer()
+        await waitFor { !model.isRunning }
+        XCTAssertEqual(model.phase, .shown(value))
+    }
+
     func testAnOrdinaryTapOnTheViewButtonIsNeverSentToTheJournal() async {
         let api = API(card())
         let outcome = await StepUpTap.send(item: card(), comment: nil, label: "View", api: api, sync: NoSync(),
@@ -252,4 +276,14 @@ private final class NoSync: ItemsSyncing, @unchecked Sendable {
     func queueComment(itemID: String, localID: String, body: String, attachments: [TrackerAttachment]) async -> Bool { true }
     func enqueueCreate(localID: String, _ new: NewItem) async -> Bool { true }
     func supportedStream() async -> AsyncStream<Bool> { AsyncStream { $0.yield(true) } }
+}
+
+/// An approval prompt that stays up until the test answers it, ignoring
+/// cancellation, as the real confirm sheet does.
+private final class PromptGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var waiting: CheckedContinuation<Void, Never>?
+    var isWaiting: Bool { lock.withLock { waiting != nil } }
+    func wait() async { await withCheckedContinuation { c in lock.withLock { waiting = c } } }
+    func answer() { lock.withLock { waiting?.resume(); waiting = nil } }
 }

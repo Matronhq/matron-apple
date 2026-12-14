@@ -75,7 +75,10 @@ public final class SecretViewModel: Identifiable {
         isRunning = true
         generation += 1
         let mine = generation
-        defer { if generation == mine { isRunning = false; run = nil } }
+        // A run that `clear()` overtook still holds the turn until it
+        // returns: an approval prompt it opened ignores cancellation, and a
+        // retry must wait for it rather than queue behind it.
+        defer { isRunning = false; run = nil }
         phase = .loading
         revealSent = false
         let outcome: SecretViewPhase
@@ -139,8 +142,6 @@ public final class SecretViewModel: Identifiable {
     public func clear() {
         generation += 1
         run?.cancel()
-        run = nil
-        isRunning = false
         switch phase {
         case .shown: phase = .cleared(oneTime: oneTime)
         case .loading:
