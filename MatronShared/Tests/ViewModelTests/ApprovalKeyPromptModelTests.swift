@@ -75,6 +75,17 @@ final class ApprovalKeyPromptModelTests: XCTestCase {
         XCTAssertNotNil(again.card, "back after two weeks")
     }
 
+    func test_notNowInOneWindow_hidesTheOtherAfterAReload() async {
+        let one = await prompt()
+        let other = await prompt()
+        XCTAssertNotNil(other.card)
+        let posted = expectation(forNotification: ApprovalKeyPromptSnooze.didChange, object: nil)
+        one.notNow()
+        await fulfillment(of: [posted], timeout: 1)
+        other.reloadSnooze()
+        XCTAssertNil(other.card)
+    }
+
     func test_removedKeyWithNoOtherKey_isAFirstKeyAgain() {
         let card = ApprovalKeyPromptModel.card(status: .revoked, accountHasKey: false, method: "Touch ID", deviceNoun: "Mac")
         XCTAssertEqual(card?.title, "Approve with Touch ID")

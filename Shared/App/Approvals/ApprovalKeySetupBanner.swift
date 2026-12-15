@@ -34,6 +34,10 @@ struct ApprovalKeySetupBanner: View {
                 deviceNoun: Self.deviceNoun)
         }
         .approvalKeysSheet($sheet, session: session)
+        // Not Now in another window hides this card too.
+        .onReceive(NotificationCenter.default.publisher(for: ApprovalKeyPromptSnooze.didChange)) { _ in
+            prompt?.reloadSnooze()
+        }
     }
 
     static var deviceNoun: String {
@@ -67,7 +71,14 @@ private struct ApprovalKeysSheetModifier: ViewModifier {
     @Environment(\.appDependencies) private var deps
 
     func body(content: Content) -> some View {
-        content.sheet(item: $request) { request in
+        // On close, read the keys again: a key set up while the sheet was
+        // open whose follow-up read failed would otherwise leave the For
+        // you card asking for one.
+        content.sheet(item: $request, onDismiss: {
+            guard let deps else { return }
+            let center = deps.approvals(for: session)
+            Task { await center.refresh() }
+        }) { request in
             if let deps {
                 ApprovalKeysSheet(model: ApprovalKeysScreenModel(center: deps.approvals(for: session)),
                                   startsSetUp: request.startsSetUp,

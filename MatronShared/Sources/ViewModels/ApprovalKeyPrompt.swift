@@ -47,6 +47,12 @@ public final class ApprovalKeyPromptModel {
                          method: method, deviceNoun: deviceNoun)
     }
 
+    /// Reads the stored Not Now again: another window's card may have
+    /// been snoozed (`ApprovalKeyPromptSnooze.didChange`).
+    public func reloadSnooze() {
+        snoozedAt = snooze.snoozedAt
+    }
+
     /// Not Now: hide the card on this device for two weeks.
     public func notNow() {
         let date = now()
@@ -94,5 +100,11 @@ public struct ApprovalKeyPromptSnooze: Sendable {
     }
 
     public var snoozedAt: Date? { defaults().object(forKey: key) as? Date }
-    public func snooze(at date: Date) { defaults().set(date, forKey: key) }
+    public func snooze(at date: Date) {
+        defaults().set(date, forKey: key)
+        NotificationCenter.default.post(name: Self.didChange, object: nil)
+    }
+
+    /// Posted after any Not Now, so every card on screen can hide.
+    public static let didChange = Notification.Name("ApprovalKeyPromptSnooze.didChange")
 }
