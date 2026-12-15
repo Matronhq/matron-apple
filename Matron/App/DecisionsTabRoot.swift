@@ -11,6 +11,8 @@ import MatronViewModels
 /// re-ran the whole shell, every tab included.
 struct DecisionsTabRoot: View {
     let vm: ItemsPanelViewModel
+    /// For the approval key set-up card above the Needs you list.
+    let session: UserSession
     let loadOriginLabels: () async -> ItemOriginLabels
     let onSelect: (String) -> Void
     let onOpenConversation: (String) -> Void
@@ -43,6 +45,15 @@ struct DecisionsTabRoot: View {
     }
 
     var body: some View {
+        VStack(spacing: 0) {
+            if vm.forYouTab == .open { ApprovalKeySetupBanner(session: session) }
+            list
+        }
+        // Same ground as the list under it.
+        .background(MatronTimelineBackground())
+    }
+
+    private var list: some View {
         DecisionsListView(
             model: .forYou(
                 awaiting: vm.awaitingYou, decided: vm.decided, decidedVisibleCount: vm.decidedVisibleCount,

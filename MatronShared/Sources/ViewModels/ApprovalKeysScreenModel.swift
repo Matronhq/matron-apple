@@ -142,8 +142,8 @@ public final class ApprovalKeysScreenModel {
         case .ready: return "This device can approve"
         case .needsAttach: return "Needs re-attaching"
         case .waitingForApproval: return "Waiting for approval"
-        case .noAccountKey: return "Not set up"
-        case .noDeviceKey: return "Not on this device"
+        case .noAccountKey: return "Set up to open secrets with \(center.method ?? "Face ID or Touch ID")"
+        case .noDeviceKey: return "Add a key to this device"
         case .revoked, .invalidated: return "Needs a new key"
         case .unavailable: return "Not on this device"
         case .disabled: return "Not available"
@@ -154,7 +154,7 @@ public final class ApprovalKeysScreenModel {
     /// The Settings row is marked when the user should act on it.
     public var needsAttention: Bool {
         switch center.status {
-        case .needsAttach, .revoked, .invalidated, .noDeviceKey: return true
+        case .needsAttach, .revoked, .invalidated, .noDeviceKey, .noAccountKey: return true
         default: return !(center.state?.requests.isEmpty ?? true) && center.canSign
         }
     }

@@ -159,6 +159,7 @@ extension AppShellView {
         NavigationStack {
             DecisionsTabRoot(
                 vm: decisionsVM,
+                session: session,
                 loadOriginLabels: { [deps, session] in
                     (try? await deps.journalStore(for: session).itemOriginLabels()) ?? ItemOriginLabels()
                 },

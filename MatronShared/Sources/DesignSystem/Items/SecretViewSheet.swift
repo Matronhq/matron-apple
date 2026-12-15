@@ -237,3 +237,18 @@ struct SecretFileDocument: FileDocument {
         FileWrapper(regularFileWithContents: Data(text.utf8))
     }
 }
+
+/// The button on the notice a box files when it had to share a secret as a
+/// plain link: it opens Settings ▸ Approval keys.
+struct ApprovalKeySetupNoticeButton: View {
+    let onSetUp: () -> Void
+
+    var body: some View {
+        Button(action: onSetUp) {
+            Label(ApprovalKeySetupNotice.buttonTitle, systemImage: "lock.shield").fixedSize()
+        }
+        .buttonStyle(.borderedProminent)
+        .accessibilityIdentifier("approval-key-setup")
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}

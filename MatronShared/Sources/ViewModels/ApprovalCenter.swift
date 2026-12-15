@@ -83,6 +83,11 @@ public final class ApprovalCenter {
 
     private var decision: CheckedContinuation<Bool, Never>?
     private var busy = false
+    /// Reads of the keys started, and the newest one whose answer was
+    /// kept: an answer to an older read that arrives late (the screen's
+    /// poll, a refresh as a sheet closes) never overwrites a newer one.
+    private var readsStarted = 0
+    private var readApplied = 0
     private var waiters: [CheckedContinuation<Void, Never>] = []
 
     /// - Parameters:
@@ -123,25 +128,27 @@ public final class ApprovalCenter {
 
     @discardableResult
     private func load() async throws -> ApprovalKeysState {
+        readsStarted += 1
+        let read = readsStarted
+        let fresh: ApprovalKeysState
         do {
-            let fresh = try await api.approvalKeys()
-            state = fresh
-            loadError = nil
-            recompute()
-            return fresh
+            fresh = try await api.approvalKeys()
         } catch JournalAPIError.notFound {
             // A server from before approval keys has no such route: no
             // account on it has a key, so nothing needs a signature and
             // every request goes as it always did.
-            let absent = ApprovalKeysState(enabled: false, journal: nil, keys: [])
-            state = absent
-            loadError = nil
-            recompute()
-            return absent
+            fresh = ApprovalKeysState(enabled: false, journal: nil, keys: [])
         } catch {
-            loadError = error.localizedDescription
+            if read > readApplied { loadError = error.localizedDescription }
             throw error
         }
+        // A newer read already answered: keep its state.
+        guard read > readApplied else { return state ?? fresh }
+        readApplied = read
+        state = fresh
+        loadError = nil
+        recompute()
+        return fresh
     }
 
     private func noteDeviceKey(_ stored: StoredApprovalKey?) {
