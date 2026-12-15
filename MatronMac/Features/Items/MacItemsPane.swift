@@ -455,6 +455,9 @@ struct MacItemDetailHost: View {
     @State private var secretEntry: SecretEntryModel?
     /// The View secret sheet, while one is open.
     @State private var secretViewer: SecretViewModel?
+    /// Settings ▸ Approval keys, from the notice a box files when it had
+    /// to share a secret as a plain link.
+    @State private var approvalKeysSheet: ApprovalKeysSheetRequest?
 
     /// Identifiable wrapper so `.sheet(item:)` has something to key on —
     /// `ImageGallery` itself isn't `Identifiable` (same pattern as
@@ -619,7 +622,8 @@ struct MacItemDetailHost: View {
                                                  poster: { poster(for: $0) }),
                         multiSelectActions: ItemDetailHostHelpers.multiSelectActions(viewModel),
                         onEnterSecret: { secretEntry = .started(for: $0) },
-                        onViewSecret: { secretViewer = .started(viewModel.secretViewer(for: $0)) }))
+                        onViewSecret: { secretViewer = .started(viewModel.secretViewer(for: $0)) },
+                        onSetUpApprovalKey: { approvalKeysSheet = ApprovalKeysSheetRequest() }))
                     .environment(\.itemCommentField, Self.replyField(stagingInto: viewModel))
                     // Decisions has no header over the thread: it runs up
                     // under a clear title bar, which carries the ⋯ menu
@@ -776,6 +780,7 @@ struct MacItemDetailHost: View {
         .mediaPlayerSheet(item: mediaPreviewBinding)
         .secretEntrySheet($secretEntry, openLink: { NSWorkspace.shared.open($0) })
         .secretViewSheet($secretViewer)
+        .approvalKeysSheet($approvalKeysSheet, session: session)
         // Drag-and-drop attachments over the whole detail pane, mirroring
         // `MacChatView`'s chat-column drop zone: the drop lands in the
         // reply's tray through the chat column's own loader

@@ -181,6 +181,10 @@ public struct ItemDetailView: View {
     /// (`SecretViewLink(item:)`). `nil` draws no card. The card's own View
     /// button is never drawn: its tap goes to the box, not the journal.
     let onViewSecret: ((SecretViewLink) -> Void)?
+    /// Opens Settings ▸ Approval keys from the notice a box files when it
+    /// had to share a secret as a plain link
+    /// (`ApprovalKeySetupNotice.matches`). `nil` draws no button.
+    let onSetUpApprovalKey: (() -> Void)?
 
     public struct MultiSelectActions {
         /// Ticks or unticks a label: the asking comment's id (`nil` for the
@@ -327,7 +331,8 @@ public struct ItemDetailView: View {
                 attachmentActions: AttachmentActions = .init(),
                 multiSelectActions: MultiSelectActions = .init(),
                 onEnterSecret: ((SecretRequestLink) -> Void)? = nil,
-                onViewSecret: ((SecretViewLink) -> Void)? = nil) {
+                onViewSecret: ((SecretViewLink) -> Void)? = nil,
+                onSetUpApprovalKey: (() -> Void)? = nil) {
         self.init(model: model, draft: ItemReplyDraft(draft), image: image, animation: animation, expired: expired,
                   onOpenAttachment: onOpenAttachment,
                   onOpenLink: onOpenLink, onOpenConversation: onOpenConversation, onSubmit: onSubmit, onAttach: onAttach,
@@ -336,7 +341,8 @@ public struct ItemDetailView: View {
                   onAction: onAction, onRemoveAttachment: onRemoveAttachment, replyDelivery: replyDelivery,
                   onCommentAction: onCommentAction, onOpenMission: onOpenMission,
                   attachmentActions: attachmentActions, multiSelectActions: multiSelectActions,
-                  onEnterSecret: onEnterSecret, onViewSecret: onViewSecret)
+                  onEnterSecret: onEnterSecret, onViewSecret: onViewSecret,
+                  onSetUpApprovalKey: onSetUpApprovalKey)
     }
 
     public init(model: Model, draft: ItemReplyDraft, image: @escaping (TrackerAttachment) -> Image?,
@@ -354,8 +360,10 @@ public struct ItemDetailView: View {
                 attachmentActions: AttachmentActions = .init(),
                 multiSelectActions: MultiSelectActions = .init(),
                 onEnterSecret: ((SecretRequestLink) -> Void)? = nil,
-                onViewSecret: ((SecretViewLink) -> Void)? = nil) {
+                onViewSecret: ((SecretViewLink) -> Void)? = nil,
+                onSetUpApprovalKey: (() -> Void)? = nil) {
         self.multiSelectActions = multiSelectActions
+        self.onSetUpApprovalKey = onSetUpApprovalKey
         self.onEnterSecret = onEnterSecret
         self.onViewSecret = onViewSecret
         self.model = model; self.draft = draft; self.image = image; self.animation = animation
@@ -422,7 +430,8 @@ public struct ItemDetailView: View {
     /// rows, and the scroll behaviour the scrolling stack would have had.
     public var threadModel: Model { model }
     public var threadRows: [ItemThreadRow] { Self.rows(for: model, offersActions: onAction != nil, offersSecret: onEnterSecret != nil,
-                                                 offersSecretView: onViewSecret != nil) }
+                                                 offersSecretView: onViewSecret != nil,
+                                                 offersApprovalKeySetup: onSetUpApprovalKey != nil) }
     public var answersCommentActions: Bool { onCommentAction != nil }
     public var threadStartsAtBottom: Bool { startsAtBottom }
     /// The instant the captions' relative dates are drawn against.
@@ -542,7 +551,8 @@ public struct ItemDetailView: View {
                     // `ItemDetailDeferredThreadTests` pins both.
                     VStack(alignment: .leading, spacing: ItemTypography.threadSpacing) {
                         ForEach(Self.rows(for: model, offersActions: onAction != nil, offersSecret: onEnterSecret != nil,
-                                                 offersSecretView: onViewSecret != nil)) { row in rowView(row) }
+                                                 offersSecretView: onViewSecret != nil,
+                                                 offersApprovalKeySetup: onSetUpApprovalKey != nil)) { row in rowView(row) }
                         Color.clear.frame(height: 1).id(Self.bottomAnchorID)
                     }
                     // A reading measure, not a chat column: the thread caps
@@ -660,9 +670,10 @@ public struct ItemDetailView: View {
     /// whether the host answers the item's action buttons (`onAction`), and
     /// `offersSecret` whether it opens the secret entry sheet
     /// (`onEnterSecret`), and `offersSecretView` the View secret sheet
-    /// (`onViewSecret`).
+    /// (`onViewSecret`), and `offersApprovalKeySetup` the approval keys
+    /// screen (`onSetUpApprovalKey`).
     public static func rows(for model: Model, offersActions: Bool, offersSecret: Bool = false,
-                            offersSecretView: Bool = false) -> [ItemThreadRow] {
+                            offersSecretView: Bool = false, offersApprovalKeySetup: Bool = false) -> [ItemThreadRow] {
         let item = model.item
         var rows: [ItemThreadRow] = [.header]
         // The phone's header carries the links and leaves the labels out.
@@ -674,6 +685,7 @@ public struct ItemDetailView: View {
         // the user came for.
         if offersSecret, SecretRequestLink(item: item) != nil { rows.append(.secret) }
         else if offersSecretView, SecretViewLink(item: item) != nil { rows.append(.secret) }
+        else if offersApprovalKeySetup, ApprovalKeySetupNotice.matches(item) { rows.append(.secret) }
         if drawsBody(model) { rows.append(.body) }
         // A View card's View button is the card above, or nothing: as an
         // ordinary tap it would go to the journal and show no secret.
@@ -703,6 +715,8 @@ public struct ItemDetailView: View {
                 SecretRequestCard(host: link.host, onEnter: { onEnterSecret(link) }, onOpenInBrowser: { onOpenLink(link.url) })
             } else if let link = SecretViewLink(item: item), let onViewSecret {
                 SecretViewCard(host: link.host, onView: { onViewSecret(link) })
+            } else if ApprovalKeySetupNotice.matches(item), let onSetUpApprovalKey {
+                ApprovalKeySetupNoticeButton(onSetUp: onSetUpApprovalKey)
             }
         case .actions:
             if let state = model.multiSelect {

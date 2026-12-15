@@ -42,6 +42,9 @@ struct ItemDetailHost: View {
     @State private var secretEntry: SecretEntryModel?
     /// The View secret sheet, while one is open.
     @State private var secretViewer: SecretViewModel?
+    /// Settings ▸ Approval keys, from the notice a box files when it had
+    /// to share a secret as a plain link.
+    @State private var approvalKeysSheet: ApprovalKeysSheetRequest?
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotosPicker = false
     @State private var showFileImporter = false
@@ -224,7 +227,8 @@ struct ItemDetailHost: View {
                     attachmentActions: .init(download: { download($0, share: true) }),
                     multiSelectActions: ItemDetailHostHelpers.multiSelectActions(vm),
                     onEnterSecret: { secretEntry = .started(for: $0) },
-                    onViewSecret: { secretViewer = .started(vm.secretViewer(for: $0)) }
+                    onViewSecret: { secretViewer = .started(vm.secretViewer(for: $0)) },
+                    onSetUpApprovalKey: { approvalKeysSheet = ApprovalKeysSheetRequest() }
                 )
                 // The thread recycles its rows; `detail` draws the pieces
                 // it hosts.
@@ -348,6 +352,7 @@ struct ItemDetailHost: View {
         }
         .secretEntrySheet($secretEntry, openLink: { openURL($0) })
         .secretViewSheet($secretViewer)
+        .approvalKeysSheet($approvalKeysSheet, session: session)
         // App shell (spec §3): the tab bar shows only at a tab's root.
         .tabBarFollowsTheSelectedTab(otherwise: .hidden)
     }

@@ -1,0 +1,86 @@
+import XCTest
+import MatronAuth
+import MatronStorage
+@testable import MatronJournal
+@testable import MatronModels
+@testable import MatronViewModels
+
+@MainActor
+final class ApprovalKeyPromptModelTests: XCTestCase {
+    private var api: FakeApprovalKeysAPI!
+    private var store: ApprovalKeyStore!
+    private var defaults: UserDefaults!
+    private var suite: String!
+    private var clock = Date(timeIntervalSince1970: 1_794_000_000)
+
+    override func setUp() async throws {
+        api = FakeApprovalKeysAPI()
+        store = ApprovalKeyStore(store: MemorySessionStore(), host: "journal.example", user: "alice")
+        suite = "ApprovalKeyPromptModelTests." + UUID().uuidString
+        defaults = UserDefaults(suiteName: suite)
+    }
+
+    override func tearDown() async throws {
+        defaults.removePersistentDomain(forName: suite)
+    }
+
+    private func prompt(provider: any ApprovalKeyProviding = SoftwareKeyProvider()) async -> ApprovalKeyPromptModel {
+        let center = ApprovalCenter(api: api, keys: provider, store: store, user: "alice", deviceID: 3,
+                                    deviceName: "alice's iPhone")
+        await center.refresh()
+        let defaults = self.defaults!
+        return ApprovalKeyPromptModel(center: center,
+                                      snooze: ApprovalKeyPromptSnooze(user: "alice", host: "journal.example",
+                                                                      defaults: { defaults }),
+                                      deviceNoun: "iPhone", now: { [unowned self] in clock })
+    }
+
+    func test_noKeyOnTheAccount_invitesAFirstKey() async {
+        let card = await prompt().card
+        XCTAssertEqual(card?.title, "Approve with Face ID")
+        XCTAssertEqual(card?.isFirstKey, true)
+        XCTAssertEqual(card?.message.contains("on this iPhone"), true)
+    }
+
+    func test_keyOnAnotherDevice_invitesThisDevicesKey() async {
+        await api.set(keys: [ApprovalKeyDTO(keyID: "aa", name: "alice's Mac", deviceID: 8, enrolledVia: .device)])
+        let card = await prompt().card
+        XCTAssertEqual(card?.title, "Add this iPhone's approval key")
+        XCTAssertEqual(card?.isFirstKey, false)
+    }
+
+    func test_readyDevice_showsNoCard() async throws {
+        let stored = try SoftwareKeyProvider().create()
+        try store.save(stored)
+        await api.set(keys: [ApprovalKeyDTO(keyID: stored.keyID, name: "alice's iPhone", deviceID: 3)])
+        let card = await prompt().card
+        XCTAssertNil(card)
+    }
+
+    func test_deviceThatCannotHoldAKey_showsNoCard() async {
+        let card = await prompt(provider: SoftwareKeyProvider(availability: .unavailable(advice: "No Face ID."))).card
+        XCTAssertNil(card)
+    }
+
+    func test_notNow_hidesForTwoWeeks_andRemembersIt() async {
+        let first = await prompt()
+        first.notNow()
+        XCTAssertNil(first.card)
+
+        clock = clock.addingTimeInterval(13 * 24 * 60 * 60)
+        let again = await prompt()
+        XCTAssertNil(again.card, "a new launch remembers Not Now")
+
+        clock = clock.addingTimeInterval(2 * 24 * 60 * 60)
+        XCTAssertNotNil(again.card, "back after two weeks")
+    }
+
+    func test_removedKeyWithNoOtherKey_isAFirstKeyAgain() {
+        let card = ApprovalKeyPromptModel.card(status: .revoked, accountHasKey: false, method: "Touch ID", deviceNoun: "Mac")
+        XCTAssertEqual(card?.title, "Approve with Touch ID")
+        XCTAssertNil(ApprovalKeyPromptModel.card(status: .waitingForApproval, accountHasKey: true,
+                                                 method: "Touch ID", deviceNoun: "Mac"))
+        XCTAssertNil(ApprovalKeyPromptModel.card(status: .needsAttach, accountHasKey: true,
+                                                 method: "Touch ID", deviceNoun: "Mac"))
+    }
+}

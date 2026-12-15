@@ -73,6 +73,24 @@ final class ItemThreadRowTests: XCTestCase {
                        [.header] + meta + [.body, .divider], "no sheet to open, and still no View button")
     }
 
+    /// A box's "secret reached you as a browser link" notice gets the Set Up
+    /// Approval Key button above its body, when the host can open the keys
+    /// screen; its Seen button stays.
+    func testTheApprovalKeyNoticeGetsItsButton() {
+        let notice = TrackerItem(id: "it_1", num: 1, kind: .notice, title: "A secret reached you as a browser link",
+                                 body: "box-a shared it as a plain link.", labels: ["approval-key-setup"],
+                                 originConvoID: "c1", actions: ["Seen"])
+        #if os(macOS)
+        let meta: [ItemThreadRow] = [.meta]
+        #else
+        let meta: [ItemThreadRow] = []
+        #endif
+        let offered = ItemDetailView.rows(for: model(item: notice, actions: ["Seen"]), offersActions: true,
+                                          offersApprovalKeySetup: true)
+        XCTAssertEqual(Array(offered.prefix(meta.count + 3)), [.header] + meta + [.secret, .body])
+        XCTAssertFalse(ItemDetailView.rows(for: model(item: notice, actions: ["Seen"]), offersActions: true).contains(.secret))
+    }
+
     /// The working indicator is the last row, under replies still sending.
     func test_theWorkingRow_closesTheThread_whileTheAgentIsBusy() {
         let pending = [ItemDetailView.PendingComment(id: "p", body: "Three", attachmentCount: 0, attempts: 0, lastError: nil)]

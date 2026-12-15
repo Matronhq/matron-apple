@@ -572,6 +572,7 @@ struct AppShellView: View {
         NavigationStack(path: decisionsPath) {
             DecisionsTabRoot(
                 vm: decisionsVM,
+                session: session,
                 loadOriginLabels: { [deps, session] in
                     (try? await deps.journalStore(for: session).itemOriginLabels()) ?? ItemOriginLabels()
                 },
