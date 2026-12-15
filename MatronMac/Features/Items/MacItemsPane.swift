@@ -629,19 +629,10 @@ struct MacItemDetailHost: View {
                     // under a clear title bar, which carries the ⋯ menu
                     // (`headerProps`). The Tasks pane's strip is the chat's.
                     .environment(\.itemDetailFillsTitleBar, surface == .stackless)
-                    .environment(\.itemCommentVoiceNote, replyVoiceNote)
+                    .environment(\.itemCommentRecording, replyRecording)
                 } else {
                     ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-            }
-            // Only on the item the note is FOR: a note begun on A never
-            // shows its bar over item B — B's page gets the
-            // app-wide pill instead.
-            if voiceNotes.isRecording(for: .item(itemID)), let start = voiceNotes.recordingStart {
-                voiceRecordingBar(start: start)
-            } else if voiceNotes.isStarting(for: .item(itemID)) {
-                // Send waits meanwhile, so Cancel must be reachable.
-                voiceRecordingBar(start: nil)
             }
             // C2/I9: coarse "something is downloading" affordance — not
             // per-row, since `AttachmentFile`'s row (in `ItemDetailView`,
@@ -985,22 +976,14 @@ struct MacItemDetailHost: View {
         }
     }
 
-    /// Starts a note for this item; `voiceRecordingBar` below, the mic
-    /// pressed again, or the app-wide pill from any page stops it (the mic
-    /// stays on screen while recording, so its second press finishes the
-    /// note rather than starting another: `press`), and `VoiceNoteSession`
-    /// hands the file to THIS item's view model, captured here, however
-    /// far the user has navigated since; it goes out with that reply's
-    /// typed text and tray, as one comment (`sendVoiceNote`). `ItemCommentComposer` (the
-    /// DesignSystem leaf view) has no recording state of its own — its mic
-    /// button just fires this closure once — so the "recording…" affordance
-    /// lives here, as a bar under the whole detail view rather than
-    /// replacing the composer in place (the composer is private to
-    /// `ItemDetailView`'s layout).
+    /// Starts a note for this item. The delivery closure keeps the reply's
+    /// view model so the note, draft and tray can go out as one comment
+    /// even if the user has navigated away.
     private func startVoiceNote() {
         guard let viewModel = slot?.viewModel else { return }
         let target = VoiceNoteSession.Target(kind: .item(itemID), title: viewModel.item?.title ?? "this item")
         Task {
+            guard voiceNotes.composerSend(for: target.kind) == .draft else { return }
             do {
                 try await voiceNotes.press(target) { [viewModel] url, _ in await viewModel.sendVoiceNote(url: url) }
             } catch {
@@ -1021,23 +1004,16 @@ struct MacItemDetailHost: View {
         }
     }
 
-    /// The note recording for this item, as the reply composer shows it.
-    private var replyVoiceNote: ItemCommentVoiceNoteState {
-        switch voiceNotes.composerSend(for: .item(itemID)) {
-        case .note: .recording
-        case .wait: .starting
-        case .draft: .none
-        }
-    }
-
-    private func voiceRecordingBar(start: Date?) -> some View {
-        MacItemVoiceNoteBar(start: start, onCancel: { voiceNotes.cancel() }) {
-            MicrophoneMenu(current: voiceNotes.recorder.microphone,
-                           available: voiceNotes.recorder.availableMicrophones(),
-                           preferredID: voiceNotes.recorder.preferredMicrophoneID,
-                           defaultTitle: "System default",
-                           onSelect: { voiceNotes.recorder.selectMicrophone($0) })
-        }
+    private var replyRecording: ItemCommentRecording? {
+        let send = voiceNotes.composerSend(for: .item(itemID))
+        guard send != .draft else { return nil }
+        let microphone = MicrophoneMenu(current: voiceNotes.recorder.microphone,
+                                        available: voiceNotes.recorder.availableMicrophones(),
+                                        preferredID: voiceNotes.recorder.preferredMicrophoneID,
+                                        defaultTitle: "System default",
+                                        onSelect: { voiceNotes.recorder.selectMicrophone($0) })
+        return ItemCommentRecording(start: send == .note ? voiceNotes.recordingStart : nil,
+                                    onCancel: { voiceNotes.cancel() }, microphone: AnyView(microphone))
     }
 
     /// C2/I9: coarse download-in-progress affordance — see the doc comment
@@ -1049,35 +1025,6 @@ struct MacItemDetailHost: View {
             Spacer()
         }
         .padding(8)
-        .background(.bar)
-    }
-}
-
-/// The bar under an item while its voice note records: the elapsed time and
-/// Cancel. With no `start` the microphone is still coming up. No send of its
-/// own: the composer's send sends the note with the text, so there is one
-/// send rather than two that did different things.
-struct MacItemVoiceNoteBar<MicrophonePicker: View>: View {
-    let start: Date?
-    let onCancel: () -> Void
-    /// Names the input the note records from, and lets the user pick another.
-    @ViewBuilder let microphone: () -> MicrophonePicker
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Circle().fill(start == nil ? Color.secondary : Color.red).frame(width: 10, height: 10)
-            if let start {
-                Text(start, style: .timer).monospacedDigit()
-            } else {
-                Text("Starting microphone…").foregroundStyle(.secondary)
-            }
-            microphone()
-            Spacer()
-            Button("Cancel", action: onCancel)
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-        }
-        .padding(10)
         .background(.bar)
     }
 }

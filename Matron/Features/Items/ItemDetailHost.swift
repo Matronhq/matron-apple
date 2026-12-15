@@ -57,11 +57,11 @@ struct ItemDetailHost: View {
     @State private var voiceSurfaceID = UUID()
     private var voiceNotes: VoiceNoteSession { injectedVoiceNotes ?? fallbackVoiceNotes }
 
-    /// The paperclip's menu, the chat composer's own two rows. Each only
+    /// The plus menu, with the chat composer's two choices. Each only
     /// raises its picker's flag: `PhotosPicker` presented from inside a
     /// menu row never shows (the menu takes its presentation context with
     /// it), so the pickers are sibling modifiers. A menu rather than a
-    /// confirmation dialog so it opens from the paperclip, not from the
+    /// confirmation dialog so it opens from the plus, not from the
     /// top of the page the dialog was attached to.
     private var attachOptions: [ItemCommentAttachOption] {
         [ItemCommentAttachOption(title: "Photo", systemImage: "photo") { showPhotosPicker = true },
@@ -198,7 +198,7 @@ struct ItemDetailHost: View {
                     // as ONE comment — and the voice note too, while one
                     // records for this item.
                     onSubmit: { sendReply(vm) },
-                    // The paperclip opens `attachOptions` instead.
+                    // The plus opens `attachOptions`.
                     onAttach: {},
                     onVoiceNote: { Task { await startRecording(vm) } },
                     onClose: { resolution in Task { await vm.close(resolution: resolution, comment: nil) } },
@@ -232,17 +232,9 @@ struct ItemDetailHost: View {
                 )
                 // The thread recycles its rows; `detail` draws the pieces
                 // it hosts.
-                ItemNativeThreadView(detail: detail) {
-                    // Above the composer rather than over it, so the
-                    // words going out with the note stay in view.
-                    if voiceNotes.isRecording(for: .item(itemID)), let start = voiceNotes.recordingStart {
-                        recordingBar(start: start)
-                    } else if voiceNotes.isStarting(for: .item(itemID)) {
-                        recordingBar(start: nil)
-                    }
-                }
+                ItemNativeThreadView(detail: detail)
                     .environment(\.itemCommentField, Self.replyField(stagingInto: vm))
-                    .environment(\.itemCommentVoiceNote, replyVoiceNote)
+                    .environment(\.itemCommentRecording, replyRecording)
                     .environment(\.itemCommentAttachOptions, attachOptions)
                     // Resolve/reopen lives in the navigation bar's top-right
                     // corner, out of the composer's way (see the control's
@@ -573,12 +565,12 @@ struct ItemDetailHost: View {
         }
     }
 
-    /// The mic stays on screen while recording, so a second press finishes
-    /// and sends the note (`press`) rather than starting another.
+    /// Starts a note from the mic. The recording bar sends or cancels it.
     /// The delivery closure holds the view model, so the note is posted to
     /// this item even after its page has gone. It takes the reply's typed
     /// text and tray with it, as one comment (`sendVoiceNote`).
     private func startRecording(_ vm: ItemDetailViewModel) async {
+        guard voiceNotes.composerSend(for: .item(itemID)) == .draft else { return }
         let target = VoiceNoteSession.Target(kind: .item(itemID), title: vm.item?.title ?? "this item")
         do {
             try await voiceNotes.press(target) { [vm] url, _ in await vm.sendVoiceNote(url: url) }
@@ -599,13 +591,11 @@ struct ItemDetailHost: View {
         }
     }
 
-    /// The note recording for this item, as the reply composer shows it.
-    private var replyVoiceNote: ItemCommentVoiceNoteState {
-        switch voiceNotes.composerSend(for: .item(itemID)) {
-        case .note: .recording
-        case .wait: .starting
-        case .draft: .none
-        }
+    private var replyRecording: ItemCommentRecording? {
+        let send = voiceNotes.composerSend(for: .item(itemID))
+        guard send != .draft else { return nil }
+        return ItemCommentRecording(start: send == .note ? voiceNotes.recordingStart : nil,
+                                    onCancel: { voiceNotes.cancel() }, microphone: AnyView(microphoneMenu))
     }
 
     /// Which microphone the note records from, and the pick.
@@ -617,15 +607,10 @@ struct ItemDetailHost: View {
                        onSelect: { voiceNotes.recorder.selectMicrophone($0) })
     }
 
-    private func recordingBar(start: Date?) -> some View {
-        ItemVoiceNoteBar(start: start, onCancel: { voiceNotes.cancel() }) { microphoneMenu }
-    }
-
     /// Small fetch-in-progress banner for a file-attachment tap (fix wave
     /// part 2, C2/I9). `AttachmentFile`/`AttachmentImage` are DesignSystem
     /// leaf views with no per-row loading state to wire up — this is a
-    /// standalone overlay, same slot as `recordingBar`, rather than a
-    /// disabled/spinner state on the tapped row itself.
+    /// standalone overlay above the composer.
     private var fetchingBar: some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small)
@@ -635,37 +620,5 @@ struct ItemDetailHost: View {
         .padding(.vertical, 8)
         .background(.bar, in: Capsule())
         .padding(.bottom, 8)
-    }
-}
-
-/// Minimal press-to-record UI — `ComposerView`'s own recording bar is
-/// entangled with its composer state (draft text, staged-attachment tray)
-/// closely enough that reusing it directly would drag that coupling into
-/// the tracker; this is a standalone bar over the same `VoiceRecorder` seam
-/// instead. With no `start` the microphone is still coming up. It has no
-/// send of its own: the composer's send, just below, sends the note with the
-/// text, so there is one send rather than two that did different things.
-struct ItemVoiceNoteBar<MicrophonePicker: View>: View {
-    let start: Date?
-    let onCancel: () -> Void
-    @ViewBuilder let microphone: () -> MicrophonePicker
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Circle().fill(start == nil ? Color.secondary : Color.red).frame(width: 10, height: 10)
-            VStack(alignment: .leading, spacing: 2) {
-                if let start {
-                    Text(start, style: .timer).monospacedDigit().foregroundStyle(.primary)
-                } else {
-                    Text("Starting microphone…").foregroundStyle(.secondary)
-                }
-                microphone()
-            }
-            Spacer()
-            Button("Cancel", action: onCancel).foregroundStyle(.secondary)
-        }
-        .padding(.horizontal)
-        .padding(.vertical, 8)
-        .background(.bar)
     }
 }
