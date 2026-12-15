@@ -79,16 +79,20 @@ final class ItemReplyComposerTests: XCTestCase {
             if firstTextView(in: hosting.view) != nil { break }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
-        XCTAssertNotNil(firstTextView(in: hosting.view))
+        let field = try XCTUnwrap(firstTextView(in: hosting.view))
 
+        // SwiftUI may keep a removed UIKit text view alive for a moment, so
+        // check that the field the composer showed has left the window.
         let recording = ItemCommentRecording(start: nil, onCancel: {}, microphone: AnyView(EmptyView()))
         hosting.rootView = composer.environment(\.itemCommentRecording, recording)
+        hosting.view.setNeedsLayout()
         hosting.view.layoutIfNeeded()
-        for _ in 0..<50 {
-            if firstTextView(in: hosting.view) == nil { break }
+        for _ in 0..<150 {
+            if field.window == nil || !field.isDescendant(of: hosting.view) { break }
             try await Task.sleep(nanoseconds: 20_000_000)
         }
-        XCTAssertNil(firstTextView(in: hosting.view))
+        XCTAssertTrue(field.window == nil || !field.isDescendant(of: hosting.view),
+                      "the recording bar replaces the reply field")
     }
 
     /// Review, PR #274: an item opened over a chat is pushed while the chat
