@@ -95,3 +95,54 @@ final class ApprovalKeyPromptModelTests: XCTestCase {
                                                  method: "Touch ID", deviceNoun: "Mac"))
     }
 }
+
+/// Answers the first read of the keys only when released, and every later
+/// read at once, so a test can make an older answer arrive last.
+private actor GatedApprovalKeysAPI: ApprovalKeysProviding {
+    private var calls = 0
+    private var gate: CheckedContinuation<Void, Never>?
+    private let first: ApprovalKeysState
+    private let later: ApprovalKeysState
+
+    init(first: ApprovalKeysState, later: ApprovalKeysState) { self.first = first; self.later = later }
+
+    func release() { gate?.resume(); gate = nil }
+    var waiting: Bool { gate != nil }
+
+    func approvalKeys() async throws -> ApprovalKeysState {
+        calls += 1
+        guard calls == 1 else { return later }
+        await withCheckedContinuation { gate = $0 }
+        return first
+    }
+
+    func approvalNonce() async throws -> ApprovalNonce { throw CancellationError() }
+    func enrolApprovalKey(publicKey: String, name: String, password: String, code: String) async throws -> ApprovalKeyDTO { throw CancellationError() }
+    func requestApprovalKey(publicKey: String, name: String) async throws -> String { throw CancellationError() }
+    func approveApprovalKeyRequest(id: String, approval: SignedApproval) async throws -> ApprovalKeyDTO { throw CancellationError() }
+    func revokeApprovalKey(keyID: String, approval: SignedApproval) async throws {}
+    func revokeApprovalKey(keyID: String, password: String, code: String) async throws {}
+    func attachApprovalKey(approval: SignedApproval) async throws -> ApprovalKeyDTO { throw CancellationError() }
+}
+
+@MainActor
+final class ApprovalCenterReadOrderTests: XCTestCase {
+    /// A read that started before a newer one, but answers after it, is
+    /// dropped: the card and the Settings row keep the newer state.
+    func test_aLateAnswerToAnOlderRead_doesNotOverwriteANewerOne() async throws {
+        let api = GatedApprovalKeysAPI(
+            first: ApprovalKeysState(enabled: true, journal: "journal.example", keys: []),
+            later: ApprovalKeysState(enabled: true, journal: "journal.example",
+                                     keys: [ApprovalKeyDTO(keyID: "aa", name: "alice's Mac", deviceID: 8)]))
+        let center = ApprovalCenter(api: api, keys: SoftwareKeyProvider(),
+                                    store: ApprovalKeyStore(store: MemorySessionStore(), host: "journal.example", user: "alice"),
+                                    user: "alice", deviceID: 3, deviceName: "alice's iPhone")
+        let older = Task { await center.refresh() }
+        while !(await api.waiting) { await Task.yield() }
+        await center.refresh()
+        XCTAssertEqual(center.status, .noDeviceKey)
+        await api.release()
+        await older.value
+        XCTAssertEqual(center.status, .noDeviceKey, "the older answer said no key at all")
+    }
+}
