@@ -631,7 +631,19 @@ struct MacItemDetailHost: View {
                     .environment(\.itemDetailFillsTitleBar, surface == .stackless)
                     .environment(\.itemCommentRecording, replyRecording)
                 } else {
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    VStack(spacing: 0) {
+                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                        // A note still recording for this item keeps its
+                        // controls when the item drops out (the composer
+                        // goes with it), and the host stays registered, so
+                        // the global recording pill stays hidden too.
+                        if let recording = replyRecording {
+                            ItemCommentComposer(draft: .constant(""), isBusy: false,
+                                                onSubmit: { _ = voiceNotes.stopAndSend() },
+                                                onAttach: {}, onVoiceNote: {})
+                                .environment(\.itemCommentRecording, recording)
+                        }
+                    }
                 }
             }
             // C2/I9: coarse "something is downloading" affordance — not
