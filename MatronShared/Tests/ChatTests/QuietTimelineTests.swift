@@ -58,6 +58,13 @@ final class QuietTimelineTests: XCTestCase {
                        [ask.id, a1.id, "quiet-fold:\(alert.id)", ask2.id, a3.id])
     }
 
+    func testAQueueNoticeDoesNotTakeAnUntaggedReplyAwayFromTheUser() {
+        let ask = own("Status?")
+        let queued = notice("queue", "Queued: this chat is mid-turn.")
+        let answer = reply("All green.")
+        XCTAssertEqual(visibleIDs([ask, queued, answer]), [ask.id, "quiet-fold:\(queued.id)", answer.id])
+    }
+
     func testUntaggedRepliesBeforeAnyInputShow() {
         let r = reply("Hello.")
         XCTAssertEqual(visibleIDs([r]), [r.id])

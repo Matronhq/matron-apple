@@ -2449,45 +2449,57 @@ public final class JournalStore: @unchecked Sendable {
         guard limit > 0 else { return [] }
         let ref = "\(convoID):\(seq)"
         return try db.read { db in
-            let following = try EventRecord
-                .filter(Column("convo_id") == convoID && Column("seq") > seq)
-                .order(Column("seq"))
-                .limit(Self.answerScanLimit)
-                .fetchAll(db)
             var found: [AskAnswer] = []
             var contiguous = true
-            for record in following {
-                if record.sender == ownSender {
-                    if Self.ownMessageTypes.contains(record.type) { contiguous = false }
-                    continue
+            var after = seq
+            var scanned = 0
+            while scanned < Self.answerScanLimit, found.count < limit {
+                let batch = try EventRecord
+                    .filter(Column("convo_id") == convoID && Column("seq") > after)
+                    .order(Column("seq"))
+                    .limit(Self.answerScanBatch)
+                    .fetchAll(db)
+                for record in batch {
+                    guard record.type == JournalEventType.text || Self.ownMessageTypes.contains(record.type) else { continue }
+                    let event = record.journalEvent
+                    let payload = event.payload
+                    // An item card's text mirror is never shown or typed.
+                    if payload["fallback_for"] != nil { continue }
+                    if record.sender == ownSender {
+                        contiguous = false
+                        continue
+                    }
+                    guard record.type == JournalEventType.text else { continue }
+                    if payload["notice"] != nil {
+                        contiguous = false
+                        continue
+                    }
+                    guard let body = payload["body"] as? String,
+                          !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          !body.hasPrefix(Self.voiceNoteMirrorPrefix)
+                    else { continue }
+                    let answers: Bool
+                    if let causes = payload["turn_causes"] as? [[String: Any]], !causes.isEmpty {
+                        answers = causes.contains { $0["kind"] as? String == "user_message" && $0["ref"] as? String == ref }
+                    } else {
+                        answers = contiguous
+                    }
+                    guard answers else { continue }
+                    found.append(AskAnswer(seq: event.seq, date: event.ts, text: body))
+                    if found.count == limit { break }
                 }
-                guard record.type == JournalEventType.text else { continue }
-                let event = record.journalEvent
-                let payload = event.payload
-                if payload["notice"] != nil || payload["fallback_for"] != nil {
-                    contiguous = false
-                    continue
-                }
-                guard let body = payload["body"] as? String,
-                      !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                      !body.hasPrefix(Self.voiceNoteMirrorPrefix)
-                else { continue }
-                let answers: Bool
-                if let causes = payload["turn_causes"] as? [[String: Any]], !causes.isEmpty {
-                    answers = causes.contains { $0["kind"] as? String == "user_message" && $0["ref"] as? String == ref }
-                } else {
-                    answers = contiguous
-                }
-                guard answers else { continue }
-                found.append(AskAnswer(seq: event.seq, date: event.ts, text: body))
-                if found.count == limit { break }
+                scanned += batch.count
+                guard batch.count == Self.answerScanBatch, let last = batch.last else { break }
+                after = last.seq
             }
             return found
         }
     }
 
-    /// How far `answers(convoID:toSeq:limit:)` looks past the message.
-    static let answerScanLimit = 400
+    /// How far `answers(convoID:toSeq:limit:)` looks past the message, and
+    /// how many events it reads at a time.
+    static let answerScanLimit = 4000
+    static let answerScanBatch = 400
 
     /// What the bridge mirrors a voice note's words as, from its own device:
     /// "[Voice note transcription]: <words>".

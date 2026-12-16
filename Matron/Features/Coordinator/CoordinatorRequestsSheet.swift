@@ -19,6 +19,7 @@ struct CoordinatorRequestsSheet: View {
                 dismiss()
                 Task { await viewModel.jumpToMessage(seq: request.seq) }
             })
+        .id(ObjectIdentifier(viewModel))
         .presentationDetents([.medium, .large])
         .task(id: ObjectIdentifier(viewModel)) {
             requests = nil

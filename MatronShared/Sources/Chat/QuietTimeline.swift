@@ -77,8 +77,10 @@ public enum QuietTimeline {
         case .askUser, .agentChatRequest, .agentSpawnRequest, .personConsentCard, .itemMarker:
             // Cards the user may need to act on.
             return .show(isUserInput: false)
-        case .systemNotice:
-            return .hide(isBackgroundInput: true)
+        case .systemNotice(_, let notice):
+            // A queue notice only says the user's own message is waiting;
+            // the reply that follows is still to them.
+            return .hide(isBackgroundInput: notice.kind != "queue")
         default:
             return .hide(isBackgroundInput: false)
         }

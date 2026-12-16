@@ -261,6 +261,9 @@ struct MacCoordinatorQuietButton: View {
         // gets the same choice.
         .task(id: ObjectIdentifier(chatVM)) { chatVM.quietView = quiet }
         .onChange(of: quiet) { _, value in chatVM.quietView = value }
+        // The same chat may also be open as an ordinary chat, which shows
+        // everything; the page sets it again when it comes back.
+        .onDisappear { chatVM.quietView = false }
     }
 }
 
@@ -305,6 +308,9 @@ struct MacCoordinatorRequestsPopover: View {
                 onDone()
                 Task { await chatVM.jumpToMessage(seq: request.seq) }
             })
+        // A Coordinator switched while the popover is open drops any open
+        // request: its seq means nothing in the new chat.
+        .id(ObjectIdentifier(chatVM))
         .frame(width: 380, height: 480)
         // Keyed to the chat: a Coordinator switched while the popover is
         // open must not keep the old chat's list, whose seqs would jump

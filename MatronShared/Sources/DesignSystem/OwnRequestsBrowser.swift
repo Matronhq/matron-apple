@@ -4,16 +4,18 @@ import MatronModels
 /// "Your requests" with each request's answers: the list of the user's own
 /// messages; a pick opens that request with the agent's replies to it and
 /// a Show in chat button. The caller loads both lists and handles the
-/// jump; the browser owns only its navigation.
+/// jump; the browser owns only its navigation. `loadAnswers` returns nil
+/// when the read failed. Give the browser an `.id` per chat, so a switch
+/// of chat drops an open request.
 public struct OwnRequestsBrowser: View {
     let requests: [OwnMessageSummary]?
-    let loadAnswers: (OwnMessageSummary) async -> [AskAnswer]
+    let loadAnswers: (OwnMessageSummary) async -> [AskAnswer]?
     let onShowInChat: (OwnMessageSummary) -> Void
 
     @State private var path: [OwnMessageSummary] = []
 
     public init(requests: [OwnMessageSummary]?,
-                loadAnswers: @escaping (OwnMessageSummary) async -> [AskAnswer],
+                loadAnswers: @escaping (OwnMessageSummary) async -> [AskAnswer]?,
                 onShowInChat: @escaping (OwnMessageSummary) -> Void) {
         self.requests = requests
         self.loadAnswers = loadAnswers
@@ -38,17 +40,36 @@ public struct OwnRequestsBrowser: View {
 /// One request and the agent's replies to it, oldest first.
 public struct OwnRequestDetail: View {
     let request: OwnMessageSummary
-    let loadAnswers: (OwnMessageSummary) async -> [AskAnswer]
+    let loadAnswers: (OwnMessageSummary) async -> [AskAnswer]?
     let onShowInChat: () -> Void
 
-    @State private var answers: [AskAnswer]?
+    private enum Load: Equatable {
+        case loading
+        case loaded([AskAnswer])
+        case failed
+    }
 
-    public init(request: OwnMessageSummary, loadAnswers: @escaping (OwnMessageSummary) async -> [AskAnswer],
+    @State private var load: Load
+    /// Set by previews and screenshots: shows these answers without a read.
+    private let fixedAnswers: [AskAnswer]?
+
+    public init(request: OwnMessageSummary, loadAnswers: @escaping (OwnMessageSummary) async -> [AskAnswer]?,
                 onShowInChat: @escaping () -> Void, answers: [AskAnswer]? = nil) {
         self.request = request
         self.loadAnswers = loadAnswers
         self.onShowInChat = onShowInChat
-        self._answers = State(initialValue: answers)
+        self.fixedAnswers = answers
+        self._load = State(initialValue: answers.map(Load.loaded) ?? .loading)
+    }
+
+    /// Reads the answers again; a later reply shows up on the next read.
+    private func reload() async {
+        guard fixedAnswers == nil else { return }
+        if let answers = await loadAnswers(request) {
+            load = .loaded(answers)
+        } else {
+            load = .failed
+        }
     }
 
     public var body: some View {
@@ -76,14 +97,24 @@ public struct OwnRequestDetail: View {
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .task(id: request.seq) {
-            if answers == nil { answers = await loadAnswers(request) }
-        }
+        // Every time the request is shown, so an answer that arrived since
+        // the last look appears.
+        .task(id: request.seq) { await reload() }
+        .refreshable { await reload() }
     }
 
     @ViewBuilder
     private var answersSection: some View {
-        if let answers {
+        switch load {
+        case .loading:
+            ProgressView()
+        case .failed:
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Couldn't load the answers.")
+                    .foregroundStyle(.secondary)
+                Button("Try again") { Task { await reload() } }
+            }
+        case .loaded(let answers):
             if answers.isEmpty {
                 Text("No answer yet.")
                     .foregroundStyle(.secondary)
@@ -102,8 +133,6 @@ public struct OwnRequestDetail: View {
                     .background(Color.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 12))
                 }
             }
-        } else {
-            ProgressView()
         }
     }
 
