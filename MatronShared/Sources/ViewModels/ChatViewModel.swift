@@ -1228,13 +1228,13 @@ public final class ChatViewModel {
     private func focusOrPark(seq: Int64, owner: FocusOwner) async {
         // A milestone's marker, or a search match, folded away in the quiet
         // view: show everything so the jump lands on it. A milestone's marker
-        // is always folded, and a search match that is not on screen yet
-        // (not loaded, or parked before the first snapshot) may be, so both
-        // switch unless the target is a row the quiet view shows.
+        // is always folded; a search match not loaded yet (or parked before
+        // the first snapshot) may be. A loaded row that no view draws (an
+        // item card's text mirror) leaves the view as it is.
         if quietView {
             let id = String(seq)
-            let shown = !quietHiddenIDs.contains(id) && rows.contains { if case .message(let item) = $0 { return item.id == id } else { return false } }
-            if owner == .milestone || (owner == .search && !shown) || quietHiddenIDs.contains(id) {
+            let notLoaded = !hasReceivedFirstSnapshot || !items.contains { $0.id == id }
+            if owner == .milestone || quietHiddenIDs.contains(id) || (owner == .search && notLoaded) {
                 showEverything()
             }
         }
