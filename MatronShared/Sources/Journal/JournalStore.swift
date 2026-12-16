@@ -2441,6 +2441,54 @@ public final class JournalStore: @unchecked Sendable {
         return OwnMessageSummary(seq: event.seq, date: event.ts, text: text)
     }
 
+    /// The agent's replies to the user's message `seq`, oldest first: a
+    /// reply whose `turn_causes` names that message, or an untagged reply
+    /// (from an older bridge) that follows it before any bridge notice or
+    /// the user's next message. Looks at the next `answerScanLimit` events.
+    public func answers(convoID: String, toSeq seq: Int64, limit: Int) throws -> [AskAnswer] {
+        guard limit > 0 else { return [] }
+        let ref = "\(convoID):\(seq)"
+        return try db.read { db in
+            let following = try EventRecord
+                .filter(Column("convo_id") == convoID && Column("seq") > seq)
+                .order(Column("seq"))
+                .limit(Self.answerScanLimit)
+                .fetchAll(db)
+            var found: [AskAnswer] = []
+            var contiguous = true
+            for record in following {
+                if record.sender == ownSender {
+                    if Self.ownMessageTypes.contains(record.type) { contiguous = false }
+                    continue
+                }
+                guard record.type == JournalEventType.text else { continue }
+                let event = record.journalEvent
+                let payload = event.payload
+                if payload["notice"] != nil || payload["fallback_for"] != nil {
+                    contiguous = false
+                    continue
+                }
+                guard let body = payload["body"] as? String,
+                      !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                      !body.hasPrefix(Self.voiceNoteMirrorPrefix)
+                else { continue }
+                let answers: Bool
+                if let causes = payload["turn_causes"] as? [[String: Any]], !causes.isEmpty {
+                    answers = causes.contains { $0["kind"] as? String == "user_message" && $0["ref"] as? String == ref }
+                } else {
+                    answers = contiguous
+                }
+                guard answers else { continue }
+                found.append(AskAnswer(seq: event.seq, date: event.ts, text: body))
+                if found.count == limit { break }
+            }
+            return found
+        }
+    }
+
+    /// How far `answers(convoID:toSeq:limit:)` looks past the message.
+    static let answerScanLimit = 400
+
     /// What the bridge mirrors a voice note's words as, from its own device:
     /// "[Voice note transcription]: <words>".
     static let voiceNoteMirrorPrefix = "[Voice note transcription]:"

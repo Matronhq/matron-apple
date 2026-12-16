@@ -3,15 +3,18 @@ import MatronModels
 
 /// The Coordinator's "Your requests": the messages the
 /// user sent in the Coordinator chat, newest first, each a one-line preview
-/// with its relative time. Shown in the Mac panel's popover (the iPhone
-/// header no longer offers it); a dumb projection — the caller loads `requests` (nil while
+/// with its relative time. Shown by `OwnRequestsBrowser` (the Mac
+/// header's popover and the iPhone ⋯ menu's sheet); a dumb projection — the caller loads `requests` (nil while
 /// loading) and handles the pick.
 public struct OwnRequestsList: View {
     let requests: [OwnMessageSummary]?
+    let rowHint: String
     let onSelect: (OwnMessageSummary) -> Void
 
-    public init(requests: [OwnMessageSummary]?, onSelect: @escaping (OwnMessageSummary) -> Void) {
+    public init(requests: [OwnMessageSummary]?, rowHint: String = "Jumps to this message",
+                onSelect: @escaping (OwnMessageSummary) -> Void) {
         self.requests = requests
+        self.rowHint = rowHint
         self.onSelect = onSelect
     }
 
@@ -30,7 +33,7 @@ public struct OwnRequestsList: View {
 
     private func list(_ requests: [OwnMessageSummary]) -> some View {
         List(requests) { request in
-            Button { onSelect(request) } label: { OwnRequestRow(request: request) }
+            Button { onSelect(request) } label: { OwnRequestRow(request: request, hint: rowHint) }
                 .buttonStyle(.plain)
         }
         .listStyle(.plain)
@@ -40,6 +43,7 @@ public struct OwnRequestsList: View {
 /// One "Your requests" row: preview over its relative time.
 struct OwnRequestRow: View {
     let request: OwnMessageSummary
+    var hint = "Jumps to this message"
 
     var body: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -55,6 +59,6 @@ struct OwnRequestRow: View {
         .contentShape(Rectangle())
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)
-        .accessibilityHint("Jumps to this message")
+        .accessibilityHint(hint)
     }
 }

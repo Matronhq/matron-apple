@@ -1337,6 +1337,17 @@ public final class ChatViewModel {
         }
     }
 
+    /// The agent's replies to one of the user's own messages, oldest first,
+    /// for "Your requests". A failed read is logged and shows as empty.
+    public func answers(to request: OwnMessageSummary) async -> [AskAnswer] {
+        do {
+            return try await timeline.answers(toOwnMessage: request.seq, limit: 20)
+        } catch {
+            Self.logger.error("answers read failed room=\(self.roomID, privacy: .public): \(String(describing: error), privacy: .public)")
+            return []
+        }
+    }
+
     /// Scrolls the transcript to one of the user's own messages picked from
     /// "Your requests". Same park-until-live jump as a milestone, with its
     /// own `FocusOwner` so dismissing the search bar can't kill it.

@@ -51,6 +51,7 @@ struct ChatView: View {
     /// The Coordinator's quiet view (`ChatViewModel.quietView`), kept
     /// across launches. Read only on the Coordinator's root chat.
     @AppStorage(ChatViewModel.coordinatorQuietViewKey) private var coordinatorQuietView = true
+    @State private var showCoordinatorRequests = false
     /// Back to the tab the app jumped to the Coordinator from; set on the
     /// Coordinator's root chat only.
     @Environment(\.coordinatorRootBack) private var coordinatorRootBack
@@ -118,6 +119,10 @@ struct ChatView: View {
                     }
                     .pickerStyle(.inline)
                     .accessibilityIdentifier("chat.quietView")
+                    Button { showCoordinatorRequests = true } label: {
+                        Label("Your requests", systemImage: "clock.arrow.circlepath")
+                    }
+                    .accessibilityIdentifier("chat.yourRequests")
                 }
                 ForEach(Self.overflowActions(page: pager.page, supportsChatSearch: viewModel.supportsChatSearch,
                                              canOpenVoiceMode: openVoiceMode != nil), id: \.self) { action in
@@ -820,6 +825,9 @@ struct ChatView: View {
             // through `onOpenSubagent` and the `onDismiss` below appends
             // it — exactly the media-browser handoff, one surface later.
             overflowMenu
+        }
+        .sheet(isPresented: $showCoordinatorRequests) {
+            CoordinatorRequestsSheet(viewModel: viewModel)
         }
         .sheet(isPresented: $showSessionStatus, onDismiss: {
             // Present the media browser only after the info sheet is fully

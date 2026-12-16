@@ -946,6 +946,10 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         try store.newestOwnMessageSeq(convoID: convoID)
     }
 
+    public func answers(toOwnMessage seq: Int64, limit: Int) async throws -> [AskAnswer] {
+        try store.answers(convoID: convoID, toSeq: seq, limit: limit)
+    }
+
     public func ownMessages(limit: Int) async throws -> [OwnMessageSummary] {
         try store.ownMessages(convoID: convoID, limit: limit)
     }

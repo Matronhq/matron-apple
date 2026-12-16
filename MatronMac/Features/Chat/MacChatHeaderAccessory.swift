@@ -290,8 +290,8 @@ struct MacCoordinatorRequestsCapsule: View {
 }
 
 /// The Your requests popover: the user's own messages in the Coordinator
-/// chat, newest first. A pick closes the popover and jumps the transcript
-/// to that message.
+/// chat, newest first. A pick shows that request's answers; Show in chat
+/// closes the popover and jumps the transcript to the message.
 struct MacCoordinatorRequestsPopover: View {
     let chatVM: ChatViewModel
     let onDone: () -> Void
@@ -299,18 +299,14 @@ struct MacCoordinatorRequestsPopover: View {
     @State private var requests: [OwnMessageSummary]?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Your requests")
-                .font(.headline)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-            Divider()
-            OwnRequestsList(requests: requests) { request in
+        OwnRequestsBrowser(
+            requests: requests,
+            loadAnswers: { await chatVM.answers(to: $0) },
+            onShowInChat: { request in
                 onDone()
                 Task { await chatVM.jumpToMessage(seq: request.seq) }
-            }
-        }
-        .frame(width: 340, height: 420)
+            })
+        .frame(width: 380, height: 480)
         // Keyed to the chat: a Coordinator switched while the popover is
         // open must not keep the old chat's list, whose seqs would jump
         // the new transcript somewhere unrelated.
