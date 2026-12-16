@@ -22,8 +22,7 @@ final class ChatTimelineUITests: XCTestCase {
     private var timeline: XCUIElement { app.collectionViews["chat.timeline"] }
 
     private func openChat(titled title: String) {
-        let tab = app.tabBars.buttons["Conversations"]
-        if tab.waitForExistence(timeout: 10) { tab.tap() }
+        app.openConversations()
         let row = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", title)).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20), "no chat titled \(title)")
         row.tap()

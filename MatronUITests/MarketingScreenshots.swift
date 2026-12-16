@@ -220,17 +220,17 @@ final class MarketingScreenshots: XCTestCase {
     /// default seed they skip rather than fail. The fleet's checkout chat is
     /// the sign it ran.
     private func requireFleetSeed(_ app: XCUIApplication) throws {
-        XCTAssertTrue(app.tabBars.buttons["Conversations"].waitForExistence(timeout: 20), "the app never showed its tabs")
+        XCTAssertTrue(app.tabBars.buttons["More"].waitForExistence(timeout: 20), "the app never showed its tabs")
         tab(app, "Conversations")
         guard row(app, "Ship the one-page checkout").waitForExistence(timeout: 10) else {
             throw XCTSkip("fleet seed not loaded: rebuild the rig with RIG_FLEET=1")
         }
     }
 
-    /// Opens a tab, or a page of the More tab (Projects, Settings). Pushed
-    /// pages hide the tab bar, so it pops back until the bar shows.
+    /// Opens a tab, or a page of the More tab (Conversations, Settings).
+    /// Pushed pages hide the tab bar, so it pops back until the bar shows.
     private func tab(_ app: XCUIApplication, _ name: String) {
-        let morePage = ["Projects": "more.projects", "Settings": "more.settings"][name]
+        let morePage = ["Conversations": "more.conversations", "Settings": "more.settings"][name]
         let barButton = app.tabBars.buttons[morePage == nil ? name : "More"]
         for _ in 0..<4 where !barButton.exists {
             app.navigationBars.buttons.firstMatch.tap()

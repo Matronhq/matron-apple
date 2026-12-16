@@ -38,9 +38,7 @@ final class CoordinatorBackUITests: XCTestCase {
 
     /// Opens the seeded chat that links to the Coordinator and taps the link.
     private func openTheCoordinatorFromALink() {
-        let tab = app.tabBars.buttons["Conversations"]
-        XCTAssertTrue(tab.waitForExistence(timeout: 10))
-        tab.tap()
+        app.openConversations()
         let row = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", "Fix the flaky upload test")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20))
         row.tap()
