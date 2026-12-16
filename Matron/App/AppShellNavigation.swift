@@ -89,13 +89,18 @@ final class AppShellNavigation {
             // opened. Only what that stack can show goes: Memories and the
             // timeline lists are Projects' own, and cut the stack there.
             guard tab == .missions || (tab == .coordinator && coordinatorReturnTab == .missions) else { return }
-            // Pushed on top of what Conversations already holds (a chat
-            // started here while the Coordinator showed), so Back still
-            // reaches it.
+            // Pushed, in order, on top of what Conversations already holds
+            // (a chat started here while the Coordinator showed), so Back
+            // still reaches it. A chat on both stacks pops Conversations
+            // back to below its copy first: one stack mounts a chat once.
+            // Pages may repeat.
             let carried = Array(missionsPath.prefix { Self.conversationsStackShows($0) })
             missionsPath = []
-            let onTop = carried.filter { !chatPath.contains($0) }
-            if !onTop.isEmpty { setPath(chatPath + onTop, on: .conversations) }
+            if !carried.isEmpty {
+                let chats = Set(carried.filter { !isAnyPathPrefixedRoute($0) })
+                let below = chatPath.prefix { !chats.contains($0) }
+                setPath(Array(below) + carried, on: .conversations)
+            }
             if tab == .missions {
                 tab = .conversations
             } else {

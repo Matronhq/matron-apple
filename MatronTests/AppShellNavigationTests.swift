@@ -290,6 +290,21 @@ final class AppShellNavigationTests: XCTestCase {
         flapping.returnFromCoordinator()
         XCTAssertEqual(flapping.tab, .conversations)
         XCTAssertEqual(flapping.chatPath, ["!new:s", "!r:s"])
+
+        // What the jump opened ends on top even when Conversations already
+        // holds it: a shared page repeats, a shared chat is popped back to.
+        let item = ItemRoute(id: "it_1").pathValue
+        let shared = AppShellNavigation()
+        shared.chatPath = [item, "!old:s"]
+        shared.missionsPath = [item]
+        shared.missionsSupported = false
+        XCTAssertEqual(shared.chatPath, [item, "!old:s", item])
+
+        let sharedChat = AppShellNavigation()
+        sharedChat.chatPath = ["!a:s", "!r:s", "!b:s"]
+        sharedChat.missionsPath = ["!r:s", item]
+        sharedChat.missionsSupported = false
+        XCTAssertEqual(sharedChat.chatPath, ["!a:s", "!r:s", item])
     }
 
     /// The bar shows More while Conversations, Boxes or Settings is on
