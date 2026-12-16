@@ -434,6 +434,21 @@ public final class ChatViewModel {
     /// also re-bucket without going through `applySnapshot`. Single
     /// pass — filter + bucket + first/last extraction in one walk so
     /// we don't traverse `items` four times.
+    /// The quiet view (the Coordinator's default): the user's messages, the
+    /// replies to them and the cards that need them, with every run of
+    /// other rows folded into one row (`QuietTimeline`). The view sets it;
+    /// a change rebuilds the rows.
+    /// The `UserDefaults` key both apps keep the Coordinator's quiet-view
+    /// choice under; quiet is the default.
+    public static let coordinatorQuietViewKey = "coordinator.quietView"
+
+    public var quietView: Bool = false {
+        didSet {
+            guard quietView != oldValue else { return }
+            applyDerivedRecompute()
+        }
+    }
+
     private func applyDerivedRecompute() {
         // Single pass over items so a 1000-item room doesn't walk
         // four arrays. Filter hidden items inline and capture the
@@ -457,6 +472,7 @@ public final class ChatViewModel {
         // whole snapshot (a decision follows its card), so they are read in
         // a walk of their own before the rows are built.
         let fold = TimelineConsentFold.read(items)
+        let quiet = quietView ? QuietTimeline.plan(items) : nil
         for var item in items {
             // An item shows once, at its latest card, in its latest state —
             // never a stale "Needs you" card above the "Done" one.
@@ -522,6 +538,13 @@ public final class ChatViewModel {
                     qrReleaseValues[promptID] = values
                 }
                 continue
+            }
+            // The quiet view: a hidden row is replaced by its run's fold row
+            // (at the run's first row) or dropped. Everything above has
+            // already read it.
+            if let quiet, quiet.hidden.contains(item.id) {
+                guard let foldRow = quiet.folds[item.id] else { continue }
+                item = foldRow
             }
             // `hasMultipleSenders` only counts the durable message kinds
             // that ever render an avatar (`.text` / `.image` / `.file`) —
@@ -1290,6 +1313,9 @@ public final class ChatViewModel {
     /// jump that happens to be in flight. A seq that no longer exists lands
     /// on the nearest earlier row (`focus(seq:)`'s existing fallback).
     public func jumpToMilestone(seq: Int64) async {
+        // A milestone's own marker row is folded away in the quiet view;
+        // show everything so the jump lands on it.
+        if quietView { quietView = false }
         await focusOrPark(seq: seq, owner: .milestone)
     }
 

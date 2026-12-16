@@ -184,6 +184,7 @@ struct MacChatHeaderBar: View {
                     // no view model while Tasks or a sub-chat replace the
                     // column.
                     if let chatVM = page?.requestsChatVM {
+                        MacCoordinatorQuietCapsule(chatVM: chatVM)
                         MacCoordinatorRequestsCapsule(chatVM: chatVM)
                     }
                     toolbar.buttonsItem
@@ -234,6 +235,32 @@ struct MacCoordinatorPageHeaderCluster: View {
                 .help("New chat")
                 .accessibilityLabel("New chat")
         }
+        .modifier(MacChatHeaderInactiveDim(opacity: 0.5))
+        .padding(.horizontal, 12)
+        .frame(height: MacChatToolbar.clusterHeight)
+        .modifier(MacChatHeaderGlass())
+    }
+}
+
+/// Quiet / Everything on the Coordinator page: quiet shows the user's
+/// messages, the replies to them and the cards that need them, and folds
+/// the rest (`ChatViewModel.quietView`). The choice is kept across launches.
+struct MacCoordinatorQuietCapsule: View {
+    let chatVM: ChatViewModel
+    @AppStorage(ChatViewModel.coordinatorQuietViewKey) private var quiet = true
+
+    var body: some View {
+        Button { quiet.toggle() } label: {
+            Image(systemName: quiet ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+        }
+        .help(quiet ? "Quiet view: background events are folded. Click to show everything."
+                    : "Showing everything. Click for the quiet view.")
+        .accessibilityLabel("Quiet view")
+        .accessibilityValue(quiet ? "On" : "Off")
+        // Keyed to the chat: a Coordinator switched while the page is up
+        // gets the same choice.
+        .task(id: ObjectIdentifier(chatVM)) { chatVM.quietView = quiet }
+        .onChange(of: quiet) { _, value in chatVM.quietView = value }
         .modifier(MacChatHeaderInactiveDim(opacity: 0.5))
         .padding(.horizontal, 12)
         .frame(height: MacChatToolbar.clusterHeight)
