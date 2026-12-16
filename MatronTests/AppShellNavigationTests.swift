@@ -246,7 +246,7 @@ final class AppShellNavigationTests: XCTestCase {
         XCTAssertEqual(nav.missionsPath, ["!r:s"])
         nav.missionsSupported = false
         XCTAssertEqual(nav.tab, .conversations)
-        XCTAssertEqual(nav.chatPath, ["!r:s"], "the chat the notification opened is on screen")
+        XCTAssertEqual(nav.chatPath, ["!old:s", "!r:s"], "the chat the notification opened is on screen, on top")
         XCTAssertEqual(nav.missionsPath, [])
 
         // Memories and timeline lists are Projects' own pages: the stack
@@ -276,6 +276,20 @@ final class AppShellNavigationTests: XCTestCase {
         viaCoordinator.returnFromCoordinator()
         XCTAssertEqual(viaCoordinator.tab, .conversations)
         XCTAssertEqual(viaCoordinator.chatPath, ["!r:s"], "Back returns to the notification's chat")
+
+        // Projects coming back before Back: Back still goes where the chat
+        // went, and a chat auto-opened meanwhile stays beneath it.
+        let flapping = AppShellNavigation()
+        flapping.coordinatorConvoID = "!coord:s"
+        flapping.openChat("!r:s")
+        flapping.openChat("!coord:s")
+        flapping.autoOpenChat("!new:s")
+        flapping.missionsSupported = false
+        XCTAssertEqual(flapping.chatPath, ["!new:s", "!r:s"])
+        flapping.missionsSupported = true
+        flapping.returnFromCoordinator()
+        XCTAssertEqual(flapping.tab, .conversations)
+        XCTAssertEqual(flapping.chatPath, ["!new:s", "!r:s"])
     }
 
     /// The bar shows More while Conversations, Boxes or Settings is on
