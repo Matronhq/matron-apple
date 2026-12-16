@@ -184,7 +184,6 @@ struct MacChatHeaderBar: View {
                     // no view model while Tasks or a sub-chat replace the
                     // column.
                     if let chatVM = page?.requestsChatVM {
-                        MacCoordinatorQuietCapsule(chatVM: chatVM)
                         MacCoordinatorRequestsCapsule(chatVM: chatVM)
                     }
                     toolbar.buttonsItem
@@ -245,7 +244,8 @@ struct MacCoordinatorPageHeaderCluster: View {
 /// Quiet / Everything on the Coordinator page: quiet shows the user's
 /// messages, the replies to them and the cards that need them, and folds
 /// the rest (`ChatViewModel.quietView`). The choice is kept across launches.
-struct MacCoordinatorQuietCapsule: View {
+/// Sits in the Your requests capsule.
+struct MacCoordinatorQuietButton: View {
     let chatVM: ChatViewModel
     @AppStorage(ChatViewModel.coordinatorQuietViewKey) private var quiet = true
 
@@ -261,27 +261,26 @@ struct MacCoordinatorQuietCapsule: View {
         // gets the same choice.
         .task(id: ObjectIdentifier(chatVM)) { chatVM.quietView = quiet }
         .onChange(of: quiet) { _, value in chatVM.quietView = value }
-        .modifier(MacChatHeaderInactiveDim(opacity: 0.5))
-        .padding(.horizontal, 12)
-        .frame(height: MacChatToolbar.clusterHeight)
-        .modifier(MacChatHeaderGlass())
     }
 }
 
-/// Your requests on the Coordinator page: the user's own
-/// messages in the Coordinator chat; a pick jumps the page's transcript to
-/// it.
+/// Quiet view and Your requests on the Coordinator page, one capsule:
+/// the quiet switch, and the user's own messages in the Coordinator chat,
+/// each with its answers.
 struct MacCoordinatorRequestsCapsule: View {
     let chatVM: ChatViewModel
     @State private var showingRequests = false
 
     var body: some View {
-        Button { showingRequests = true } label: { Image(systemName: "clock.arrow.circlepath") }
-            .help("Your requests")
-            .accessibilityLabel("Your requests")
-            .popover(isPresented: $showingRequests, arrowEdge: .bottom) {
-                MacCoordinatorRequestsPopover(chatVM: chatVM) { showingRequests = false }
-            }
+        HStack(spacing: 14) {
+            MacCoordinatorQuietButton(chatVM: chatVM)
+            Button { showingRequests = true } label: { Image(systemName: "clock.arrow.circlepath") }
+                .help("Your requests")
+                .accessibilityLabel("Your requests")
+                .popover(isPresented: $showingRequests, arrowEdge: .bottom) {
+                    MacCoordinatorRequestsPopover(chatVM: chatVM) { showingRequests = false }
+                }
+        }
             .modifier(MacChatHeaderInactiveDim(opacity: 0.5))
             .padding(.horizontal, 12)
             .frame(height: MacChatToolbar.clusterHeight)
