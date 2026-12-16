@@ -473,14 +473,15 @@ class JournalStoreTests: XCTestCase {
         let store = try makeStore()
         try store.applyJournal(event(1, sender: "user:alice", payload: ["body": "Ship it?"]))
         try store.applyJournal(event(2, sender: "user:alice", payload: ["body": "📌 #1 filed", "fallback_for": "item"]))
-        try store.applyJournal(event(3, payload: ["body": "Untagged, after an item mirror."]))
+        try store.applyJournal(event(3, payload: ["body": "x", "notice": ["kind": "queue", "summary": "Queued"]]))
+        try store.applyJournal(event(4, payload: ["body": "Untagged, after an item mirror and a queue notice."]))
         let far = Int64(JournalStore.answerScanBatch) + 10
-        for seq in 4..<far {
+        for seq in 5..<far {
             try store.applyJournal(event(seq, type: "tool_output", payload: ["command": "ls"]))
         }
         try store.applyJournal(event(far, payload: ["body": "Shipped.",
                                                     "turn_causes": [["kind": "user_message", "ref": "c1:1"]]]))
-        XCTAssertEqual(try store.answers(convoID: "c1", toSeq: 1, limit: 20).map(\.seq), [3, far])
+        XCTAssertEqual(try store.answers(convoID: "c1", toSeq: 1, limit: 20).map(\.seq), [4, far])
     }
 
     func testOwnMessagesListsOnlyTheUsersMessagesNewestFirst() throws {

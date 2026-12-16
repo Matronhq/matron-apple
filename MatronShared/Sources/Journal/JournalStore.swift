@@ -2470,6 +2470,12 @@ public final class JournalStore: @unchecked Sendable {
                         continue
                     }
                     guard record.type == JournalEventType.text else { continue }
+                    if let notice = payload["notice"] as? [String: Any] {
+                        // A queue notice only says the user's message is
+                        // waiting; the reply after it is still to them.
+                        if notice["kind"] as? String != "queue" { contiguous = false }
+                        continue
+                    }
                     if payload["notice"] != nil {
                         contiguous = false
                         continue
