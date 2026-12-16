@@ -1,11 +1,12 @@
 #if os(macOS)
 import XCTest
+import AppKit
 import SwiftUI
 @testable import MatronMac
 import MatronJournal
 import MatronModels
 import MatronStorage
-import MatronViewModels
+@testable import MatronViewModels
 
 @MainActor @Observable
 private final class SelectionBox {
@@ -19,6 +20,11 @@ private final class SelectionBox {
 /// comments and closures for the life of the app.
 @MainActor
 final class MacItemDetailLifetimeTests: XCTestCase {
+    private final class FakeRecording: AudioRecording {
+        func record() -> Bool { true }
+        func stop() {}
+    }
+
     private var window: NSWindow?
     private var deps: AppDependencies?
     private var storeFile: URL?
@@ -36,7 +42,7 @@ final class MacItemDetailLifetimeTests: XCTestCase {
 
     func test_movingThroughItems_releasesEachViewModel() async throws {
         let ids = (0..<5).map { "it-\($0)" }
-        let (box, state) = try await mount(ids: ids)
+        let (box, state, _) = try await mount(ids: ids)
         var released: [String: WeakBox] = [:]
         for id in ids {
             box.itemID = id
@@ -52,20 +58,92 @@ final class MacItemDetailLifetimeTests: XCTestCase {
         XCTAssertEqual(alive, [], "view models still alive after their item left")
     }
 
-    private func mount(ids: [String]) async throws -> (SelectionBox, MacItemsPaneState) {
+    func test_recordingControlsRemainWhenItemDropsOut() async throws {
+        let itemID = "it-recording"
+        let recorder = VoiceRecorder(requestPermission: { true }, makeRecorder: { _ in FakeRecording() })
+        let voiceNotes = VoiceNoteSession(recorder: recorder)
+        let (box, state, store) = try await mount(ids: [itemID], voiceNotes: voiceNotes)
+        defer {
+            voiceNotes.cancel()
+            state.releaseAllSlots()
+        }
+
+        let window = try XCTUnwrap(self.window)
+        let contentView = try XCTUnwrap(window.contentView)
+        box.itemID = itemID
+        try await waitUntil {
+            state.slots[itemID]?.viewModel?.item?.id == itemID && Self.containsThread(in: contentView)
+        }
+        let viewModel = try XCTUnwrap(state.slots[itemID]?.viewModel)
+        let item = try XCTUnwrap(viewModel.item)
+
+        let target = VoiceNoteSession.Target(kind: .item(itemID), title: item.title)
+        try await voiceNotes.press(target) { _, _ in nil }
+        try await waitUntil { voiceNotes.isRecording(for: target.kind) }
+
+        let removed = try store.deleteItems(ids: [itemID])
+        XCTAssertEqual(removed, [itemID])
+        try await waitUntil { viewModel.item == nil && !Self.containsThread(in: contentView) }
+        XCTAssertTrue(state.slots[itemID]?.viewModel === viewModel)
+        XCTAssertTrue(voiceNotes.isRecording(for: target.kind))
+        XCTAssertFalse(voiceNotes.showsIndicator)
+        // With no item left the pane holds only its progress view, unless
+        // the recording bar's buttons and microphone menu are still there.
+        // SwiftUI builds no accessibility tree without a client, so count
+        // the focus-ring hosts its AppKit-backed controls bring.
+        await waitUntilOrDump(contentView) { Self.controlCount(in: contentView) >= 2 }
+        XCTAssertGreaterThanOrEqual(Self.controlCount(in: contentView), 2,
+                                    Self.viewClasses(in: contentView).joined(separator: ", "))
+    }
+
+    private func waitUntilOrDump(_ view: NSView, _ condition: () -> Bool) async {
+        for _ in 0..<150 where !condition() {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+        }
+    }
+
+    private static func controlCount(in view: NSView) -> Int {
+        viewClasses(in: view).filter { $0 == "_FocusRingView" }.count
+    }
+
+    private static func viewClasses(in view: NSView) -> [String] {
+        [String(describing: type(of: view))] + view.subviews.flatMap { viewClasses(in: $0) }
+    }
+
+    private static func containsThread(in view: NSView) -> Bool {
+        view is TimelineTableView || view.subviews.contains { containsThread(in: $0) }
+    }
+
+    private static func hasAccessibilityLabel(_ label: String, in element: NSObject) -> Bool {
+        let accessibility = element as? NSAccessibilityProtocol
+        if accessibility?.accessibilityLabel() == label { return true }
+        if element.accessibilityAttributeValue(.description) as? String == label { return true }
+        if element.accessibilityAttributeValue(.title) as? String == label { return true }
+        let children = accessibility?.accessibilityChildren()
+            ?? (element.accessibilityAttributeValue(.children) as? [Any] ?? [])
+        return children.contains { child in
+            guard let child = child as? NSObject else { return false }
+            return hasAccessibilityLabel(label, in: child)
+        }
+    }
+
+    private func mount(ids: [String], voiceNotes: VoiceNoteSession? = nil) async throws
+        -> (SelectionBox, MacItemsPaneState, JournalStore) {
         let userID = "lifetime-\(UUID().uuidString.prefix(8))"
         let session = UserSession(userID: userID, deviceID: "lifetime-device",
                                   homeserverURL: URL(string: "https://journal.invalid")!, accessToken: "lifetime")
         let deps = AppDependencies()
         self.deps = deps
         storeFile = deps.journalStoreURL(for: session)
-        try Self.seed(deps.journalStore(for: session), ids: ids)
+        let store = deps.journalStore(for: session)
+        try Self.seed(store, ids: ids)
 
         let box = SelectionBox(nil)
         let state = MacItemsPaneState(surfaceName: "decisions")
         let root = LifetimeHost(box: box, session: session, state: state)
             .environment(\.appDependencies, deps)
             .environment(\.currentSession, session)
+            .environment(voiceNotes)
         let window = NSWindow(contentRect: NSRect(x: 40, y: 40, width: 900, height: 700),
                               styleMask: [.titled, .resizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
@@ -74,7 +152,7 @@ final class MacItemDetailLifetimeTests: XCTestCase {
         window.orderFront(nil)
         self.window = window
         await Self.spin(seconds: 1)
-        return (box, state)
+        return (box, state, store)
     }
 
     /// Made-up items, each with a body, actions and a couple of comments.
