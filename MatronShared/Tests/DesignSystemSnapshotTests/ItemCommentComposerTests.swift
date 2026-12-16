@@ -1,4 +1,5 @@
 import XCTest
+import SwiftUI
 @testable import MatronDesignSystem
 
 /// Pins `ItemCommentComposer.canSubmit(_:hasAttachments:)` — the single
@@ -36,26 +37,24 @@ final class ItemCommentComposerTests: XCTestCase {
 
     /// A recording note is something to send on its own: send is live
     /// with nothing typed, and it is the one send for text and note alike.
+    @MainActor
     func test_isSendable_whileANoteRecords_evenWithNothingTyped() {
-        XCTAssertTrue(ItemCommentComposer.isSendable("", hasAttachments: false, voiceNote: .recording))
-        XCTAssertTrue(ItemCommentComposer.isSendable("pasted text", hasAttachments: false, voiceNote: .recording))
+        let recording = ItemCommentRecording(start: Date(), onCancel: {}, microphone: AnyView(EmptyView()))
+        XCTAssertTrue(ItemCommentComposer.isSendable("", hasAttachments: false, recording: recording))
+        XCTAssertTrue(ItemCommentComposer.isSendable("pasted text", hasAttachments: true, recording: recording))
     }
 
     /// While the microphone starts, send holds, so the text can't go
     /// without the note that is about to record.
+    @MainActor
     func test_isSendable_false_whileTheMicStarts() {
-        XCTAssertFalse(ItemCommentComposer.isSendable("pasted text", hasAttachments: true, voiceNote: .starting))
+        let recording = ItemCommentRecording(start: nil, onCancel: {}, microphone: AnyView(EmptyView()))
+        XCTAssertFalse(ItemCommentComposer.isSendable("pasted text", hasAttachments: true, recording: recording))
     }
 
     func test_isSendable_withNoNote_isCanSubmit() {
-        XCTAssertFalse(ItemCommentComposer.isSendable(" ", hasAttachments: false, voiceNote: .none))
-        XCTAssertTrue(ItemCommentComposer.isSendable("hi", hasAttachments: false, voiceNote: .none))
-        XCTAssertTrue(ItemCommentComposer.isSendable("", hasAttachments: true, voiceNote: .none))
-    }
-
-    func test_micLabel_saysWhenTheMicIsStillStarting() {
-        XCTAssertEqual(ItemCommentComposer.micAccessibilityLabel(.none), "Record voice note")
-        XCTAssertEqual(ItemCommentComposer.micAccessibilityLabel(.starting), "Starting microphone")
-        XCTAssertEqual(ItemCommentComposer.micAccessibilityLabel(.recording), "Recording voice note")
+        XCTAssertFalse(ItemCommentComposer.isSendable(" ", hasAttachments: false, recording: nil))
+        XCTAssertTrue(ItemCommentComposer.isSendable("hi", hasAttachments: false, recording: nil))
+        XCTAssertTrue(ItemCommentComposer.isSendable("", hasAttachments: true, recording: nil))
     }
 }
