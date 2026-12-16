@@ -82,6 +82,12 @@ final class AppShellNavigation {
             }
             if morePage == .missions || morePage == .conversations { morePage = .more }
             guard tab == .missions else { return }
+            // A jump made before the answer (a launch notification, a
+            // link) sits on the Projects stack: it moves to Conversations
+            // with the user, so they still see what it opened.
+            let carried = missionsPath
+            missionsPath = []
+            if !carried.isEmpty { setPath(carried, on: .conversations) }
             tab = .conversations
         }
     }

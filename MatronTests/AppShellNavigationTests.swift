@@ -236,6 +236,20 @@ final class AppShellNavigationTests: XCTestCase {
         XCTAssertEqual(nav.tab, .conversations, "More remembers it")
     }
 
+    /// A launch notification lands on Projects before the journal answers
+    /// `/missions`; on a journal without projects the chat it opened moves
+    /// to Conversations with the user.
+    func test_aJumpOnProjects_followsTheUser_whenProjectsGoAway() {
+        let nav = AppShellNavigation()
+        nav.chatPath = ["!old:s"]
+        nav.openChat("!r:s")
+        XCTAssertEqual(nav.missionsPath, ["!r:s"])
+        nav.missionsSupported = false
+        XCTAssertEqual(nav.tab, .conversations)
+        XCTAssertEqual(nav.chatPath, ["!r:s"], "the chat the notification opened is on screen")
+        XCTAssertEqual(nav.missionsPath, [])
+    }
+
     /// The bar shows More while Conversations, Boxes or Settings is on
     /// screen; tapping More then keeps the page, and any other tab leaves it.
     func test_morePages_selectMoreInTheBar() {
