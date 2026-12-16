@@ -179,7 +179,7 @@ final class MacHistoryToolbarTests: XCTestCase {
                        "the placeholder must not be folded into the » overflow")
     }
 
-    /// Your requests rides in the main header as its own capsule on the
+    /// Your requests (with the quiet switch) rides in the main header as its own capsule on the
     /// Coordinator page, only when the shell hands it the page's chat (its
     /// column on screen).
     func test_yourRequests_addsAHeaderCapsule_onlyWithThePagesChat() async throws {

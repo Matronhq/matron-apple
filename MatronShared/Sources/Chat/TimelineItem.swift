@@ -22,6 +22,11 @@ public struct TimelineItem: Identifiable, Equatable, Sendable {
     /// timeline — including replies sent from the user's other
     /// devices, which per-device `UserDefaults` bookkeeping can't see.
     public let inReplyToEventID: String?
+    /// What started the agent turn this reply belongs to
+    /// (`payload.turn_causes`, set by the bridge on agent replies only).
+    /// Empty on the user's own rows, on notices, and on replies from a
+    /// bridge too old to send it.
+    public let turnCauses: [TurnCause]
 
     public enum Kind: Equatable, Sendable {
         case text(body: String, formattedHTML: String?)
@@ -145,7 +150,8 @@ public struct TimelineItem: Identifiable, Equatable, Sendable {
         kind: Kind,
         isOwn: Bool,
         sendState: SendState = .sent,
-        inReplyToEventID: String? = nil
+        inReplyToEventID: String? = nil,
+        turnCauses: [TurnCause] = []
     ) {
         self.id = id
         self.sender = sender
@@ -154,6 +160,7 @@ public struct TimelineItem: Identifiable, Equatable, Sendable {
         self.isOwn = isOwn
         self.sendState = sendState
         self.inReplyToEventID = inReplyToEventID
+        self.turnCauses = turnCauses
     }
 
     /// True for the mid-turn streaming-reply placeholder row

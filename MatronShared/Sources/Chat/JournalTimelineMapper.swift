@@ -24,6 +24,7 @@ public enum JournalTimelineMapper {
         let payload = event.payload
         let kind: TimelineItem.Kind
         var inReplyTo: String?
+        var turnCauses: [TurnCause] = []
 
         switch event.type {
         case JournalEventType.readMarker, JournalEventType.edit,
@@ -105,6 +106,7 @@ public enum JournalTimelineMapper {
                 kind = .systemNotice(eventID: String(event.seq), notice)
             } else {
                 kind = .text(body: payload["body"] as? String ?? "", formattedHTML: nil)
+                turnCauses = TurnCause.parseList(payload["turn_causes"])
             }
 
         case JournalEventType.toolOutput:
@@ -249,7 +251,8 @@ public enum JournalTimelineMapper {
             kind: kind,
             isOwn: event.sender == ownSender,
             sendState: .sent,
-            inReplyToEventID: inReplyTo
+            inReplyToEventID: inReplyTo,
+            turnCauses: turnCauses
         )
     }
 

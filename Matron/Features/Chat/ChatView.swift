@@ -48,6 +48,10 @@ struct ChatView: View {
     @Environment(\.openVoiceMode) private var openVoiceMode
     /// The Coordinator tab's root chat: its header reads "Coordinator".
     @Environment(\.isCoordinatorRootChat) private var isCoordinatorRootChat
+    /// The Coordinator's quiet view (`ChatViewModel.quietView`), kept
+    /// across launches. Read only on the Coordinator's root chat.
+    @AppStorage(ChatViewModel.coordinatorQuietViewKey) private var coordinatorQuietView = true
+    @State private var showCoordinatorRequests = false
     /// Back to the tab the app jumped to the Coordinator from; set on the
     /// Coordinator's root chat only.
     @Environment(\.coordinatorRootBack) private var coordinatorRootBack
@@ -108,6 +112,18 @@ struct ChatView: View {
     private var overflowMenu: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
+                if isCoordinatorRootChat {
+                    Picker("Show", selection: $coordinatorQuietView) {
+                        Label("Quiet", systemImage: "text.bubble").tag(true)
+                        Label("Everything", systemImage: "list.bullet").tag(false)
+                    }
+                    .pickerStyle(.inline)
+                    .accessibilityIdentifier("chat.quietView")
+                    Button { showCoordinatorRequests = true } label: {
+                        Label("Your requests", systemImage: "clock.arrow.circlepath")
+                    }
+                    .accessibilityIdentifier("chat.yourRequests")
+                }
                 ForEach(Self.overflowActions(page: pager.page, supportsChatSearch: viewModel.supportsChatSearch,
                                              canOpenVoiceMode: openVoiceMode != nil), id: \.self) { action in
                     overflowButton(action)
@@ -738,6 +754,12 @@ struct ChatView: View {
                 conversationMissions = missions
             }
         }
+        // The Coordinator's root chat shows the quiet view unless the
+        // user picked Everything; every other chat shows everything.
+        .onAppear { viewModel.quietView = isCoordinatorRootChat && coordinatorQuietView }
+        .onChange(of: coordinatorQuietView) { _, quiet in
+            viewModel.quietView = isCoordinatorRootChat && quiet
+        }
         .toolbar {
             // The tasks page's own way back: to the conversation it
             // belongs to, in the corner every iOS back button lives in.
@@ -803,6 +825,9 @@ struct ChatView: View {
             // through `onOpenSubagent` and the `onDismiss` below appends
             // it — exactly the media-browser handoff, one surface later.
             overflowMenu
+        }
+        .sheet(isPresented: $showCoordinatorRequests) {
+            CoordinatorRequestsSheet(viewModel: viewModel)
         }
         .sheet(isPresented: $showSessionStatus, onDismiss: {
             // Present the media browser only after the info sheet is fully

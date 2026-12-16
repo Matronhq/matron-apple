@@ -450,6 +450,40 @@ class JournalStoreTests: XCTestCase {
     /// and system rows, read markers, `fallback_for` item mirrors and other
     /// conversations are left out. Attachments list their caption, or the
     /// file name without one; an empty-bodied text has nothing to show.
+    func testAnswersFindTaggedRepliesAndUntaggedOnesBeforeTheNextInput() throws {
+        let store = try makeStore()
+        func tagged(_ kind: String, _ ref: String) -> [[String: Any]] { [["kind": kind, "ref": ref]] }
+        try store.applyJournal(event(1, sender: "user:alice", payload: ["body": "Why was the backup late?"]))
+        try store.applyJournal(event(2, payload: ["body": "Looking now."]))
+        try store.applyJournal(event(3, payload: ["body": "x", "notice": ["kind": "room", "summary": "s"]]))
+        try store.applyJournal(event(4, payload: ["body": "Untagged after a notice."]))
+        try store.applyJournal(event(5, payload: ["body": "A routine reply.", "turn_causes": tagged("routine", "r")]))
+        try store.applyJournal(event(6, sender: "user:alice", payload: ["body": "Book a call"]))
+        try store.applyJournal(event(7, payload: ["body": "The disk check ran long.",
+                                                  "turn_causes": tagged("user_message", "c1:1")]))
+        try store.applyJournal(event(8, payload: ["body": "Booked.", "turn_causes": tagged("user_message", "c1:6")]))
+
+        XCTAssertEqual(try store.answers(convoID: "c1", toSeq: 1, limit: 20).map(\.seq), [2, 7])
+        XCTAssertEqual(try store.answers(convoID: "c1", toSeq: 6, limit: 20).map(\.seq), [8])
+        XCTAssertEqual(try store.answers(convoID: "c1", toSeq: 1, limit: 1).map(\.text), ["Looking now."])
+        XCTAssertEqual(try store.answers(convoID: "c1", toSeq: 8, limit: 20), [])
+    }
+
+    func testAnswersSkipItemMirrorsAndReadPastTheFirstBatch() throws {
+        let store = try makeStore()
+        try store.applyJournal(event(1, sender: "user:alice", payload: ["body": "Ship it?"]))
+        try store.applyJournal(event(2, sender: "user:alice", payload: ["body": "📌 #1 filed", "fallback_for": "item"]))
+        try store.applyJournal(event(3, payload: ["body": "x", "notice": ["kind": "queue", "summary": "Queued"]]))
+        try store.applyJournal(event(4, payload: ["body": "Untagged, after an item mirror and a queue notice."]))
+        let far = Int64(JournalStore.answerScanBatch) + 10
+        for seq in 5..<far {
+            try store.applyJournal(event(seq, type: "tool_output", payload: ["command": "ls"]))
+        }
+        try store.applyJournal(event(far, payload: ["body": "Shipped.",
+                                                    "turn_causes": [["kind": "user_message", "ref": "c1:1"]]]))
+        XCTAssertEqual(try store.answers(convoID: "c1", toSeq: 1, limit: 20).map(\.seq), [4, far])
+    }
+
     func testOwnMessagesListsOnlyTheUsersMessagesNewestFirst() throws {
         let store = try makeStore()
         try store.applyJournal(event(1, sender: "user:alice", payload: ["body": "first ask"]))

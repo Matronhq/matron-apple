@@ -434,6 +434,33 @@ public final class ChatViewModel {
     /// also re-bucket without going through `applySnapshot`. Single
     /// pass — filter + bucket + first/last extraction in one walk so
     /// we don't traverse `items` four times.
+    /// The quiet view (the Coordinator's default): the user's messages, the
+    /// replies to them and the cards that need them, with every run of
+    /// other rows folded into one row (`QuietTimeline`). The view sets it;
+    /// a change rebuilds the rows.
+    /// The `UserDefaults` key both apps keep the Coordinator's quiet-view
+    /// choice under; quiet is the default.
+    public static let coordinatorQuietViewKey = "coordinator.quietView"
+
+    public var quietView: Bool = false {
+        didSet {
+            guard quietView != oldValue else { return }
+            applyDerivedRecompute()
+        }
+    }
+
+    /// Rows the quiet view hid in the last pass: a jump to one of them
+    /// switches to Everything first (`focusOrPark`).
+    @ObservationIgnored private var quietHiddenIDs: Set<String> = []
+
+    /// Leaves the quiet view through the saved choice, so the Quiet switch
+    /// on either app shows Everything too and reapplying it later doesn't
+    /// fold the row the user was taken to.
+    private func showEverything() {
+        UserDefaults.standard.set(false, forKey: Self.coordinatorQuietViewKey)
+        quietView = false
+    }
+
     private func applyDerivedRecompute() {
         // Single pass over items so a 1000-item room doesn't walk
         // four arrays. Filter hidden items inline and capture the
@@ -457,6 +484,12 @@ public final class ChatViewModel {
         // whole snapshot (a decision follows its card), so they are read in
         // a walk of their own before the rows are built.
         let fold = TimelineConsentFold.read(items)
+        // Planned without the tracker rows the consent fold drops, so a card
+        // that is not on screen does not split a run of background rows.
+        let quiet = quietView
+            ? QuietTimeline.plan(fold.hiddenItemRows.isEmpty ? items : items.filter { !fold.hiddenItemRows.contains($0.id) })
+            : nil
+        quietHiddenIDs = quiet?.hidden ?? []
         for var item in items {
             // An item shows once, at its latest card, in its latest state —
             // never a stale "Needs you" card above the "Done" one.
@@ -522,6 +555,13 @@ public final class ChatViewModel {
                     qrReleaseValues[promptID] = values
                 }
                 continue
+            }
+            // The quiet view: a hidden row is replaced by its run's fold row
+            // (at the run's first row) or dropped. Everything above has
+            // already read it.
+            if let quiet, quiet.hidden.contains(item.id) {
+                guard let foldRow = quiet.folds[item.id] else { continue }
+                item = foldRow
             }
             // `hasMultipleSenders` only counts the durable message kinds
             // that ever render an avatar (`.text` / `.image` / `.file`) —
@@ -1186,6 +1226,18 @@ public final class ChatViewModel {
     /// `stepChatSearch` — the chevrons are tappable in the same
     /// pre-first-snapshot window their bar appears in.
     private func focusOrPark(seq: Int64, owner: FocusOwner) async {
+        // A milestone's marker, or a search match, folded away in the quiet
+        // view: show everything so the jump lands on it. A milestone's marker
+        // is always folded; a search match not loaded yet (or parked before
+        // the first snapshot) may be. A loaded row that no view draws (an
+        // item card's text mirror) leaves the view as it is.
+        if quietView {
+            let id = String(seq)
+            let notLoaded = !hasReceivedFirstSnapshot || !items.contains { $0.id == id }
+            if owner == .milestone || quietHiddenIDs.contains(id) || (owner == .search && notLoaded) {
+                showEverything()
+            }
+        }
         focusOwner = owner
         if hasReceivedFirstSnapshot, observationTask != nil {
             pendingChatSearchFocusSeq = nil
@@ -1308,6 +1360,19 @@ public final class ChatViewModel {
         } catch {
             Self.logger.error("own requests read failed room=\(self.roomID, privacy: .public): \(String(describing: error), privacy: .public)")
             return []
+        }
+    }
+
+    /// The agent's replies to one of the user's own messages, oldest first,
+    /// for "Your requests". A failed read is logged.
+    /// `nil` when the read failed, so the screen can offer a retry rather
+    /// than say there is no answer.
+    public func answers(to request: OwnMessageSummary) async -> [AskAnswer]? {
+        do {
+            return try await timeline.answers(toOwnMessage: request.seq, limit: 20)
+        } catch {
+            Self.logger.error("answers read failed room=\(self.roomID, privacy: .public): \(String(describing: error), privacy: .public)")
+            return nil
         }
     }
 

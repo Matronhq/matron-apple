@@ -241,20 +241,49 @@ struct MacCoordinatorPageHeaderCluster: View {
     }
 }
 
-/// Your requests on the Coordinator page: the user's own
-/// messages in the Coordinator chat; a pick jumps the page's transcript to
-/// it.
+/// Quiet / Everything on the Coordinator page: quiet shows the user's
+/// messages, the replies to them and the cards that need them, and folds
+/// the rest (`ChatViewModel.quietView`). The choice is kept across launches.
+/// Sits in the Your requests capsule.
+struct MacCoordinatorQuietButton: View {
+    let chatVM: ChatViewModel
+    @AppStorage(ChatViewModel.coordinatorQuietViewKey) private var quiet = true
+
+    var body: some View {
+        Button { quiet.toggle() } label: {
+            Image(systemName: quiet ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
+        }
+        .help(quiet ? "Quiet view: background events are folded. Click to show everything."
+                    : "Showing everything. Click for the quiet view.")
+        .accessibilityLabel("Quiet view")
+        .accessibilityValue(quiet ? "On" : "Off")
+        // Keyed to the chat: a Coordinator switched while the page is up
+        // gets the same choice.
+        .task(id: ObjectIdentifier(chatVM)) { chatVM.quietView = quiet }
+        .onChange(of: quiet) { _, value in chatVM.quietView = value }
+        // The same chat may also be open as an ordinary chat, which shows
+        // everything; the page sets it again when it comes back.
+        .onDisappear { chatVM.quietView = false }
+    }
+}
+
+/// Quiet view and Your requests on the Coordinator page, one capsule:
+/// the quiet switch, and the user's own messages in the Coordinator chat,
+/// each with its answers.
 struct MacCoordinatorRequestsCapsule: View {
     let chatVM: ChatViewModel
     @State private var showingRequests = false
 
     var body: some View {
-        Button { showingRequests = true } label: { Image(systemName: "clock.arrow.circlepath") }
-            .help("Your requests")
-            .accessibilityLabel("Your requests")
-            .popover(isPresented: $showingRequests, arrowEdge: .bottom) {
-                MacCoordinatorRequestsPopover(chatVM: chatVM) { showingRequests = false }
-            }
+        HStack(spacing: 14) {
+            MacCoordinatorQuietButton(chatVM: chatVM)
+            Button { showingRequests = true } label: { Image(systemName: "clock.arrow.circlepath") }
+                .help("Your requests")
+                .accessibilityLabel("Your requests")
+                .popover(isPresented: $showingRequests, arrowEdge: .bottom) {
+                    MacCoordinatorRequestsPopover(chatVM: chatVM) { showingRequests = false }
+                }
+        }
             .modifier(MacChatHeaderInactiveDim(opacity: 0.5))
             .padding(.horizontal, 12)
             .frame(height: MacChatToolbar.clusterHeight)
@@ -263,8 +292,8 @@ struct MacCoordinatorRequestsCapsule: View {
 }
 
 /// The Your requests popover: the user's own messages in the Coordinator
-/// chat, newest first. A pick closes the popover and jumps the transcript
-/// to that message.
+/// chat, newest first. A pick shows that request's answers; Show in chat
+/// closes the popover and jumps the transcript to the message.
 struct MacCoordinatorRequestsPopover: View {
     let chatVM: ChatViewModel
     let onDone: () -> Void
@@ -272,18 +301,17 @@ struct MacCoordinatorRequestsPopover: View {
     @State private var requests: [OwnMessageSummary]?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Your requests")
-                .font(.headline)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-            Divider()
-            OwnRequestsList(requests: requests) { request in
+        OwnRequestsBrowser(
+            requests: requests,
+            loadAnswers: { await chatVM.answers(to: $0) },
+            onShowInChat: { request in
                 onDone()
                 Task { await chatVM.jumpToMessage(seq: request.seq) }
-            }
-        }
-        .frame(width: 340, height: 420)
+            })
+        // A Coordinator switched while the popover is open drops any open
+        // request: its seq means nothing in the new chat.
+        .id(ObjectIdentifier(chatVM))
+        .frame(width: 380, height: 480)
         // Keyed to the chat: a Coordinator switched while the popover is
         // open must not keep the old chat's list, whose seqs would jump
         // the new transcript somewhere unrelated.

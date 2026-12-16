@@ -4,7 +4,7 @@ import Foundation
 /// Coordinator's "Your requests": enough to show a row and
 /// to jump the transcript to it. `seq` is the journal seq, which is also the
 /// transcript row id.
-public struct OwnMessageSummary: Equatable, Identifiable, Sendable {
+public struct OwnMessageSummary: Hashable, Identifiable, Sendable {
     public let seq: Int64
     public let date: Date
     /// The message's text — the body, an attachment's caption, or its file
