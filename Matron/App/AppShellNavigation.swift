@@ -84,12 +84,21 @@ final class AppShellNavigation {
             guard tab == .missions else { return }
             // A jump made before the answer (a launch notification, a
             // link) sits on the Projects stack: it moves to Conversations
-            // with the user, so they still see what it opened.
-            let carried = missionsPath
+            // with the user, so they still see what it opened. Only what
+            // that stack can show goes: Memories and the timeline lists
+            // are Projects' own, and cut the stack there.
+            let carried = Array(missionsPath.prefix { Self.conversationsStackShows($0) })
             missionsPath = []
             if !carried.isEmpty { setPath(carried, on: .conversations) }
             tab = .conversations
         }
+    }
+
+    /// Whether the Conversations stack can show `value`: a chat, an item,
+    /// a mission or a project page.
+    static func conversationsStackShows(_ value: String) -> Bool {
+        !isAnyPathPrefixedRoute(value) || ItemRoute(pathValue: value) != nil
+            || MissionRoute(pathValue: value) != nil || ProjectPageTarget(pathValue: value) != nil
     }
 
     /// The tabs in the bar, left to right — the set `AppShellView`'s

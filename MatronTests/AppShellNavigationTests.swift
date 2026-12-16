@@ -248,6 +248,20 @@ final class AppShellNavigationTests: XCTestCase {
         XCTAssertEqual(nav.tab, .conversations)
         XCTAssertEqual(nav.chatPath, ["!r:s"], "the chat the notification opened is on screen")
         XCTAssertEqual(nav.missionsPath, [])
+
+        // Memories and timeline lists are Projects' own pages: the stack
+        // stops at the first one.
+        let memories = AppShellNavigation()
+        memories.openMemories()
+        memories.openMemory("rule")
+        memories.missionsSupported = false
+        XCTAssertEqual(memories.tab, .conversations)
+        XCTAssertEqual(memories.chatPath, [], "no Memories page posing as a chat")
+
+        let mixed = AppShellNavigation()
+        mixed.missionsPath = [MissionRoute(id: "ms_1").pathValue, "!r:s", MemoriesRoute.list, "!s:s"]
+        mixed.missionsSupported = false
+        XCTAssertEqual(mixed.chatPath, [MissionRoute(id: "ms_1").pathValue, "!r:s"])
     }
 
     /// The bar shows More while Conversations, Boxes or Settings is on
