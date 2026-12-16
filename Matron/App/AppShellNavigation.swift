@@ -81,16 +81,18 @@ final class AppShellNavigation {
                 return
             }
             if morePage == .missions || morePage == .conversations { morePage = .more }
-            guard tab == .missions else { return }
-            // A jump made before the answer (a launch notification, a
-            // link) sits on the Projects stack: it moves to Conversations
-            // with the user, so they still see what it opened. Only what
-            // that stack can show goes: Memories and the timeline lists
-            // are Projects' own, and cut the stack there.
+            // On Projects, or on the Coordinator with Projects as its way
+            // back: a jump made before the answer (a launch notification,
+            // a link) sits on the Projects stack. It moves to
+            // Conversations, where the user (or the Coordinator's Back,
+            // `returnFromCoordinator`) lands, so they still see what it
+            // opened. Only what that stack can show goes: Memories and the
+            // timeline lists are Projects' own, and cut the stack there.
+            guard tab == .missions || (tab == .coordinator && coordinatorReturnTab == .missions) else { return }
             let carried = Array(missionsPath.prefix { Self.conversationsStackShows($0) })
             missionsPath = []
             if !carried.isEmpty { setPath(carried, on: .conversations) }
-            tab = .conversations
+            if tab == .missions { tab = .conversations }
         }
     }
 

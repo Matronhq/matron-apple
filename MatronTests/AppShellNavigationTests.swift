@@ -262,6 +262,20 @@ final class AppShellNavigationTests: XCTestCase {
         mixed.missionsPath = [MissionRoute(id: "ms_1").pathValue, "!r:s", MemoriesRoute.list, "!s:s"]
         mixed.missionsSupported = false
         XCTAssertEqual(mixed.chatPath, [MissionRoute(id: "ms_1").pathValue, "!r:s"])
+
+        // On the Coordinator with Projects as its way back: the chat moves
+        // too, the Coordinator stays, and Back lands on it.
+        let viaCoordinator = AppShellNavigation()
+        viaCoordinator.coordinatorConvoID = "!coord:s"
+        viaCoordinator.openChat("!r:s")
+        viaCoordinator.openChat("!coord:s")
+        XCTAssertEqual(viaCoordinator.tab, .coordinator)
+        viaCoordinator.missionsSupported = false
+        XCTAssertEqual(viaCoordinator.tab, .coordinator, "the Coordinator stays on screen")
+        XCTAssertEqual(viaCoordinator.chatPath, ["!r:s"])
+        viaCoordinator.returnFromCoordinator()
+        XCTAssertEqual(viaCoordinator.tab, .conversations)
+        XCTAssertEqual(viaCoordinator.chatPath, ["!r:s"], "Back returns to the notification's chat")
     }
 
     /// The bar shows More while Conversations, Boxes or Settings is on
