@@ -42,6 +42,7 @@ final class AppShellNavigationTests: XCTestCase {
 
     func test_deepLink_isIdempotent_forTheOpenChat() {
         let nav = AppShellNavigation()
+        nav.tab = .conversations
         nav.chatPath = ["!r:s"]
         nav.openChat("!r:s")
         XCTAssertEqual(nav.chatPath, ["!r:s"])
@@ -167,19 +168,20 @@ final class AppShellNavigationTests: XCTestCase {
         XCTAssertTrue(nav.swipeRoot(translation: CGSize(width: -120, height: 10)))
         XCTAssertEqual(nav.tab, .decisions)
         XCTAssertTrue(nav.swipeRoot(translation: CGSize(width: -120, height: 10)))
-        XCTAssertEqual(nav.tab, .conversations, "Conversations is the last tab a swipe reaches")
+        XCTAssertEqual(nav.tab, .missions, "Projects is the last tab a swipe reaches")
         XCTAssertFalse(nav.swipeRoot(translation: CGSize(width: -120, height: 10)), "Search is never swiped onto")
         XCTAssertTrue(nav.swipeRoot(translation: CGSize(width: 120, height: 10)))
         XCTAssertTrue(nav.swipeRoot(translation: CGSize(width: 120, height: 10)))
         XCTAssertEqual(nav.tab, .coordinator)
     }
 
-    /// More, and Projects and Settings under it: a swipe never lands on
-    /// them, and their pages never swipe off.
+    /// More, and Conversations, Boxes and Settings under it: a swipe never
+    /// lands on them, and their pages never swipe off.
     func test_rootSwipe_skipsMoreAndItsPages() {
         let nav = AppShellNavigation()
-        XCTAssertEqual(AppShellNavigation.swipeTabs, [.coordinator, .decisions, .conversations])
-        for tab in [AppTab.more, .missions, .settings] {
+        XCTAssertEqual(AppShellNavigation.swipeTabs(missionsSupported: true), [.coordinator, .decisions, .missions])
+        XCTAssertEqual(AppShellNavigation.swipeTabs(missionsSupported: false), [.coordinator, .decisions, .conversations])
+        for tab in [AppTab.more, .conversations, .boxes, .settings] {
             nav.tab = tab
             XCTAssertFalse(nav.swipeRoot(translation: CGSize(width: 120, height: 0)))
             XCTAssertFalse(nav.swipeRoot(translation: CGSize(width: -120, height: 0)))
@@ -192,7 +194,7 @@ final class AppShellNavigationTests: XCTestCase {
     func test_more_remembersItsPage_acrossOtherTabs() {
         let nav = AppShellNavigation()
         nav.tab = .settings
-        nav.selectBarTab(.conversations)
+        nav.selectBarTab(.missions)
         XCTAssertEqual(nav.morePage, .settings, "the page stays mounted under More")
         nav.selectBarTab(.more)
         XCTAssertEqual(nav.tab, .settings)
@@ -202,29 +204,51 @@ final class AppShellNavigationTests: XCTestCase {
         XCTAssertEqual(nav.tab, .more)
     }
 
-    /// Projects going away while More remembers it leaves More on its list.
-    func test_more_forgetsProjects_whenTheyGoAway() {
+    /// Projects going away moves Conversations from More to the bar: More
+    /// forgets it and goes back to its list.
+    func test_more_forgetsConversations_whenProjectsGoAway() {
         let nav = AppShellNavigation()
-        nav.tab = .missions
+        nav.tab = .conversations
+        XCTAssertEqual(nav.barTab, .more)
         nav.selectBarTab(.decisions)
         nav.missionsSupported = false
         nav.selectBarTab(.more)
         XCTAssertEqual(nav.tab, .more)
     }
 
-    /// The bar shows More while Projects or Settings is on screen; tapping
-    /// More then keeps the page, and any other tab leaves it.
+    /// Projects on the bar until the journal says it has none: a user on
+    /// Projects then lands on Conversations, now in the bar. A journal that
+    /// gains projects puts Conversations back under More.
+    func test_conversations_followsProjectsSupport() {
+        let nav = AppShellNavigation()
+        XCTAssertEqual(nav.tab, .missions, "the app opens on Projects")
+        XCTAssertEqual(nav.barTab, .missions)
+        nav.missionsSupported = false
+        XCTAssertEqual(nav.tab, .conversations)
+        XCTAssertEqual(nav.barTab, .conversations, "Conversations is in the bar")
+        XCTAssertFalse(nav.conversationsIsUnderMore)
+        nav.missionsSupported = true
+        XCTAssertEqual(nav.tab, .conversations)
+        XCTAssertEqual(nav.barTab, .more, "Conversations is back under More")
+        XCTAssertTrue(nav.conversationsIsUnderMore)
+        nav.selectBarTab(.decisions)
+        nav.selectBarTab(.more)
+        XCTAssertEqual(nav.tab, .conversations, "More remembers it")
+    }
+
+    /// The bar shows More while Conversations, Boxes or Settings is on
+    /// screen; tapping More then keeps the page, and any other tab leaves it.
     func test_morePages_selectMoreInTheBar() {
         let nav = AppShellNavigation()
-        XCTAssertEqual(AppShellNavigation.barTabs, [.coordinator, .decisions, .conversations, .more, .search])
-        XCTAssertEqual(AppShellNavigation.moreEntries(missionsSupported: true), [.missions, .boxes, .settings])
+        XCTAssertEqual(AppShellNavigation.barTabs(missionsSupported: true), [.coordinator, .decisions, .missions, .more, .search])
+        XCTAssertEqual(AppShellNavigation.moreEntries(missionsSupported: true), [.conversations, .boxes, .settings])
         XCTAssertEqual(AppShellNavigation.moreEntries(missionsSupported: false), [.boxes, .settings])
         nav.selectBarTab(.more)
         XCTAssertEqual(nav.tab, .more)
-        nav.tab = .missions
+        nav.tab = .conversations
         XCTAssertEqual(nav.barTab, .more)
         nav.selectBarTab(.more)
-        XCTAssertEqual(nav.tab, .missions, "tapping More keeps the page on show")
+        XCTAssertEqual(nav.tab, .conversations, "tapping More keeps the page on show")
         nav.selectBarTab(.decisions)
         XCTAssertEqual(nav.tab, .decisions)
         XCTAssertTrue(AppShellNavigation().isAtRoot)
@@ -249,11 +273,11 @@ final class AppShellNavigationTests: XCTestCase {
         let nav = AppShellNavigation()
         XCTAssertFalse(nav.swipeRoot(translation: CGSize(width: -60, height: 0)), "below the threshold")
         XCTAssertFalse(nav.swipeRoot(translation: CGSize(width: -120, height: 200)), "a list scroll")
-        XCTAssertEqual(nav.tab, .conversations)
-        nav.chatPath = ["!r:s"]
-        XCTAssertFalse(nav.swipeRoot(translation: CGSize(width: -120, height: 0)), "inside a chat the pager owns the drag")
-        XCTAssertEqual(nav.tab, .conversations)
-        nav.chatPath = []
+        XCTAssertEqual(nav.tab, .missions)
+        nav.missionsPath = ["!r:s"]
+        XCTAssertFalse(nav.swipeRoot(translation: CGSize(width: 120, height: 0)), "inside a chat the pager owns the drag")
+        XCTAssertEqual(nav.tab, .missions)
+        nav.missionsPath = []
         nav.tab = .decisions
         nav.decisionsPath = [ItemRoute(id: "it_1").pathValue]
         XCTAssertFalse(nav.swipeRoot(translation: CGSize(width: 120, height: 0)), "inside an item detail too")
@@ -262,8 +286,8 @@ final class AppShellNavigationTests: XCTestCase {
 
     /// The Coordinator is the FIRST tab again.
     func test_tabOrder_putsTheCoordinatorFirst() {
-        XCTAssertEqual(AppShellNavigation.barTabs.first, .coordinator)
-        XCTAssertEqual(AppShellNavigation().tab, .conversations, "the app still opens on Conversations")
+        XCTAssertEqual(AppShellNavigation.barTabs(missionsSupported: true).first, .coordinator)
+        XCTAssertEqual(AppShellNavigation().tab, .missions, "the app opens on Projects")
     }
 
     /// The user: "it's only a swipe or two away" — a root swipe right from
@@ -402,6 +426,7 @@ final class AppShellNavigationTests: XCTestCase {
     /// cuts. A new Coordinator starts at its root; re-assigning is a no-op.
     func test_assigningTheOpenChat_movesItToTheCoordinatorTab() {
         let nav = AppShellNavigation()
+        nav.tab = .conversations
         nav.chatPath = ["!a:s", "!x:s", "item/abc"]
         nav.coordinatorPath = ["!child:s"]
         nav.coordinatorConvoID = "!x:s"
@@ -426,7 +451,7 @@ final class AppShellNavigationTests: XCTestCase {
         untouched.chatPath = ["!a:s"]
         untouched.coordinatorConvoID = "!z:s"
         XCTAssertEqual(untouched.chatPath, ["!a:s"])
-        XCTAssertEqual(untouched.tab, .conversations)
+        XCTAssertEqual(untouched.tab, .missions)
     }
 
     /// The TabView keeps both stacks mounted, so a chat pushed on one is cut
@@ -436,6 +461,7 @@ final class AppShellNavigationTests: XCTestCase {
     /// and never count.
     func test_aChatNeverMountsOnBothStacks() {
         let nav = AppShellNavigation()
+        nav.tab = .conversations
         nav.coordinatorConvoID = "!coord:s"
         nav.chatPath = ["!a:s", "!b:s", "item/x"]
         nav.setCoordinatorPath(["!s", "item/y", "!b:s"])
@@ -543,6 +569,7 @@ final class AppShellNavigationTests: XCTestCase {
 
     func test_pushDecision_appendsToTheDecisionsStack() {
         let nav = AppShellNavigation()
+        nav.tab = .conversations
         nav.pushDecision("it_9")
         XCTAssertEqual(nav.decisionsPath, [ItemRoute(id: "it_9").pathValue])
         XCTAssertEqual(nav.tab, .conversations, "pushing a decision never changes the tab")
@@ -561,6 +588,7 @@ final class AppShellNavigationTests: XCTestCase {
 
     func test_voiceNotePill_returnsToItsItem_whereTheUserIs_withoutStackingIt() {
         let nav = AppShellNavigation()
+        nav.tab = .conversations
         nav.openVoiceNoteTarget(.item("it_7"))
         XCTAssertEqual(nav.tab, .conversations)
         XCTAssertEqual(nav.chatPath, [ItemRoute(id: "it_7").pathValue])

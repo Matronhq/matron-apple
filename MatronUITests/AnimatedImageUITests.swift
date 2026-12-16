@@ -32,8 +32,7 @@ final class AnimatedImageUITests: XCTestCase {
     }
 
     private func openChat() -> XCUIElement {
-        let tab = app.tabBars.buttons["Conversations"]
-        if tab.waitForExistence(timeout: 10) { tab.tap() }
+        app.openConversations()
         let row = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", "Loading spinner options")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20), "no chat titled Loading spinner options — seed-gifs.mjs not run?")
         row.tap()

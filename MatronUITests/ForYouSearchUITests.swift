@@ -81,7 +81,7 @@ final class ForYouSearchUITests: XCTestCase {
         expectNoKeyboard("after closing the search again")
 
         // Away and back: nothing opens by itself.
-        app.tabBars.buttons["Conversations"].tap()
+        app.openConversations()
         app.tabBars.buttons["For you"].tap()
         XCTAssertTrue(rows.firstMatch.waitForExistence(timeout: 5))
         expectNoKeyboard("on coming back to For you")
@@ -104,8 +104,8 @@ final class ForYouSearchUITests: XCTestCase {
         shot("dragged")
 
         // The tab bar is reachable again; away and back keeps it away.
-        app.tabBars.buttons["Conversations"].tap()
-        XCTAssertTrue(app.tabBars.buttons["Conversations"].isSelected)
+        app.openConversations()
+        XCTAssertTrue(app.tabBars.buttons["More"].isSelected)
         app.tabBars.buttons["For you"].tap()
         expectNoKeyboard("on coming back to For you")
     }

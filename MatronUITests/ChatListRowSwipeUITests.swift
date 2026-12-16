@@ -17,9 +17,7 @@ final class ChatListRowSwipeUITests: XCTestCase {
         app.launch()
         let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow"]
         if allow.waitForExistence(timeout: 3) { allow.tap() }
-        let tab = app.tabBars.buttons["Conversations"]
-        XCTAssertTrue(tab.waitForExistence(timeout: 10))
-        tab.tap()
+        app.openConversations()
     }
 
     /// Kept on the result bundle; also written to `SHOT_DIR` when set.
@@ -62,7 +60,7 @@ final class ChatListRowSwipeUITests: XCTestCase {
         sleep(1)
         shot("02-after-row-swipe")
         XCTAssertTrue(app.buttons["Archive"].firstMatch.waitForExistence(timeout: 3), "the row's Archive button")
-        expectSelected("Conversations", "a row swipe must not also switch tabs")
+        expectSelected("More", "a row swipe must not also switch tabs")
     }
 
     /// The same after leaving the tab and coming back: the rows are hidden
@@ -71,19 +69,22 @@ final class ChatListRowSwipeUITests: XCTestCase {
         let target = row("Draft the 2.4 release notes")
         app.tabBars.buttons["For you"].tap()
         sleep(1)
-        app.tabBars.buttons["Conversations"].tap()
+        app.openConversations()
         XCTAssertTrue(target.waitForExistence(timeout: 5))
         drag(from: target, dx: -140)
         XCTAssertTrue(app.buttons["Archive"].firstMatch.waitForExistence(timeout: 3), "the row's Archive button")
-        expectSelected("Conversations", "a row swipe after a tab switch must not also switch tabs")
+        expectSelected("More", "a row swipe after a tab switch must not also switch tabs")
     }
 
-    /// A drag right on a row (which has no leading action) still switches
-    /// to the previous tab. (Conversations is the last tab a swipe reaches,
-    /// so a left drag off the rows has nowhere to go.)
-    func test_b_pageSwipeStillWorksOutsideARowsSwipeAction() {
-        drag(from: row("Draft the 2.4 release notes"), dx: 200)
-        expectSelected("For you", "a right drag on a row goes to the previous tab")
+    /// A drag right on a row (which has no leading action) stays on the
+    /// list: Conversations is a page under More, which a root swipe never
+    /// leaves.
+    func test_b_rightDragOnARowStaysOnTheList() {
+        let target = row("Draft the 2.4 release notes")
+        drag(from: target, dx: 200)
+        sleep(1)
+        expectSelected("More", "a page under More is never swiped off")
+        XCTAssertTrue(target.exists, "still on the list")
     }
 
     /// Archiving from the swipe archives the row and stays on the list.
@@ -97,7 +98,7 @@ final class ChatListRowSwipeUITests: XCTestCase {
         archive.tap()
         sleep(1)
         shot("03-after-archive")
-        expectSelected("Conversations", "archiving from a row swipe must not also switch tabs")
+        expectSelected("More", "archiving from a row swipe must not also switch tabs")
         let gone = NSPredicate(format: "exists == false")
         XCTAssertEqual(XCTWaiter().wait(for: [expectation(for: gone, evaluatedWith: target)], timeout: 5),
                        .completed, "the row archived")

@@ -51,10 +51,10 @@ final class AppShellViewTests: XCTestCase {
     /// The Coordinator is the first tab and our own More the fourth, with
     /// Search last: four tabs leave room for the system's round Search
     /// button, so iOS adds no overflow tab of its own.
-    func test_shell_showsCoordinatorForYouConversationsMore_thenSearch() throws {
+    func test_shell_showsCoordinatorForYouProjectsMore_thenSearch() throws {
         renderInWindow(makeShell(navigation: AppShellNavigation()))
         let bar = try XCTUnwrap(findTabBar(in: window), "TabView must bridge to a UITabBar")
-        XCTAssertEqual(bar.items?.map(\.title), ["Coordinator", "For you", "Conversations", "More", "Search"])
+        XCTAssertEqual(bar.items?.map(\.title), ["Coordinator", "For you", "Projects", "More", "Search"])
         XCTAssertFalse(bar.isHidden)
     }
 
@@ -71,15 +71,25 @@ final class AppShellViewTests: XCTestCase {
         XCTAssertNil(window.rootViewController?.presentedViewController, "no Coordinator sheet")
     }
 
-    func test_shell_opensOnConversations() {
+    func test_shell_opensOnProjects() throws {
         let nav = AppShellNavigation()
         renderInWindow(makeShell(navigation: nav))
-        XCTAssertEqual(nav.tab, .conversations)
+        XCTAssertEqual(nav.tab, .missions)
+        XCTAssertEqual(try XCTUnwrap(findTabBar(in: window)).selectedItem?.title, "Projects")
+    }
+
+    /// Conversations under More selects More in the bar.
+    func test_conversationsUnderMore_selectsMore() throws {
+        let nav = AppShellNavigation()
+        nav.tab = .conversations
+        renderInWindow(makeShell(navigation: nav))
+        XCTAssertEqual(try XCTUnwrap(findTabBar(in: window)).selectedItem?.title, "More")
     }
 
     /// Spec §3: the tab bar shows only at the root of each tab.
     func test_pushedChat_hidesTheTabBar() throws {
         let nav = AppShellNavigation()
+        nav.tab = .conversations
         nav.chatPath = ["!r:s"]
         renderInWindow(makeShell(navigation: nav))
         let bar = try XCTUnwrap(findTabBar(in: window))
@@ -306,7 +316,7 @@ final class AppShellViewTests: XCTestCase {
     func test_coordinatorRoot_keepsTheTabBar_whenAChatAutoOpensInConversations() throws {
         let nav = coordinatorNavigation()
         renderShellWithCoordinator(nav)
-        XCTAssertEqual(nav.tab, .conversations, "Conversations mounts first, as on a launch")
+        XCTAssertEqual(nav.tab, .conversations, "Conversations mounts first")
         try assertTabBarShowing("at the Conversations root")
         nav.tab = .coordinator
         try assertTabBarShowing("at the Coordinator root")
@@ -381,6 +391,8 @@ final class AppShellViewTests: XCTestCase {
 
     private func coordinatorNavigation() -> AppShellNavigation {
         let nav = AppShellNavigation()
+        // These tests start where a chat is pushed: Conversations, under More.
+        nav.tab = .conversations
         // Set before any path: a new Coordinator resets its tab's stack.
         nav.coordinatorConvoID = Self.coordinator
         return nav
