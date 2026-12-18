@@ -57,7 +57,7 @@ final class MacTasksPaneWidthRenderHarness: XCTestCase {
     private static func paneSplit(in window: NSWindow) -> NSSplitView? {
         MacNarrowWindowLayoutTests.allSubviews(of: window.contentView!)
             .compactMap { $0 as? NSSplitView }
-            .last { $0.isVertical && $0.arrangedSubviews.count == 2 && $0.bounds.width < window.frame.width - 100 }
+            .last { $0.isVertical && $0.arrangedSubviews.count == 2 }
     }
 
     private static func capture(_ window: NSWindow, outlining pane: NSView) -> Data? {
