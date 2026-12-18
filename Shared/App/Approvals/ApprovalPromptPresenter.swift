@@ -28,7 +28,7 @@ struct ApprovalConfirmHost: View {
             box: request.box,
             subject: request.subjectLines.map { ApprovalConfirmView.Model.Line(key: $0.key, value: $0.value) },
             method: prompt.method, fingerprint: prompt.fingerprint, attachesFirst: prompt.attachesFirst,
-            isSigning: isSigning, error: error)
+            isAgentQuestion: request.isAgentQuestion, isSigning: isSigning, error: error)
     }
 }
 

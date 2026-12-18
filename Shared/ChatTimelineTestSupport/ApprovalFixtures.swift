@@ -115,7 +115,7 @@ enum ApprovalFixtures {
             reference: "#7", headline: "Deploy the new build to production", button: "Approve",
             detail: "Build 4.2.0 passed its checks. Roll it out to production now?",
             subject: lines(["op": "deploy", "repo": "example/app", "commit": "9f2c1e7", "target": "production"]),
-            method: method, fingerprint: "7734f909")
+            method: method, fingerprint: "7734f909", isAgentQuestion: true)
     }
 
     /// Approve on a spawn aimed at a protected box, with the task in full.
