@@ -457,14 +457,36 @@ struct MacChatView: View {
     /// The side pane's (Tasks, a sub-chat, a room) minimum, which its
     /// frame also gives as its ideal.
     static let sidePaneMinWidth: CGFloat = 340
-    /// The tasks pane's maximum: dragging the divider or widening the
-    /// window gives the extra room to the chat, so the pane stays a side
-    /// panel instead of taking over the detail area.
-    static let sidePaneMaxWidth: CGFloat = 520
-
     /// The chat column prefers whatever the side pane's minimum leaves over.
     static func chatColumnIdealWidth(in containerWidth: CGFloat) -> CGFloat {
         max(chatColumnMinWidth, containerWidth - sidePaneMinWidth)
+    }
+
+    /// Where the tasks pane's width is remembered, as its share of the
+    /// detail area (0...1). A share rather than points, so the pane keeps
+    /// its proportion when the window is resized or the app opens on
+    /// another screen.
+    static let tasksPaneShareKey = "macTasksPaneWidthShare"
+    /// The tasks pane's width until the divider is first dragged: what the
+    /// pane opened at before it could be dragged wider.
+    static let tasksPaneDefaultWidth: CGFloat = 520
+
+    /// The tasks pane's width in a detail area `containerWidth` wide, for a
+    /// remembered `share` of it (`nil`: never dragged). The pane can take
+    /// everything but the chat column's minimum; it never goes below its
+    /// own minimum.
+    static func tasksPaneWidth(in containerWidth: CGFloat, share: Double?) -> CGFloat {
+        let widest = max(sidePaneMinWidth, containerWidth - chatColumnMinWidth)
+        guard let share, share.isFinite, share > 0 else { return min(tasksPaneDefaultWidth, widest) }
+        return min(max(containerWidth * CGFloat(share), sidePaneMinWidth), widest)
+    }
+
+    /// The share of the detail area to remember for a pane `paneWidth`
+    /// wide in a split `containerWidth` wide. `nil` while the split has
+    /// not laid out yet.
+    static func tasksPaneShare(paneWidth: CGFloat, containerWidth: CGFloat) -> Double? {
+        guard paneWidth > 0, containerWidth > paneWidth else { return nil }
+        return Double(paneWidth / containerWidth)
     }
 
     var body: some View {
@@ -545,8 +567,16 @@ struct MacChatView: View {
                             Color.clear
                         }
                     }
-                    .splitPaneFrame(minWidth: Self.sidePaneMinWidth, idealWidth: Self.sidePaneMinWidth,
-                                    maxWidth: Self.sidePaneMaxWidth, height: geo.size.height)
+                    // No maximum: the divider can give the pane all but
+                    // the chat column's minimum, for reading a long item
+                    // in a full-screen window.
+                    .splitPaneFrame(minWidth: Self.sidePaneMinWidth, idealWidth: Self.sidePaneMinWidth, height: geo.size.height)
+                    // HSplitView opens at its own split and ignores the
+                    // ideal widths, so the divider is put back where it was
+                    // left, and remembered, on the split view itself.
+                    .background(MacPaneDividerKeeper(defaultsKey: Self.tasksPaneShareKey,
+                                                     paneWidth: Self.tasksPaneWidth(in:share:),
+                                                     share: Self.tasksPaneShare(paneWidth:containerWidth:)))
                 }
             } else if showItemsPane, let itemsVM, let session {
                 MacItemsPane(
