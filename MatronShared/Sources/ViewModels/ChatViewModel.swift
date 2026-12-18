@@ -487,6 +487,7 @@ public final class ChatViewModel {
         // A voice note's words show in its own bubble; the bridge's copy of
         // them is not drawn on its own.
         let voiceFold = VoiceNoteFold.read(items, journalWords: journalVoiceWords(items))
+        voiceNoteForCopy = voiceFold.noteForCopy
         var voiceLookupsWanted: [URL] = []
         // Planned without the tracker rows the consent fold drops (or the
         // voice-note copies), so a row that is not on screen does not split
@@ -669,6 +670,9 @@ public final class ChatViewModel {
     }
 
     @ObservationIgnored private var voiceLookups: [URL: VoiceLookup] = [:]
+    /// The voice-note row each hidden bridge copy shows in, by the copy's
+    /// row id: a search hit or jump to the copy lands on its note.
+    @ObservationIgnored private var voiceNoteForCopy: [String: String] = [:]
     /// The running lookups, so leaving the chat stops them.
     @ObservationIgnored private var voiceLookupTasks: [URL: Task<Void, Never>] = [:]
     /// How many times each note's lookup got no answer. After
@@ -1578,6 +1582,8 @@ public final class ChatViewModel {
     /// see `applyDerivedRecompute`), so the scan can stop at the first
     /// row past the target.
     private func nearestMessageID(atOrBefore seq: Int64) -> String? {
+        // A voice note's copy has no row: its words show in the note.
+        if let note = voiceNoteForCopy[String(seq)] { return note }
         var best: String?
         for row in rows {
             guard case .message(let item) = row, let rowSeq = Int64(item.id) else { continue }

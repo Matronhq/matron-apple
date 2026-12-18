@@ -26,6 +26,9 @@ struct VoiceNoteFold: Equatable {
     var hiddenCopyRows: Set<String> = []
     /// The copied words per voice-note row id.
     var words: [String: String] = [:]
+    /// The voice-note row each folded copy shows in (its first note, for a
+    /// copy that covers several), so a jump to the copy lands there.
+    var noteForCopy: [String: String] = [:]
 
     /// How long after a voice note its copy may arrive. The journal's own
     /// pairing (`GET /said`) allows the same.
@@ -75,6 +78,7 @@ struct VoiceNoteFold: Equatable {
             let paired = Set(pairs.map(\.note.id))
             waiting.removeAll { paired.contains($0.id) }
             fold.hiddenCopyRows.insert(item.id)
+            fold.noteForCopy[item.id] = pairs.map(\.note).min { $0.timestamp < $1.timestamp }?.id
         }
         return fold
     }

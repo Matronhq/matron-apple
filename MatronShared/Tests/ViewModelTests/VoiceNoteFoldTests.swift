@@ -214,6 +214,24 @@ final class ChatViewModelVoiceNoteTests: XCTestCase {
         XCTAssertEqual(media.asked, ["blob-1", "blob-1"])
     }
 
+    /// A search hit on a folded copy lands on the note that shows its
+    /// words, not on whatever row came before the copy.
+    func testAJumpToAFoldedCopyLandsOnItsNote() async {
+        let fake = FakeTimelineService()
+        // The agent answers before the copy lands (it was busy).
+        let answer = TimelineItem(id: "2", sender: "box-a", timestamp: Self.base.addingTimeInterval(2),
+                                  kind: .text(body: "Done.", formattedHTML: nil), isOwn: false)
+        fake.snapshotsToEmit = [[note(1), answer, copy(3, "Ship it.")]]
+        let vm = ChatViewModel(roomID: "r1", timeline: fake, media: TranscriptMedia([:]))
+        vm.now = { Self.base.addingTimeInterval(3600) }
+        let task = await vm.start()
+        await task.value
+        XCTAssertEqual(messages(vm).map(\.id), ["1", "2"])
+        await vm.jumpToMessage(seq: 3)
+        await waitUntil { vm.pendingFocusID != nil }
+        XCTAssertEqual(vm.pendingFocusID, "1")
+    }
+
     /// More fresh notes than lookup slots: each finished lookup hands its
     /// slot on, with no new snapshot to prompt it.
     func testNotesBeyondTheLookupLimitAreAskedWhenASlotFrees() async {
