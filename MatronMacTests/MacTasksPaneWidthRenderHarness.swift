@@ -54,7 +54,7 @@ final class MacTasksPaneWidthRenderHarness: XCTestCase {
     private static func paneSplit(in window: NSWindow) -> NSSplitView? {
         MacNarrowWindowLayoutTests.allSubviews(of: window.contentView!)
             .compactMap { $0 as? NSSplitView }
-            .last { $0.isVertical && $0.arrangedSubviews.count == 2 }
+            .last { $0.isVertical && $0.arrangedSubviews.count == 2 && $0.bounds.width < window.frame.width - 100 }
     }
 
     private static func capture(_ window: NSWindow, outlining pane: NSView) -> Data? {
@@ -99,13 +99,31 @@ final class MacTasksPaneWidthRenderHarness: XCTestCase {
             .environment(\.appDependencies, deps)
             .environment(\.currentSession, session)
         window.contentViewController = NSHostingController(rootView: root)
-        window.setContentSize(Self.windowSize)
         window.makeKeyAndOrderFront(nil)
+        // Set after ordering front, which fits a window to its screen: a CI
+        // runner's screen is smaller than the full-screen window drawn here.
+        window.setFrame(window.frameRect(forContentRect: NSRect(origin: CGPoint(x: 0, y: 0), size: Self.windowSize)),
+                        display: true)
         defer { window.close() }
         await MacNarrowWindowLayoutTests.spin(2)
         NotificationCenter.default.post(name: .matronPerfOpenChatPane, object: ["c-1", "it-0"])
         await MacNarrowWindowLayoutTests.spin(3)
+        print("TASKSPANE window \(window.frame.size)")
+        // As a capture of a window that is not key, and with the sidebar's
+        // selected row drawn plain: its selection material renders black
+        // off screen.
         window.makeFirstResponder(nil)
+        for table in MacNarrowWindowLayoutTests.allSubviews(of: window.contentView!).compactMap({ $0 as? NSTableView }) {
+            table.enumerateAvailableRowViews { rowView, _ in
+                rowView.isEmphasized = false
+                rowView.isSelected = false
+                for cell in rowView.subviews.compactMap({ $0 as? NSTableCellView }) {
+                    cell.backgroundStyle = .normal
+                    cell.needsDisplay = true
+                }
+            }
+        }
+        await MacNarrowWindowLayoutTests.spin(0.5)
         try await body(window)
     }
 
