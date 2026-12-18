@@ -486,7 +486,7 @@ public final class ChatViewModel {
         let fold = TimelineConsentFold.read(items)
         // A voice note's words show in its own bubble; the bridge's copy of
         // them is not drawn on its own.
-        let voiceFold = VoiceNoteFold.read(items)
+        let voiceFold = VoiceNoteFold.read(items, journalWords: journalVoiceWords(items))
         var voiceLookupsWanted: [URL] = []
         // Planned without the tracker rows the consent fold drops (or the
         // voice-note copies), so a row that is not on screen does not split
@@ -690,7 +690,14 @@ public final class ChatViewModel {
     /// none of these is added to `wanted`, to ask the journal.
     private func voiceNoteTranscript(_ note: VoiceNoteTranscript, copied: String?, url: URL?, sentAt: Date,
                                      wanted: inout [URL]) -> VoiceNoteTranscript {
-        if let copied { return .words(copied) }
+        let fresh = now().timeIntervalSince(sentAt) < Self.freshVoiceNoteWindow
+        if let copied {
+            // A fresh note is asked about even with a copy: the journal's
+            // words confirm which copy is whose when two notes were sent
+            // close together (`VoiceNoteFold`).
+            if fresh, let url, voiceLookups[url] == nil { wanted.append(url) }
+            return .words(copied)
+        }
         if case .words = note { return note }
         guard let url else { return .none }
         switch voiceLookups[url] {
@@ -700,7 +707,20 @@ public final class ChatViewModel {
         case .asking: break
         case nil: wanted.append(url)
         }
-        return now().timeIntervalSince(sentAt) < Self.freshVoiceNoteWindow ? .transcribing : .none
+        return fresh ? .transcribing : .none
+    }
+
+    /// The journal's words for each voice note the app has asked about,
+    /// by row id.
+    private func journalVoiceWords(_ items: [TimelineItem]) -> [String: String] {
+        guard !voiceLookups.isEmpty else { return [:] }
+        var words: [String: String] = [:]
+        for item in items where item.voiceNote != nil {
+            if case .file(let url?, _, _, _, _, _) = item.kind, case .words(let w)? = voiceLookups[url] {
+                words[item.id] = w
+            }
+        }
+        return words
     }
 
     /// Asks the journal for a voice note's words, waiting while it is

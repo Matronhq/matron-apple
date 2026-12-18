@@ -69,6 +69,22 @@ final class VoiceNoteFoldTests: XCTestCase {
         XCTAssertEqual(fold.words, ["3": "Hello."])
     }
 
+    /// Two notes sent close together, both copies arriving after the
+    /// second: the order alone would swap them, the journal's words don't.
+    func testTheJournalsWordsPairACopyWhateverTheOrder() {
+        let items = [note(1), note(2), copy(3, "First."), copy(4, "Second.")]
+        let fold = VoiceNoteFold.read(items, journalWords: ["1": "First.", "2": "Second."])
+        XCTAssertEqual(fold.words, ["1": "First.", "2": "Second."])
+        XCTAssertEqual(fold.hiddenCopyRows, ["3", "4"])
+    }
+
+    /// A note whose journal words differ from a copy never takes it by
+    /// order: its own copy will match.
+    func testANoteWithOtherWordsIsSkippedByTheOrderRule() {
+        let fold = VoiceNoteFold.read([note(1), note(2), copy(3, "Whispered.")], journalWords: ["2": "Second."])
+        XCTAssertEqual(fold.words, ["1": "Whispered."])
+    }
+
     func testEachNoteTakesOneCopy() {
         let fold = VoiceNoteFold.read([note(1), copy(2, "One."), note(3), copy(4, "Two.")])
         XCTAssertEqual(fold.words, ["1": "One.", "3": "Two."])
@@ -155,12 +171,29 @@ final class ChatViewModelVoiceNoteTests: XCTestCase {
         fake.snapshotsToEmit = [[note(1), copy(2, "Ship it.")]]
         let media = TranscriptMedia([:])
         let vm = ChatViewModel(roomID: "r1", timeline: fake, media: media)
+        vm.now = { Self.base.addingTimeInterval(3600) }
         let task = await vm.start()
         await task.value
         let rows = messages(vm)
         XCTAssertEqual(rows.map(\.id), ["1"])
         XCTAssertEqual(rows.first?.voiceNote, .words("Ship it."))
-        XCTAssertTrue(media.asked.isEmpty, "the copy has the words: no need to ask the journal")
+        XCTAssertTrue(media.asked.isEmpty, "an hour-old note with its copy: no need to ask the journal")
+    }
+
+    /// Two notes sent seconds apart, both copies after them: the order
+    /// rule swaps them at first, then the journal's words put each copy
+    /// with its own note.
+    func testTheJournalsWordsCorrectTwoQuickNotes() async {
+        let fake = FakeTimelineService()
+        fake.snapshotsToEmit = [[note(1), note(2), copy(3, "First."), copy(4, "Second.")]]
+        let media = TranscriptMedia(["blob-1": [.words("First.")], "blob-2": [.words("Second.")]])
+        let vm = ChatViewModel(roomID: "r1", timeline: fake, media: media)
+        vm.now = { Self.base.addingTimeInterval(30) }
+        let task = await vm.start()
+        await task.value
+        await waitUntil { self.messages(vm).first?.voiceNote == .words("First.") }
+        XCTAssertEqual(messages(vm).map(\.voiceNote), [.words("First."), .words("Second.")])
+        XCTAssertEqual(messages(vm).map(\.id), ["1", "2"])
     }
 
     /// Before the copy lands (the agent is busy), the journal's words show.
