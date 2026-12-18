@@ -33,12 +33,27 @@ final class MacTasksPaneWidthRenderHarness: XCTestCase {
                 print("TASKSPANE split \(split.bounds.size) vertical \(split.isVertical) \(split.arrangedSubviews.map(\.frame.width))")
             }
             let split = try XCTUnwrap(Self.paneSplit(in: window), "the chat and tasks pane split")
-            // As the user's drag: a programmatic move is otherwise put back.
-            MacPaneDividerKeeper.treatsProgrammaticMovesAsDrags = true
-            split.setPosition(0, ofDividerAt: 0)
-            MacPaneDividerKeeper.treatsProgrammaticMovesAsDrags = false
+            // A real drag, as mouse events through the app: down on the
+            // divider, two drags to the left, up.
+            let opened = split.arrangedSubviews[1].frame.width
+            let dividerX = split.arrangedSubviews[0].frame.maxX + split.dividerThickness / 2
+            let y = split.bounds.midY
+            let start = split.convert(CGPoint(x: dividerX, y: y), to: nil)
+            let end = split.convert(CGPoint(x: 0, y: y), to: nil)
+            let middle = CGPoint(x: (start.x + end.x) / 2, y: start.y)
+            for (type, point) in [(NSEvent.EventType.leftMouseDown, start), (.leftMouseDragged, middle),
+                                  (.leftMouseDragged, end), (.leftMouseUp, end)] {
+                let event = try XCTUnwrap(NSEvent.mouseEvent(
+                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                    pressure: type == .leftMouseUp ? 0 : 1))
+                NSApp.postEvent(event, atStart: false)
+            }
             await MacNarrowWindowLayoutTests.spin(1.5)
             dragged = split.arrangedSubviews[1].frame.width
+            print("TASKSPANE opened at \(opened), mouse drag gave \(dragged), share \(String(describing: UserDefaults.standard.object(forKey: Self.shareKey)))")
+            XCTAssertGreaterThan(dragged, opened + 100, "the mouse drag moved the divider")
+            XCTAssertNotNil(UserDefaults.standard.object(forKey: Self.shareKey), "the drag was remembered")
             print("TASKSPANE dragged pane width \(dragged) of \(split.bounds.width)")
             try XCTUnwrap(Self.capture(window, outlining: split.arrangedSubviews[1]))
                 .write(to: URL(fileURLWithPath: "\(path)/dragged.png"))

@@ -7,8 +7,9 @@ import AppKit
 /// at a split of its own choosing and ignores its panes' ideal widths, so
 /// this finds the `NSSplitView` behind it and owns the divider's position:
 ///
-/// - When the user drags this split's divider, the pane's share of the
-///   split is saved.
+/// - While the user drags this split's divider (from a mouse-down on the
+///   divider until the button is released), the pane's share of the split
+///   is saved on every step and once more when the drag ends.
 /// - Any other resize (the split's first layouts, the window resizing,
 ///   the sidebar's divider moving) puts the divider back at the remembered
 ///   share. Only a drag ever changes what is remembered, and a layout pass
@@ -31,16 +32,14 @@ struct MacPaneDividerKeeper: NSViewRepresentable {
 
     static func dismantleNSView(_ view: KeeperView, coordinator: ()) { view.stop() }
 
-    #if DEBUG
-    /// Render harnesses move the divider with `setPosition`, which no
-    /// mouse event backs: set this to count such moves as the user's drags.
-    @MainActor static var treatsProgrammaticMovesAsDrags = false
-    #endif
-
     final class KeeperView: NSView {
         var keeper: MacPaneDividerKeeper
         private weak var split: NSSplitView?
         private var observer: NSObjectProtocol?
+        private var mouseMonitor: Any?
+        /// A mouse-down landed on this split's divider and its button is
+        /// not released yet: every resize until then is the user's drag.
+        private var dragging = false
         /// Moving the divider ourselves: neither the user's drag nor a
         /// layout to correct.
         private var applying = false
@@ -60,18 +59,66 @@ struct MacPaneDividerKeeper: NSViewRepresentable {
             guard window != nil else { return stop() }
             guard split == nil, let found = enclosingPaneSplit() else { return }
             split = found
+            // `queue: nil`: handled as the split posts it, inside the
+            // resize, never after the drag's events have moved on.
             observer = NotificationCenter.default.addObserver(
-                forName: NSSplitView.didResizeSubviewsNotification, object: found, queue: .main
+                forName: NSSplitView.didResizeSubviewsNotification, object: found, queue: nil
             ) { [weak self] _ in
                 MainActor.assumeIsolated { self?.splitResized() }
+            }
+            // The mouse-down reaches the monitor before the split starts
+            // tracking the drag. The split may track it in a loop of its
+            // own that the monitor never sees, so the drag's end is also
+            // checked once the run loop is back in its default mode, which
+            // it only reaches after that loop.
+            mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
+                guard let self else { return event }
+                if event.type == .leftMouseDown, self.isOnDivider(event) {
+                    self.dragging = true
+                    RunLoop.main.perform(inModes: [.default]) { [weak self] in
+                        MainActor.assumeIsolated { self?.endDragIfReleased() }
+                    }
+                } else if event.type == .leftMouseUp, self.dragging {
+                    DispatchQueue.main.async { [weak self] in self?.endDrag() }
+                }
+                return event
             }
             DispatchQueue.main.async { [weak self] in self?.applyRemembered() }
         }
 
         func stop() {
             if let observer { NotificationCenter.default.removeObserver(observer) }
+            if let mouseMonitor { NSEvent.removeMonitor(mouseMonitor) }
             observer = nil
+            mouseMonitor = nil
             split = nil
+            dragging = false
+        }
+
+        /// Whether a mouse event in this window is on this split's divider
+        /// (its hit area is a few points wider than the line).
+        private func isOnDivider(_ event: NSEvent) -> Bool {
+            guard let split, let window, event.window === window, split.arrangedSubviews.count == 2 else { return false }
+            let point = split.convert(event.locationInWindow, from: nil)
+            guard split.bounds.contains(CGPoint(x: split.bounds.midX, y: point.y)) else { return false }
+            let divider = split.arrangedSubviews[0].frame.maxX + split.dividerThickness / 2
+            return abs(point.x - divider) <= 6
+        }
+
+        /// After a split's own tracking loop the button is up and its
+        /// mouse-up never reached the monitor: end the drag here. If the
+        /// button is still down, the drag runs through ordinary events and
+        /// the monitor's mouse-up ends it.
+        private func endDragIfReleased() {
+            if NSEvent.pressedMouseButtons & 1 == 0 { endDrag() }
+        }
+
+        /// Saves where the drag left the divider and stops treating
+        /// resizes as the user's.
+        private func endDrag() {
+            guard dragging else { return }
+            save()
+            dragging = false
         }
 
         /// The nearest split view whose last pane holds this view.
@@ -98,19 +145,9 @@ struct MacPaneDividerKeeper: NSViewRepresentable {
             return (chat, pane, chat + pane + split.dividerThickness)
         }
 
-        /// Whether this resize is the user dragging THIS split's divider:
-        /// a mouse drag whose pointer is on the divider, outside a window
-        /// resize. A sidebar divider drag or a window resize is not one.
-        private func isUserDrag() -> Bool {
-            #if DEBUG
-            if MacPaneDividerKeeper.treatsProgrammaticMovesAsDrags { return true }
-            #endif
-            guard let split, let window, !window.inLiveResize,
-                  let event = NSApp.currentEvent, event.type == .leftMouseDragged,
-                  event.window === window, split.arrangedSubviews.count == 2 else { return false }
-            let x = split.convert(event.locationInWindow, from: nil).x
-            let divider = split.arrangedSubviews[0].frame.maxX + split.dividerThickness / 2
-            return abs(x - divider) <= 12
+        private func save() {
+            guard let current = widths(), let share = keeper.share(current.pane, current.total) else { return }
+            UserDefaults.standard.set(share, forKey: keeper.defaultsKey)
         }
 
         /// Puts the divider at the remembered share of the split's current
@@ -127,9 +164,8 @@ struct MacPaneDividerKeeper: NSViewRepresentable {
 
         private func splitResized() {
             guard !applying else { return }
-            guard isUserDrag() else { return applyRemembered() }
-            guard let current = widths(), let share = keeper.share(current.pane, current.total) else { return }
-            UserDefaults.standard.set(share, forKey: keeper.defaultsKey)
+            guard dragging else { return applyRemembered() }
+            save()
         }
     }
 }
