@@ -181,6 +181,21 @@ final class StepUpTapTests: XCTestCase {
         XCTAssertNil(StepUpTap.request(item: item(subject: spawnSubject, consent: "spawn"), comment: nil, label: "Approve"))
     }
 
+    func test_onlyAnAgentsStepUpTap_isLabelledAnAgentsQuestion() throws {
+        // An agent's item, and a follow-up on it: the sheet says an agent asks.
+        XCTAssertEqual(StepUpTap.request(item: item(), comment: nil, label: "Approve")?.isAgentQuestion, true)
+        XCTAssertEqual(StepUpTap.request(item: item(), comment: comment(stepUp: true), label: "Yes")?.isAgentQuestion, true)
+        // Even one wearing the consent label.
+        let forged = item(subject: spawnSubject, labels: ["consent"])
+        XCTAssertEqual(StepUpTap.request(item: forged, comment: nil, label: "Approve")?.isAgentQuestion, true)
+        // The journal's own consent ask keeps the approval presentation.
+        let consent = item(subject: spawnSubject, labels: ["consent"], consent: "spawn")
+        let request = try XCTUnwrap(StepUpTap.consentRequest(item: consent, label: "Approve", verifiedText: task))
+        XCTAssertFalse(request.isAgentQuestion)
+        // And so does an account action.
+        XCTAssertFalse(ApprovalRequest(kind: .account, subject: [:], headline: "Change password").isAgentQuestion)
+    }
+
     // MARK: Sending
 
     func test_send_signsTheFreshText_postsWithAnIdempotencyKey_andRefetches() async {

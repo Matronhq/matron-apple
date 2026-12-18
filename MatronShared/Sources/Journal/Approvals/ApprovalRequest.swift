@@ -31,6 +31,15 @@ public struct ApprovalRequest: Equatable, Sendable {
 
     /// The subject's lines, in the order they are signed.
     public var subjectLines: [(key: String, value: String)] { ApprovalSubjects.lines(subject) }
+
+    /// An agent's own step-up question (a tap on an item or follow-up an
+    /// agent filed), rather than a request the journal itself raised
+    /// (a consent ask) or an account action. The confirm sheet labels it
+    /// so it is never taken for one of the journal's approval requests.
+    public var isAgentQuestion: Bool {
+        if case .itemTap = kind { return true }
+        return false
+    }
 }
 
 /// Signs a request, after showing it to the user. Returns nil when the
