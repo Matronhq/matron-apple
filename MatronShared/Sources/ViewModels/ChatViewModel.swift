@@ -677,6 +677,9 @@ public final class ChatViewModel {
     /// about again, each a long poll of `voiceLookupWait` seconds.
     static let maxVoiceLookupRounds = 6
     static let voiceLookupWait = 20
+    /// How long a lookup that got no answer waits before it may be asked
+    /// again.
+    static let voiceLookupRetryDelay: UInt64 = 30_000_000_000
 
     /// The clock `voiceNoteTranscript` judges a note's age by; tests pin it.
     @ObservationIgnored var now: () -> Date = Date.init
@@ -709,14 +712,18 @@ public final class ChatViewModel {
         voiceLookupsInFlight += 1
         let media = media
         Task { [weak self] in
-            var answer = VoiceLookup.none
+            var answer: VoiceLookup? = VoiceLookup.none
             var wait = 0
             for _ in 0..<Self.maxVoiceLookupRounds {
                 switch await media.voiceTranscript(mxcURL: url, waitSeconds: wait) {
                 case .words(let words):
                     answer = .words(words)
                 case .none:
-                    answer = .none
+                    answer = VoiceLookup.none
+                case .unanswered:
+                    // Not an answer: forget the lookup after a pause, so a
+                    // later redraw asks again rather than never.
+                    answer = nil
                 case .transcribing:
                     answer = .transcribing
                     guard let self else { return }
@@ -730,10 +737,15 @@ public final class ChatViewModel {
                 break
             }
             guard let self else { return }
+            self.voiceLookupsInFlight -= 1
+            guard let answer else {
+                try? await Task.sleep(nanoseconds: Self.voiceLookupRetryDelay)
+                self.voiceLookups[url] = nil
+                return
+            }
             // Still transcribing after every round: say nothing rather
             // than "Transcribing…" for ever. The bridge's copy still lands.
             self.voiceLookups[url] = answer == .transcribing ? VoiceLookup.none : answer
-            self.voiceLookupsInFlight -= 1
             self.applyDerivedRecompute()
         }
     }

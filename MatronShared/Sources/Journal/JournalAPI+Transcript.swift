@@ -19,9 +19,12 @@ extension JournalAPI {
         /// Transcribed, with words.
         case done(String)
         case pending
-        /// Anything else: transcription off (`none`), `failed`, a `done`
+        /// No words coming: transcription off (`none`), `failed`, a `done`
         /// with no words, or a journal that predates the route (404).
         case unavailable
+        /// The request did not get an answer (a 5xx, an auth hiccup): worth
+        /// asking again later.
+        case unanswered
     }
 
     /// The same request as `mediaTranscript`, keeping `pending` apart from
@@ -30,9 +33,10 @@ extension JournalAPI {
         let (data, response) = try await rawRequest(
             path: "/media/\(Self.pathSegment(blobRef))/transcript", method: "GET", body: nil,
             query: [URLQueryItem(name: "wait", value: String(max(0, min(30, waitSeconds))))])
+        if response.statusCode == 404 { return .unavailable }
         guard response.statusCode == 200,
               let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
-        else { return .unavailable }
+        else { return .unanswered }
         switch obj["status"] as? String {
         case "done":
             guard let transcript = (obj["transcript"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),

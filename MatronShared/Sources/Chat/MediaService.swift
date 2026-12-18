@@ -50,8 +50,10 @@ public enum VoiceTranscriptAnswer: Sendable, Equatable {
     /// Still transcribing when the wait ran out.
     case transcribing
     /// No words, and none coming from the journal: transcription is off,
-    /// it failed, the note was silent, or the request did not get through.
+    /// it failed, or the note was silent.
     case none
+    /// The request got no answer (offline, a server error): ask again later.
+    case unanswered
 }
 
 /// Outcome of a media fetch where the caller needs to tell "gone forever"

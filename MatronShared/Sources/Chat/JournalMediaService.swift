@@ -100,7 +100,8 @@ public final class JournalMediaService: MediaService, @unchecked Sendable {
         switch try? await api.mediaTranscriptStatus(blobRef: blobRef, waitSeconds: waitSeconds) {
         case .done(let words)?: return .words(words)
         case .pending?: return .transcribing
-        case .unavailable?, nil: return .none
+        case .unavailable?: return .none
+        case .unanswered?, nil: return .unanswered
         }
     }
 
