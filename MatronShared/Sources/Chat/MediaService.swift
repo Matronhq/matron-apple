@@ -37,6 +37,21 @@ public protocol MediaService: Sendable {
     /// when the preview route is missing. True when there is nothing more
     /// to do (cached, or gone); false for a failure worth trying again.
     func prefetchPreview(mxcURL: URL) async -> Bool
+
+    /// The words the journal transcribed a voice note into at upload
+    /// (`GET /media/:id/transcript`), waiting up to `waitSeconds` while it
+    /// is still working on them.
+    func voiceTranscript(mxcURL: URL, waitSeconds: Int) async -> VoiceTranscriptAnswer
+}
+
+/// The journal's answer about a voice note's words.
+public enum VoiceTranscriptAnswer: Sendable, Equatable {
+    case words(String)
+    /// Still transcribing when the wait ran out.
+    case transcribing
+    /// No words, and none coming from the journal: transcription is off,
+    /// it failed, the note was silent, or the request did not get through.
+    case none
 }
 
 /// Outcome of a media fetch where the caller needs to tell "gone forever"
@@ -65,6 +80,9 @@ public extension MediaService {
 
     /// Default: nothing to prefetch into.
     func prefetchPreview(mxcURL: URL) async -> Bool { true }
+
+    /// Default: no journal to ask (fakes, previews).
+    func voiceTranscript(mxcURL: URL, waitSeconds: Int) async -> VoiceTranscriptAnswer { .none }
 }
 
 public extension MediaService {

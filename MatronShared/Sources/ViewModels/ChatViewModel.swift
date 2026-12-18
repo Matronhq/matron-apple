@@ -484,13 +484,27 @@ public final class ChatViewModel {
         // whole snapshot (a decision follows its card), so they are read in
         // a walk of their own before the rows are built.
         let fold = TimelineConsentFold.read(items)
-        // Planned without the tracker rows the consent fold drops, so a card
-        // that is not on screen does not split a run of background rows.
+        // A voice note's words show in its own bubble; the bridge's copy of
+        // them is not drawn on its own.
+        let voiceFold = VoiceNoteFold.read(items)
+        var voiceLookupsWanted: [URL] = []
+        // Planned without the tracker rows the consent fold drops (or the
+        // voice-note copies), so a row that is not on screen does not split
+        // a run of background rows.
         let quiet = quietView
-            ? QuietTimeline.plan(fold.hiddenItemRows.isEmpty ? items : items.filter { !fold.hiddenItemRows.contains($0.id) })
+            ? QuietTimeline.plan(fold.hiddenItemRows.isEmpty && voiceFold.hiddenCopyRows.isEmpty
+                ? items
+                : items.filter { !fold.hiddenItemRows.contains($0.id) && !voiceFold.hiddenCopyRows.contains($0.id) })
             : nil
         quietHiddenIDs = quiet?.hidden ?? []
         for var item in items {
+            if voiceFold.hiddenCopyRows.contains(item.id) { continue }
+            if let note = item.voiceNote, case .file(let url, _, _, _, let expired, _) = item.kind {
+                let shown = voiceNoteTranscript(
+                    note, copied: voiceFold.words[item.id], url: expired ? nil : url, sentAt: item.timestamp,
+                    wanted: &voiceLookupsWanted)
+                if shown != note { item = item.withVoiceNote(shown) }
+            }
             // An item shows once, at its latest card, in its latest state —
             // never a stale "Needs you" card above the "Done" one.
             if case .itemMarker(let eventID, _) = item.kind {
@@ -635,6 +649,93 @@ public final class ChatViewModel {
         self.hasMultipleSenders = nextHasMultipleSenders
         self.rowAnchorIDsCache = nil
         recomputeWindow()
+        for url in voiceLookupsWanted { lookUpVoiceTranscript(url) }
+    }
+
+    // MARK: Voice-note words
+
+    /// What the app learnt from the journal about a voice note's words,
+    /// keyed by the note's media URL. Only asked for while the bridge's
+    /// copy of the words is not in the timeline yet (`VoiceNoteFold`).
+    enum VoiceLookup: Equatable {
+        case asking
+        case transcribing
+        case words(String)
+        case none
+    }
+
+    @ObservationIgnored private var voiceLookups: [URL: VoiceLookup] = [:]
+    /// Notes being asked about now. A handful at a time: opening an old
+    /// conversation full of voice notes must not fire a request for each.
+    @ObservationIgnored private var voiceLookupsInFlight = 0
+    static let maxVoiceLookupsInFlight = 3
+    /// How long after sending a note it reads "Transcribing…" while the
+    /// app is still asking the journal. An older note waits for the answer
+    /// silently: its words are almost always there already.
+    static let freshVoiceNoteWindow: TimeInterval = 10 * 60
+    /// How many times a note the journal is still transcribing is asked
+    /// about again, each a long poll of `voiceLookupWait` seconds.
+    static let maxVoiceLookupRounds = 6
+    static let voiceLookupWait = 20
+
+    /// The clock `voiceNoteTranscript` judges a note's age by; tests pin it.
+    @ObservationIgnored var now: () -> Date = Date.init
+
+    /// The words a voice note's bubble shows: the bridge's copy when it is
+    /// in the timeline, else the words the note carries (an expired note
+    /// keeps the journal's), else what the journal said. A note that has
+    /// none of these is added to `wanted`, to ask the journal.
+    private func voiceNoteTranscript(_ note: VoiceNoteTranscript, copied: String?, url: URL?, sentAt: Date,
+                                     wanted: inout [URL]) -> VoiceNoteTranscript {
+        if let copied { return .words(copied) }
+        if case .words = note { return note }
+        guard let url else { return .none }
+        switch voiceLookups[url] {
+        case .words(let words): return .words(words)
+        case .transcribing: return .transcribing
+        case .none?: return .none
+        case .asking: break
+        case nil: wanted.append(url)
+        }
+        return now().timeIntervalSince(sentAt) < Self.freshVoiceNoteWindow ? .transcribing : .none
+    }
+
+    /// Asks the journal for a voice note's words, waiting while it is
+    /// still transcribing, and redraws the rows when the answer changes
+    /// what the bubble says.
+    private func lookUpVoiceTranscript(_ url: URL) {
+        guard voiceLookups[url] == nil, voiceLookupsInFlight < Self.maxVoiceLookupsInFlight else { return }
+        voiceLookups[url] = .asking
+        voiceLookupsInFlight += 1
+        let media = media
+        Task { [weak self] in
+            var answer = VoiceLookup.none
+            var wait = 0
+            for _ in 0..<Self.maxVoiceLookupRounds {
+                switch await media.voiceTranscript(mxcURL: url, waitSeconds: wait) {
+                case .words(let words):
+                    answer = .words(words)
+                case .none:
+                    answer = .none
+                case .transcribing:
+                    answer = .transcribing
+                    guard let self else { return }
+                    if self.voiceLookups[url] != .transcribing {
+                        self.voiceLookups[url] = .transcribing
+                        self.applyDerivedRecompute()
+                    }
+                    wait = Self.voiceLookupWait
+                    continue
+                }
+                break
+            }
+            guard let self else { return }
+            // Still transcribing after every round: say nothing rather
+            // than "Transcribing…" for ever. The bridge's copy still lands.
+            self.voiceLookups[url] = answer == .transcribing ? VoiceLookup.none : answer
+            self.voiceLookupsInFlight -= 1
+            self.applyDerivedRecompute()
+        }
     }
 
     /// Backing memo for `rowAnchorIDs`. `@ObservationIgnored` — the set
