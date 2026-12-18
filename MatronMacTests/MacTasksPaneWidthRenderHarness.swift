@@ -41,14 +41,20 @@ final class MacTasksPaneWidthRenderHarness: XCTestCase {
             let start = split.convert(CGPoint(x: dividerX, y: y), to: nil)
             let end = split.convert(CGPoint(x: 0, y: y), to: nil)
             let middle = CGPoint(x: (start.x + end.x) / 2, y: start.y)
-            for (type, point) in [(NSEvent.EventType.leftMouseDown, start), (.leftMouseDragged, middle),
-                                  (.leftMouseDragged, end), (.leftMouseUp, end)] {
-                let event = try XCTUnwrap(NSEvent.mouseEvent(
-                    with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
-                    windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
-                    pressure: type == .leftMouseUp ? 0 : 1))
-                NSApp.postEvent(event, atStart: false)
+            func post(_ steps: [(NSEvent.EventType, CGPoint)]) throws {
+                for (type, point) in steps {
+                    let event = try XCTUnwrap(NSEvent.mouseEvent(
+                        with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                        windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1,
+                        pressure: type == .leftMouseUp ? 0 : 1))
+                    NSApp.postEvent(event, atStart: false)
+                }
             }
+            // A click on the divider that moves nothing remembers nothing.
+            try post([(.leftMouseDown, start), (.leftMouseUp, start)])
+            await MacNarrowWindowLayoutTests.spin(1)
+            XCTAssertNil(UserDefaults.standard.object(forKey: Self.shareKey), "a click is not a drag")
+            try post([(.leftMouseDown, start), (.leftMouseDragged, middle), (.leftMouseDragged, end), (.leftMouseUp, end)])
             await MacNarrowWindowLayoutTests.spin(1.5)
             dragged = split.arrangedSubviews[1].frame.width
             print("TASKSPANE opened at \(opened), mouse drag gave \(dragged), share \(String(describing: UserDefaults.standard.object(forKey: Self.shareKey)))")

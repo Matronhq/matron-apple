@@ -40,6 +40,9 @@ struct MacPaneDividerKeeper: NSViewRepresentable {
         /// A mouse-down landed on this split's divider and its button is
         /// not released yet: every resize until then is the user's drag.
         private var dragging = false
+        /// The pane's width when the drag started: a click that moves
+        /// nothing saves nothing.
+        private var widthAtDragStart: CGFloat = 0
         /// Moving the divider ourselves: neither the user's drag nor a
         /// layout to correct.
         private var applying = false
@@ -75,6 +78,7 @@ struct MacPaneDividerKeeper: NSViewRepresentable {
                 guard let self else { return event }
                 if event.type == .leftMouseDown, self.isOnDivider(event) {
                     self.dragging = true
+                    self.widthAtDragStart = self.widths()?.pane ?? 0
                     RunLoop.main.perform(inModes: [.default]) { [weak self] in
                         MainActor.assumeIsolated { self?.endDragIfReleased() }
                     }
@@ -95,12 +99,14 @@ struct MacPaneDividerKeeper: NSViewRepresentable {
             dragging = false
         }
 
-        /// Whether a mouse event in this window is on this split's divider
-        /// (its hit area is a few points wider than the line).
+        /// Whether a mouse event in this window is on this split's divider:
+        /// the split view itself takes the click (not the chat's scroller or
+        /// anything else beside the line), and it lands by the divider.
         private func isOnDivider(_ event: NSEvent) -> Bool {
-            guard let split, let window, event.window === window, split.arrangedSubviews.count == 2 else { return false }
+            guard let split, let window, event.window === window, split.arrangedSubviews.count == 2,
+                  let container = split.superview else { return false }
+            guard split.hitTest(container.convert(event.locationInWindow, from: nil)) === split else { return false }
             let point = split.convert(event.locationInWindow, from: nil)
-            guard split.bounds.contains(CGPoint(x: split.bounds.midX, y: point.y)) else { return false }
             let divider = split.arrangedSubviews[0].frame.maxX + split.dividerThickness / 2
             return abs(point.x - divider) <= 6
         }
@@ -145,8 +151,10 @@ struct MacPaneDividerKeeper: NSViewRepresentable {
             return (chat, pane, chat + pane + split.dividerThickness)
         }
 
+        /// Saves the pane's share, if the drag has moved the divider.
         private func save() {
-            guard let current = widths(), let share = keeper.share(current.pane, current.total) else { return }
+            guard let current = widths(), abs(current.pane - widthAtDragStart) >= 1,
+                  let share = keeper.share(current.pane, current.total) else { return }
             UserDefaults.standard.set(share, forKey: keeper.defaultsKey)
         }
 
