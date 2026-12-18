@@ -1247,6 +1247,13 @@ struct MacChatListView: View {
                                                             name: "notes.md", size: Int64(text.utf8.count)),
                                      fetch: { _ in .data(Data(text.utf8)) })
             }
+            // [convoID, itemID...]: that chat with its tasks pane open on
+            // the given push stack (the list when no item is named).
+            .onReceive(NotificationCenter.default.publisher(for: .matronPerfOpenChatPane)) { note in
+                guard let ids = note.object as? [String], let convoID = ids.first else { return }
+                selectedSummaryID = convoID
+                paneRoute = MacOwnedPaneRoute(owner: convoID, route: .items(path: Array(ids.dropFirst())))
+            }
             #endif
             .onDisappear {
                 viewModel.cancel()

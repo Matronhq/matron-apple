@@ -91,13 +91,44 @@ final class MacPaneSplitMeasureTests: XCTestCase {
     }
 
     /// The tasks pane sits beside the chat from a detail area just over
-    /// the two minimums, and never grows past its maximum.
+    /// the two minimums.
     func test_sideBySideFloor_isTheTwoMinimumsWithAMargin() {
         XCTAssertEqual(MacChatView.sideBySideMinWidth,
                        MacChatView.chatColumnMinWidth + MacChatView.sidePaneMinWidth + 20)
         XCTAssertLessThanOrEqual(MacChatView.sideBySideMinWidth, 760)
-        XCTAssertEqual(MacChatView.sidePaneMaxWidth, 520)
-        XCTAssertGreaterThan(MacChatView.sidePaneMaxWidth, MacChatView.sidePaneMinWidth)
+    }
+
+    /// Never dragged, the tasks pane opens at its minimum.
+    func test_tasksPaneWidth_withNothingRemembered_isTheMinimum() {
+        XCTAssertEqual(MacChatView.tasksPaneWidth(in: 1400, share: nil), MacChatView.sidePaneMinWidth)
+        XCTAssertEqual(MacChatView.tasksPaneWidth(in: 1400, share: 0), MacChatView.sidePaneMinWidth)
+        XCTAssertEqual(MacChatView.tasksPaneWidth(in: 1400, share: .nan), MacChatView.sidePaneMinWidth)
+    }
+
+    /// A remembered share comes back as the same share of the detail area,
+    /// so a full-screen window can give the pane most of its width.
+    func test_tasksPaneWidth_restoresTheRememberedShare() {
+        XCTAssertEqual(MacChatView.tasksPaneWidth(in: 1400, share: 0.5), 700)
+        XCTAssertEqual(MacChatView.tasksPaneWidth(in: 1400, share: 0.7), 980, accuracy: 0.001)
+        XCTAssertGreaterThan(MacChatView.tasksPaneWidth(in: 1400, share: 0.7), 520,
+                             "no longer capped at the old 520 pt maximum")
+    }
+
+    /// The pane always leaves the chat its minimum and never drops below
+    /// its own, whatever share was remembered on another screen.
+    func test_tasksPaneWidth_keepsBothMinimums() {
+        XCTAssertEqual(MacChatView.tasksPaneWidth(in: 1400, share: 0.99), 1400 - MacChatView.chatColumnMinWidth)
+        XCTAssertEqual(MacChatView.tasksPaneWidth(in: 800, share: 0.1), MacChatView.sidePaneMinWidth)
+        // A detail area narrower than both minimums: the pane keeps its own.
+        XCTAssertEqual(MacChatView.tasksPaneWidth(in: 600, share: 0.9), MacChatView.sidePaneMinWidth)
+    }
+
+    /// The share written after a drag reads back as the same width.
+    func test_tasksPaneShare_roundTrips() throws {
+        let share = try XCTUnwrap(MacChatView.tasksPaneShare(paneWidth: 900, containerWidth: 1500))
+        XCTAssertEqual(MacChatView.tasksPaneWidth(in: 1500, share: share), 900, accuracy: 0.001)
+        XCTAssertNil(MacChatView.tasksPaneShare(paneWidth: 0, containerWidth: 1500), "not laid out yet")
+        XCTAssertNil(MacChatView.tasksPaneShare(paneWidth: 900, containerWidth: 900), "pane alone is no split")
     }
 
     private func widthlessMeasurementsOnAppend(paneOpen: Bool) async throws -> Int {
