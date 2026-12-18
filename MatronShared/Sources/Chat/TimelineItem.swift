@@ -217,16 +217,18 @@ public enum VoiceNoteTranscript: Equatable, Sendable {
     /// The words in a bridge copy, one entry per voice note, or `nil` when
     /// `body` is not a copy. A copy made at the end of a busy turn holds
     /// every voice note queued during it, one paragraph each, in the order
-    /// they were sent. A paragraph that does not start with the prefix
-    /// (other text the bridge queued in the same turn) makes the whole body
-    /// not a copy, as does a paragraph with no words: the message then
-    /// shows on its own, as it always did, and nothing is hidden.
+    /// they were sent; each starts with the prefix. Text after a blank line
+    /// without the prefix belongs to the paragraph before it: the bridge
+    /// copies the words verbatim, and a transcript can hold a blank line.
+    /// (The bridge's merged copy carries only what the bridge injected
+    /// itself; what the user typed is in the journal already.) A paragraph
+    /// with no words makes the whole body not a copy.
     public static func copiedWords(_ body: String) -> [String]? {
         guard body.hasPrefix(copyPrefix) else { return nil }
+        let parts = body.dropFirst(copyPrefix.count).components(separatedBy: "\n\n" + copyPrefix)
         var words: [String] = []
-        for paragraph in body.components(separatedBy: "\n\n") {
-            guard paragraph.hasPrefix(copyPrefix) else { return nil }
-            let trimmed = paragraph.dropFirst(copyPrefix.count).trimmingCharacters(in: .whitespacesAndNewlines)
+        for part in parts {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
             guard !trimmed.isEmpty else { return nil }
             words.append(trimmed)
         }

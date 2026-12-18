@@ -35,14 +35,16 @@ final class VoiceNoteFoldTests: XCTestCase {
         XCTAssertEqual(VoiceNoteTranscript.copiedWords("[Voice note transcription]: Ship it."), ["Ship it."])
         XCTAssertEqual(VoiceNoteTranscript.copiedWords(
             "[Voice note transcription]: One.\n\n[Voice note transcription]: Two."), ["One.", "Two."])
+        // A blank line inside a transcript stays part of its words.
+        XCTAssertEqual(VoiceNoteTranscript.copiedWords(
+            "[Voice note transcription]: One.\n\nStill one.\n\n[Voice note transcription]: Two."),
+            ["One.\n\nStill one.", "Two."])
     }
 
     func testCopiedWordsRefusesAnythingElse() {
         XCTAssertNil(VoiceNoteTranscript.copiedWords("Ship it."))
         XCTAssertNil(VoiceNoteTranscript.copiedWords("Quoting: [Voice note transcription]: Ship it."))
         XCTAssertNil(VoiceNoteTranscript.copiedWords("[Voice note transcription]:   "))
-        // Other text queued in the same turn is not a note's words.
-        XCTAssertNil(VoiceNoteTranscript.copiedWords("[Voice note transcription]: First.\n\nOrdinary text"))
     }
 
     // MARK: Pairing

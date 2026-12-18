@@ -671,6 +671,12 @@ public final class ChatViewModel {
     @ObservationIgnored private var voiceLookups: [URL: VoiceLookup] = [:]
     /// The running lookups, so leaving the chat stops them.
     @ObservationIgnored private var voiceLookupTasks: [URL: Task<Void, Never>] = [:]
+    /// How many times each note's lookup got no answer. After
+    /// `maxUnansweredVoiceLookups` the note is given up on, until the chat
+    /// is next opened: a journal that stays out of reach is not asked
+    /// every 30 seconds for ever.
+    @ObservationIgnored private var voiceLookupsUnanswered: [URL: Int] = [:]
+    static let maxUnansweredVoiceLookups = 3
     /// Set when `stop()` cut lookups short, so the next `start()` asks again.
     @ObservationIgnored private var voiceLookupsCut = false
     /// Notes being asked about now. A handful at a time: opening an old
@@ -782,6 +788,14 @@ public final class ChatViewModel {
                 self.applyDerivedRecompute()
                 return
             }
+            let misses = self.voiceLookupsUnanswered[url, default: 0] + 1
+            self.voiceLookupsUnanswered[url] = misses
+            guard misses < Self.maxUnansweredVoiceLookups else {
+                self.voiceLookups[url] = VoiceLookup.none
+                self.voiceLookupTasks[url] = nil
+                self.applyDerivedRecompute()
+                return
+            }
             // A free slot goes to any note that waited for one.
             self.applyDerivedRecompute()
             try? await Task.sleep(nanoseconds: Self.voiceLookupRetryDelay)
@@ -795,6 +809,12 @@ public final class ChatViewModel {
     /// Stops every running lookup and forgets the ones it cut short, so
     /// the next `start()` asks about them again.
     private func cancelVoiceLookups() {
+        // Notes given up on as unanswered are asked again on the next open.
+        for (url, misses) in voiceLookupsUnanswered where misses >= Self.maxUnansweredVoiceLookups {
+            voiceLookups[url] = nil
+            voiceLookupsCut = true
+        }
+        voiceLookupsUnanswered = [:]
         guard !voiceLookupTasks.isEmpty else { return }
         for (url, task) in voiceLookupTasks {
             task.cancel()
