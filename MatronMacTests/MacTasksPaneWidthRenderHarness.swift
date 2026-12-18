@@ -29,6 +29,9 @@ final class MacTasksPaneWidthRenderHarness: XCTestCase {
 
         var dragged: CGFloat = 0
         try await withWindow { window in
+            for split in MacNarrowWindowLayoutTests.allSubviews(of: window.contentView!).compactMap({ $0 as? NSSplitView }) {
+                print("TASKSPANE split \(split.bounds.size) vertical \(split.isVertical) \(split.arrangedSubviews.map(\.frame.width))")
+            }
             let split = try XCTUnwrap(Self.paneSplit(in: window), "the chat and tasks pane split")
             split.setPosition(0, ofDividerAt: 0)
             await MacNarrowWindowLayoutTests.spin(1.5)
@@ -76,6 +79,12 @@ final class MacTasksPaneWidthRenderHarness: XCTestCase {
 
     // MARK: Window
 
+    /// A window AppKit never fits to its screen, so a CI runner's small
+    /// screen still gets a full-screen-sized window.
+    private final class UnconstrainedWindow: NSWindow {
+        override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect { frameRect }
+    }
+
     private func withWindow(_ body: (NSWindow) async throws -> Void) async throws {
         let userID = "taskspane-\(UUID().uuidString.prefix(8))"
         let session = UserSession(userID: userID, deviceID: "taskspane-device",
@@ -90,7 +99,7 @@ final class MacTasksPaneWidthRenderHarness: XCTestCase {
             for suffix in ["", "-wal", "-shm"] { try? FileManager.default.removeItem(atPath: file.path + suffix) }
         }
         try Self.seed(store, ownSender: "user:\(userID)")
-        let window = NSWindow(contentRect: NSRect(origin: CGPoint(x: 20, y: 20), size: Self.windowSize),
+        let window = UnconstrainedWindow(contentRect: NSRect(origin: CGPoint(x: 20, y: 20), size: Self.windowSize),
                               styleMask: [.titled, .resizable, .closable, .miniaturizable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         window.appearance = NSAppearance(named: .aqua)
