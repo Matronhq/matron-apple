@@ -41,6 +41,8 @@ final class VoiceNoteFoldTests: XCTestCase {
         XCTAssertNil(VoiceNoteTranscript.copiedWords("Ship it."))
         XCTAssertNil(VoiceNoteTranscript.copiedWords("Quoting: [Voice note transcription]: Ship it."))
         XCTAssertNil(VoiceNoteTranscript.copiedWords("[Voice note transcription]:   "))
+        // Other text queued in the same turn is not a note's words.
+        XCTAssertNil(VoiceNoteTranscript.copiedWords("[Voice note transcription]: First.\n\nOrdinary text"))
     }
 
     // MARK: Pairing
@@ -208,6 +210,22 @@ final class ChatViewModelVoiceNoteTests: XCTestCase {
         await waitUntil { self.messages(vm).first?.voiceNote == .words("From the journal.") }
         XCTAssertEqual(messages(vm).first?.voiceNote, .words("From the journal."))
         XCTAssertEqual(media.asked, ["blob-1", "blob-1"])
+    }
+
+    /// More fresh notes than lookup slots: each finished lookup hands its
+    /// slot on, with no new snapshot to prompt it.
+    func testNotesBeyondTheLookupLimitAreAskedWhenASlotFrees() async {
+        let fake = FakeTimelineService()
+        fake.snapshotsToEmit = [[note(1), note(2), note(3), note(4), note(5)]]
+        var answers: [String: [VoiceTranscriptAnswer]] = [:]
+        for seq in 1...5 { answers["blob-\(seq)"] = [.words("Note \(seq).")] }
+        let media = TranscriptMedia(answers)
+        let vm = ChatViewModel(roomID: "r1", timeline: fake, media: media)
+        vm.now = { Self.base.addingTimeInterval(30) }
+        let task = await vm.start()
+        await task.value
+        await waitUntil { self.messages(vm).allSatisfy { if case .words = $0.voiceNote { true } else { false } } }
+        XCTAssertEqual(messages(vm).map(\.voiceNote), (1...5).map { .words("Note \($0).") })
     }
 
     /// A fresh note reads "Transcribing…" while the journal is asked; an

@@ -655,16 +655,24 @@ public final class ChatViewModel {
     // MARK: Voice-note words
 
     /// What the app learnt from the journal about a voice note's words,
-    /// keyed by the note's media URL. Only asked for while the bridge's
+    /// keyed by the note's media URL. Asked for while the bridge's
     /// copy of the words is not in the timeline yet (`VoiceNoteFold`).
     enum VoiceLookup: Equatable {
         case asking
         case transcribing
         case words(String)
         case none
+        /// Still transcribing after every round. Says nothing, like
+        /// `none`, but a fresh note whose copy lands later is asked once
+        /// more: by then the journal has its words (`VoiceNoteFold`).
+        case timedOut
     }
 
     @ObservationIgnored private var voiceLookups: [URL: VoiceLookup] = [:]
+    /// The running lookups, so leaving the chat stops them.
+    @ObservationIgnored private var voiceLookupTasks: [URL: Task<Void, Never>] = [:]
+    /// Set when `stop()` cut lookups short, so the next `start()` asks again.
+    @ObservationIgnored private var voiceLookupsCut = false
     /// Notes being asked about now. A handful at a time: opening an old
     /// conversation full of voice notes must not fire a request for each.
     @ObservationIgnored private var voiceLookupsInFlight = 0
@@ -695,7 +703,7 @@ public final class ChatViewModel {
             // A fresh note is asked about even with a copy: the journal's
             // words confirm which copy is whose when two notes were sent
             // close together (`VoiceNoteFold`).
-            if fresh, let url, voiceLookups[url] == nil { wanted.append(url) }
+            if fresh, let url, voiceLookups[url] == nil || voiceLookups[url] == .timedOut { wanted.append(url) }
             return .words(copied)
         }
         if case .words = note { return note }
@@ -703,7 +711,7 @@ public final class ChatViewModel {
         switch voiceLookups[url] {
         case .words(let words): return .words(words)
         case .transcribing: return .transcribing
-        case .none?: return .none
+        case .none?, .timedOut: return .none
         case .asking: break
         case nil: wanted.append(url)
         }
@@ -727,26 +735,30 @@ public final class ChatViewModel {
     /// still transcribing, and redraws the rows when the answer changes
     /// what the bubble says.
     private func lookUpVoiceTranscript(_ url: URL) {
-        guard voiceLookups[url] == nil, voiceLookupsInFlight < Self.maxVoiceLookupsInFlight else { return }
+        let before = voiceLookups[url]
+        guard before == nil || before == .timedOut,
+              voiceLookupsInFlight < Self.maxVoiceLookupsInFlight else { return }
         voiceLookups[url] = .asking
         voiceLookupsInFlight += 1
         let media = media
-        Task { [weak self] in
+        voiceLookupTasks[url] = Task { [weak self] in
             var answer: VoiceLookup? = VoiceLookup.none
             var wait = 0
             for _ in 0..<Self.maxVoiceLookupRounds {
-                switch await media.voiceTranscript(mxcURL: url, waitSeconds: wait) {
+                let reply = await media.voiceTranscript(mxcURL: url, waitSeconds: wait)
+                // `stop()` has already reset this lookup.
+                guard !Task.isCancelled, let self else { return }
+                switch reply {
                 case .words(let words):
                     answer = .words(words)
                 case .none:
                     answer = VoiceLookup.none
                 case .unanswered:
-                    // Not an answer: forget the lookup after a pause, so a
-                    // later redraw asks again rather than never.
+                    // Not an answer: forget the lookup after a pause, so it
+                    // is asked again rather than never.
                     answer = nil
                 case .transcribing:
                     answer = .transcribing
-                    guard let self else { return }
                     if self.voiceLookups[url] != .transcribing {
                         self.voiceLookups[url] = .transcribing
                         self.applyDerivedRecompute()
@@ -756,18 +768,43 @@ public final class ChatViewModel {
                 }
                 break
             }
-            guard let self else { return }
+            guard !Task.isCancelled, let self else { return }
             self.voiceLookupsInFlight -= 1
-            guard let answer else {
-                try? await Task.sleep(nanoseconds: Self.voiceLookupRetryDelay)
-                self.voiceLookups[url] = nil
+            if let answer {
+                // Still transcribing after every round: say nothing rather
+                // than "Transcribing…" for ever. The bridge's copy still
+                // lands. A second time out is final.
+                self.voiceLookups[url] = answer == .transcribing
+                    ? (before == .timedOut ? VoiceLookup.none : .timedOut) : answer
+                self.voiceLookupTasks[url] = nil
+                // Redraws the bubble, and asks about any note that waited
+                // for a free slot.
+                self.applyDerivedRecompute()
                 return
             }
-            // Still transcribing after every round: say nothing rather
-            // than "Transcribing…" for ever. The bridge's copy still lands.
-            self.voiceLookups[url] = answer == .transcribing ? VoiceLookup.none : answer
+            // A free slot goes to any note that waited for one.
+            self.applyDerivedRecompute()
+            try? await Task.sleep(nanoseconds: Self.voiceLookupRetryDelay)
+            guard !Task.isCancelled else { return }
+            self.voiceLookups[url] = nil
+            self.voiceLookupTasks[url] = nil
             self.applyDerivedRecompute()
         }
+    }
+
+    /// Stops every running lookup and forgets the ones it cut short, so
+    /// the next `start()` asks about them again.
+    private func cancelVoiceLookups() {
+        guard !voiceLookupTasks.isEmpty else { return }
+        for (url, task) in voiceLookupTasks {
+            task.cancel()
+            if voiceLookups[url] == .asking || voiceLookups[url] == .transcribing {
+                voiceLookups[url] = nil
+            }
+        }
+        voiceLookupTasks = [:]
+        voiceLookupsInFlight = 0
+        voiceLookupsCut = true
     }
 
     /// Backing memo for `rowAnchorIDs`. `@ObservationIgnored` — the set
@@ -2145,6 +2182,12 @@ public final class ChatViewModel {
         // clears that cache) the meters correctly start blank instead of
         // presenting pre-wipe usage as current.
         sessionStatus = nil
+        // Lookups the last `stop()` cut short: an unchanged first snapshot
+        // skips the recompute that would ask again.
+        if voiceLookupsCut {
+            voiceLookupsCut = false
+            applyDerivedRecompute()
+        }
         let timeline = self.timeline
         // Box wrapping a single-shot CheckedContinuation. The observation
         // Task resumes it on the first snapshot processed (or on stream
@@ -2278,6 +2321,7 @@ public final class ChatViewModel {
         historyRefillTask = nil
         focusTask?.cancel()
         focusTask = nil
+        cancelVoiceLookups()
         // Leaving the room drops any parked jump, whoever owns it: a
         // target parked before this view's first snapshot must not fire
         // on the room's next open, days later.
