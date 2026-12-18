@@ -8,16 +8,16 @@ import AppKit
 /// this finds the `NSSplitView` behind it and owns the divider's position:
 ///
 /// - While the user drags this split's divider (from a mouse-down on the
-///   divider until the button is released), the pane's share of the split
-///   is saved on every step and once more when the drag ends.
+///   divider until the button is released), the divider is left alone,
+///   and when the drag ends the pane's share of the split is saved if the
+///   drag moved it.
 /// - Any other resize (the split's first layouts, the window resizing,
 ///   the sidebar's divider moving) puts the divider back at the remembered
 ///   share. Only a drag ever changes what is remembered, and a layout pass
 ///   that lands after the first one cannot leave the pane at the wrong width.
 ///
 /// The share goes straight to `UserDefaults`, never through an observed
-/// value: a drag writes it on every step, and an observed value would
-/// rebuild the chat beside the pane each time.
+/// value, which would rebuild the chat beside the pane when it changes.
 struct MacPaneDividerKeeper: NSViewRepresentable {
     let defaultsKey: String
     /// The pane width for a split this wide and a remembered share
@@ -151,7 +151,7 @@ struct MacPaneDividerKeeper: NSViewRepresentable {
             return (chat, pane, chat + pane + split.dividerThickness)
         }
 
-        /// Saves the pane's share, if the drag has moved the divider.
+        /// Saves the pane's share, if the drag moved the divider.
         private func save() {
             guard let current = widths(), abs(current.pane - widthAtDragStart) >= 1,
                   let share = keeper.share(current.pane, current.total) else { return }
@@ -172,8 +172,8 @@ struct MacPaneDividerKeeper: NSViewRepresentable {
 
         private func splitResized() {
             guard !applying else { return }
+            // During a drag the divider is the user's: saved once it ends.
             guard dragging else { return applyRemembered() }
-            save()
         }
     }
 }

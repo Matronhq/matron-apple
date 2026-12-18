@@ -54,6 +54,10 @@ final class MacTasksPaneWidthRenderHarness: XCTestCase {
             try post([(.leftMouseDown, start), (.leftMouseUp, start)])
             await MacNarrowWindowLayoutTests.spin(1)
             XCTAssertNil(UserDefaults.standard.object(forKey: Self.shareKey), "a click is not a drag")
+            // Nor does a drag that comes back to where it started.
+            try post([(.leftMouseDown, start), (.leftMouseDragged, middle), (.leftMouseDragged, start), (.leftMouseUp, start)])
+            await MacNarrowWindowLayoutTests.spin(1)
+            XCTAssertNil(UserDefaults.standard.object(forKey: Self.shareKey), "a drag back to the start moves nothing")
             try post([(.leftMouseDown, start), (.leftMouseDragged, middle), (.leftMouseDragged, end), (.leftMouseUp, end)])
             await MacNarrowWindowLayoutTests.spin(1.5)
             dragged = split.arrangedSubviews[1].frame.width
