@@ -33,18 +33,31 @@ final class MacTasksPaneWidthRenderHarness: XCTestCase {
                 print("TASKSPANE split \(split.bounds.size) vertical \(split.isVertical) \(split.arrangedSubviews.map(\.frame.width))")
             }
             let split = try XCTUnwrap(Self.paneSplit(in: window), "the chat and tasks pane split")
+            // As the user's drag: a programmatic move is otherwise put back.
+            MacPaneDividerKeeper.treatsProgrammaticMovesAsDrags = true
             split.setPosition(0, ofDividerAt: 0)
+            MacPaneDividerKeeper.treatsProgrammaticMovesAsDrags = false
             await MacNarrowWindowLayoutTests.spin(1.5)
             dragged = split.arrangedSubviews[1].frame.width
             print("TASKSPANE dragged pane width \(dragged) of \(split.bounds.width)")
             try XCTUnwrap(Self.capture(window, outlining: split.arrangedSubviews[1]))
                 .write(to: URL(fileURLWithPath: "\(path)/dragged.png"))
+            // A window resize is not a drag: what is remembered stays put.
+            let remembered = UserDefaults.standard.object(forKey: Self.shareKey) as? Double
+            window.setContentSize(NSSize(width: 1300, height: Self.windowSize.height))
+            await MacNarrowWindowLayoutTests.spin(1)
+            window.setContentSize(Self.windowSize)
+            await MacNarrowWindowLayoutTests.spin(1)
+            XCTAssertEqual(UserDefaults.standard.object(forKey: Self.shareKey) as? Double, remembered)
+            print("TASKSPANE after window resize \(split.arrangedSubviews[1].frame.width)")
+            XCTAssertEqual(split.arrangedSubviews[1].frame.width, dragged, accuracy: 2)
         }
         // A new window, as after a relaunch: the pane opens where it was left.
         try await withWindow { window in
             let split = try XCTUnwrap(Self.paneSplit(in: window))
             let reopened = split.arrangedSubviews[1].frame.width
             print("TASKSPANE reopened pane width \(reopened)")
+            XCTAssertEqual(reopened, dragged, accuracy: 2, "the pane reopens at the width it was dragged to")
             try XCTUnwrap(Self.capture(window, outlining: split.arrangedSubviews[1]))
                 .write(to: URL(fileURLWithPath: "\(path)/reopened.png"))
         }

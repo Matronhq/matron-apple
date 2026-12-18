@@ -5,10 +5,14 @@ import AppKit
 ///
 /// Put it in the background of the split's LAST pane. `HSplitView` opens
 /// at a split of its own choosing and ignores its panes' ideal widths, so
-/// this finds the `NSSplitView` behind it, moves the divider to the
-/// remembered width once the split has laid out, and from then on saves the
-/// pane's share of the split whenever the user drags the divider or the
-/// window resizes.
+/// this finds the `NSSplitView` behind it and owns the divider's position:
+///
+/// - When the user drags this split's divider, the pane's share of the
+///   split is saved.
+/// - Any other resize (the split's first layouts, the window resizing,
+///   the sidebar's divider moving) puts the divider back at the remembered
+///   share. Only a drag ever changes what is remembered, and a layout pass
+///   that lands after the first one cannot leave the pane at the wrong width.
 ///
 /// The share goes straight to `UserDefaults`, never through an observed
 /// value: a drag writes it on every step, and an observed value would
@@ -27,14 +31,18 @@ struct MacPaneDividerKeeper: NSViewRepresentable {
 
     static func dismantleNSView(_ view: KeeperView, coordinator: ()) { view.stop() }
 
+    #if DEBUG
+    /// Render harnesses move the divider with `setPosition`, which no
+    /// mouse event backs: set this to count such moves as the user's drags.
+    @MainActor static var treatsProgrammaticMovesAsDrags = false
+    #endif
+
     final class KeeperView: NSView {
         var keeper: MacPaneDividerKeeper
         private weak var split: NSSplitView?
         private var observer: NSObjectProtocol?
-        /// The remembered width has been put back; until then a resize is
-        /// the split's own opening layout and is not saved.
-        private var restored = false
-        /// Moving the divider ourselves: not the user's choice, not saved.
+        /// Moving the divider ourselves: neither the user's drag nor a
+        /// layout to correct.
         private var applying = false
 
         init(keeper: MacPaneDividerKeeper) {
@@ -57,7 +65,7 @@ struct MacPaneDividerKeeper: NSViewRepresentable {
             ) { [weak self] _ in
                 MainActor.assumeIsolated { self?.splitResized() }
             }
-            DispatchQueue.main.async { [weak self] in self?.restoreIfLaidOut() }
+            DispatchQueue.main.async { [weak self] in self?.applyRemembered() }
         }
 
         func stop() {
@@ -90,9 +98,25 @@ struct MacPaneDividerKeeper: NSViewRepresentable {
             return (chat, pane, chat + pane + split.dividerThickness)
         }
 
-        private func restoreIfLaidOut() {
-            guard !restored, let split, let current = widths() else { return }
-            restored = true
+        /// Whether this resize is the user dragging THIS split's divider:
+        /// a mouse drag whose pointer is on the divider, outside a window
+        /// resize. A sidebar divider drag or a window resize is not one.
+        private func isUserDrag() -> Bool {
+            #if DEBUG
+            if MacPaneDividerKeeper.treatsProgrammaticMovesAsDrags { return true }
+            #endif
+            guard let split, let window, !window.inLiveResize,
+                  let event = NSApp.currentEvent, event.type == .leftMouseDragged,
+                  event.window === window, split.arrangedSubviews.count == 2 else { return false }
+            let x = split.convert(event.locationInWindow, from: nil).x
+            let divider = split.arrangedSubviews[0].frame.maxX + split.dividerThickness / 2
+            return abs(x - divider) <= 12
+        }
+
+        /// Puts the divider at the remembered share of the split's current
+        /// width (the default width when nothing is remembered).
+        private func applyRemembered() {
+            guard let split, let current = widths() else { return }
             let remembered = UserDefaults.standard.object(forKey: keeper.defaultsKey) as? Double
             let target = keeper.paneWidth(current.total, remembered)
             guard abs(target - current.pane) >= 1 else { return }
@@ -102,9 +126,9 @@ struct MacPaneDividerKeeper: NSViewRepresentable {
         }
 
         private func splitResized() {
-            guard restored else { return restoreIfLaidOut() }
-            guard !applying, let current = widths(),
-                  let share = keeper.share(current.pane, current.total) else { return }
+            guard !applying else { return }
+            guard isUserDrag() else { return applyRemembered() }
+            guard let current = widths(), let share = keeper.share(current.pane, current.total) else { return }
             UserDefaults.standard.set(share, forKey: keeper.defaultsKey)
         }
     }
