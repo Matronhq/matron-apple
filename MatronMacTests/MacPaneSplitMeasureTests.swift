@@ -98,11 +98,13 @@ final class MacPaneSplitMeasureTests: XCTestCase {
         XCTAssertLessThanOrEqual(MacChatView.sideBySideMinWidth, 760)
     }
 
-    /// Never dragged, the tasks pane opens at its minimum.
-    func test_tasksPaneWidth_withNothingRemembered_isTheMinimum() {
-        XCTAssertEqual(MacChatView.tasksPaneWidth(in: 1400, share: nil), MacChatView.sidePaneMinWidth)
-        XCTAssertEqual(MacChatView.tasksPaneWidth(in: 1400, share: 0), MacChatView.sidePaneMinWidth)
-        XCTAssertEqual(MacChatView.tasksPaneWidth(in: 1400, share: .nan), MacChatView.sidePaneMinWidth)
+    /// Never dragged, the tasks pane opens at the width it always had,
+    /// leaving the chat its minimum in a smaller window.
+    func test_tasksPaneWidth_withNothingRemembered_isTheDefault() {
+        XCTAssertEqual(MacChatView.tasksPaneWidth(in: 1400, share: nil), MacChatView.tasksPaneDefaultWidth)
+        XCTAssertEqual(MacChatView.tasksPaneWidth(in: 1400, share: 0), MacChatView.tasksPaneDefaultWidth)
+        XCTAssertEqual(MacChatView.tasksPaneWidth(in: 1400, share: .nan), MacChatView.tasksPaneDefaultWidth)
+        XCTAssertEqual(MacChatView.tasksPaneWidth(in: 800, share: nil), 800 - MacChatView.chatColumnMinWidth)
     }
 
     /// A remembered share comes back as the same share of the detail area,

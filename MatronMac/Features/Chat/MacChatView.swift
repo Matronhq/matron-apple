@@ -467,31 +467,26 @@ struct MacChatView: View {
     /// its proportion when the window is resized or the app opens on
     /// another screen.
     static let tasksPaneShareKey = "macTasksPaneWidthShare"
-    private static let paneSplitSpace = "macChatPaneSplit"
+    /// The tasks pane's width until the divider is first dragged: what the
+    /// pane opened at before it could be dragged wider.
+    static let tasksPaneDefaultWidth: CGFloat = 520
 
     /// The tasks pane's width in a detail area `containerWidth` wide, for a
     /// remembered `share` of it (`nil`: never dragged). The pane can take
     /// everything but the chat column's minimum; it never goes below its
     /// own minimum.
     static func tasksPaneWidth(in containerWidth: CGFloat, share: Double?) -> CGFloat {
-        guard let share, share.isFinite, share > 0 else { return sidePaneMinWidth }
         let widest = max(sidePaneMinWidth, containerWidth - chatColumnMinWidth)
+        guard let share, share.isFinite, share > 0 else { return min(tasksPaneDefaultWidth, widest) }
         return min(max(containerWidth * CGFloat(share), sidePaneMinWidth), widest)
     }
 
     /// The share of the detail area to remember for a pane `paneWidth`
-    /// wide whose trailing edge is at `containerWidth` (the pane is the
-    /// split's last child). `nil` while the split has not laid out yet.
+    /// wide in a split `containerWidth` wide. `nil` while the split has
+    /// not laid out yet.
     static func tasksPaneShare(paneWidth: CGFloat, containerWidth: CGFloat) -> Double? {
         guard paneWidth > 0, containerWidth > paneWidth else { return nil }
         return Double(paneWidth / containerWidth)
-    }
-
-    /// The remembered share, read once per layout. Deliberately not an
-    /// `@AppStorage`: the pane writes it on every step of a divider drag,
-    /// and an observed value would rebuild the whole chat on each one.
-    private static var rememberedTasksPaneShare: Double? {
-        UserDefaults.standard.object(forKey: tasksPaneShareKey) as? Double
     }
 
     var body: some View {
@@ -557,12 +552,10 @@ struct MacChatView: View {
                 // column alone, then moved it into this split — a different
                 // structural position, so the whole transcript was torn down
                 // and built a second time.
-                let paneWidth = Self.tasksPaneWidth(in: geo.size.width, share: Self.rememberedTasksPaneShare)
                 HSplitView {
                     chatColumn
                         .splitPaneFrame(minWidth: Self.chatColumnMinWidth,
-                                        idealWidth: max(Self.chatColumnMinWidth, geo.size.width - paneWidth),
-                                        height: geo.size.height)
+                                        idealWidth: Self.chatColumnIdealWidth(in: geo.size.width), height: geo.size.height)
                     Group {
                         if let itemsVM {
                             MacItemsPane(
@@ -577,19 +570,14 @@ struct MacChatView: View {
                     // No maximum: the divider can give the pane all but
                     // the chat column's minimum, for reading a long item
                     // in a full-screen window.
-                    .splitPaneFrame(minWidth: Self.sidePaneMinWidth, idealWidth: paneWidth, height: geo.size.height)
-                    // Remember where the divider was left. The pane's
-                    // frame in the split's own space gives the pane width
-                    // and the container width (its trailing edge) from one
-                    // reading, so a window resize never pairs a new width
-                    // with an old one.
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .named(Self.paneSplitSpace)) } action: { frame in
-                        guard let share = Self.tasksPaneShare(paneWidth: frame.width, containerWidth: frame.maxX)
-                        else { return }
-                        UserDefaults.standard.set(share, forKey: Self.tasksPaneShareKey)
-                    }
+                    .splitPaneFrame(minWidth: Self.sidePaneMinWidth, idealWidth: Self.sidePaneMinWidth, height: geo.size.height)
+                    // HSplitView opens at its own split and ignores the
+                    // ideal widths, so the divider is put back where it was
+                    // left, and remembered, on the split view itself.
+                    .background(MacPaneDividerKeeper(defaultsKey: Self.tasksPaneShareKey,
+                                                     paneWidth: Self.tasksPaneWidth(in:share:),
+                                                     share: Self.tasksPaneShare(paneWidth:containerWidth:)))
                 }
-                .coordinateSpace(.named(Self.paneSplitSpace))
             } else if showItemsPane, let itemsVM, let session {
                 MacItemsPane(
                     viewModel: itemsVM, session: session, state: itemsPaneState, showsBackChevron: true,
