@@ -95,6 +95,16 @@ public final class JournalMediaService: MediaService, @unchecked Sendable {
 
     static func previewCacheKey(_ blobRef: String) -> String { "\(blobRef)#preview" }
 
+    public func voiceTranscript(mxcURL: URL, waitSeconds: Int) async -> VoiceTranscriptAnswer {
+        guard let blobRef = Self.blobRef(for: mxcURL, serverURL: api.serverURL) else { return .none }
+        switch try? await api.mediaTranscriptStatus(blobRef: blobRef, waitSeconds: waitSeconds) {
+        case .done(let words)?: return .words(words)
+        case .pending?: return .transcribing
+        case .unavailable?: return .none
+        case .unanswered?, nil: return .unanswered
+        }
+    }
+
     /// Extracts the blob reference from a URL of the form
     /// `serverURL/media/<ref>`: the same scheme, host and port as the
     /// server, under the server's own path. A journal served under a path

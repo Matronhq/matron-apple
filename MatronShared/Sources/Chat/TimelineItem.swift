@@ -27,6 +27,10 @@ public struct TimelineItem: Identifiable, Equatable, Sendable {
     /// Empty on the user's own rows, on notices, and on replies from a
     /// bridge too old to send it.
     public let turnCauses: [TurnCause]
+    /// Set on the user's own voice notes only (an audio `.file` they
+    /// recorded, not an audio file they picked): what the bubble shows
+    /// under the player. `nil` on every other row.
+    public let voiceNote: VoiceNoteTranscript?
 
     public enum Kind: Equatable, Sendable {
         case text(body: String, formattedHTML: String?)
@@ -151,7 +155,8 @@ public struct TimelineItem: Identifiable, Equatable, Sendable {
         isOwn: Bool,
         sendState: SendState = .sent,
         inReplyToEventID: String? = nil,
-        turnCauses: [TurnCause] = []
+        turnCauses: [TurnCause] = [],
+        voiceNote: VoiceNoteTranscript? = nil
     ) {
         self.id = id
         self.sender = sender
@@ -161,6 +166,14 @@ public struct TimelineItem: Identifiable, Equatable, Sendable {
         self.sendState = sendState
         self.inReplyToEventID = inReplyToEventID
         self.turnCauses = turnCauses
+        self.voiceNote = voiceNote
+    }
+
+    /// The same row with its voice-note words replaced.
+    public func withVoiceNote(_ voiceNote: VoiceNoteTranscript?) -> TimelineItem {
+        TimelineItem(id: id, sender: sender, timestamp: timestamp, kind: kind, isOwn: isOwn,
+                     sendState: sendState, inReplyToEventID: inReplyToEventID,
+                     turnCauses: turnCauses, voiceNote: voiceNote)
     }
 
     /// True for the mid-turn streaming-reply placeholder row
@@ -180,5 +193,45 @@ public struct TimelineItem: Identifiable, Equatable, Sendable {
     /// render-side twin of the same bug, Cursor Bugbot on PR #141).
     public var isEphemeralStreamingPlaceholder: Bool {
         id.hasPrefix("eph:")
+    }
+}
+
+/// What a voice note's bubble says under its player.
+///
+/// The words reach the app two ways. The bridge copies them into the
+/// conversation as its own message, "[Voice note transcription]: <words>",
+/// once they reach the agent; the app folds that copy into the note's
+/// bubble (`VoiceNoteFold`) rather than drawing it on its own. Before the
+/// copy lands (the agent is busy, say) the app asks the journal for the
+/// words it transcribed at upload.
+public enum VoiceNoteTranscript: Equatable, Sendable {
+    /// No words known, and nothing says they are coming: just the player.
+    case none
+    /// The journal is still transcribing it.
+    case transcribing
+    case words(String)
+
+    /// What the bridge writes before a voice note's words in its copy.
+    public static let copyPrefix = "[Voice note transcription]:"
+
+    /// The words in a bridge copy, one entry per voice note, or `nil` when
+    /// `body` is not a copy. A copy made at the end of a busy turn holds
+    /// every voice note queued during it, one paragraph each, in the order
+    /// they were sent; each starts with the prefix. Text after a blank line
+    /// without the prefix belongs to the paragraph before it: the bridge
+    /// copies the words verbatim, and a transcript can hold a blank line.
+    /// (The bridge's merged copy carries only what the bridge injected
+    /// itself; what the user typed is in the journal already.) A paragraph
+    /// with no words makes the whole body not a copy.
+    public static func copiedWords(_ body: String) -> [String]? {
+        guard body.hasPrefix(copyPrefix) else { return nil }
+        let parts = body.dropFirst(copyPrefix.count).components(separatedBy: "\n\n" + copyPrefix)
+        var words: [String] = []
+        for part in parts {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            words.append(trimmed)
+        }
+        return words
     }
 }

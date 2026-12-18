@@ -25,6 +25,7 @@ public enum JournalTimelineMapper {
         let kind: TimelineItem.Kind
         var inReplyTo: String?
         var turnCauses: [TurnCause] = []
+        var voiceNote: VoiceNoteTranscript?
 
         switch event.type {
         case JournalEventType.readMarker, JournalEventType.edit,
@@ -238,6 +239,7 @@ public enum JournalTimelineMapper {
                 kind = .file(url: url, filename: payload["name"] as? String ?? "file",
                              caption: caption, sizeBytes: size, expired: expired,
                              contentType: payload["content_type"] as? String)
+                voiceNote = voiceNoteTranscript(payload: payload, isOwn: event.sender == ownSender)
             }
 
         default:
@@ -252,8 +254,26 @@ public enum JournalTimelineMapper {
             isOwn: event.sender == ownSender,
             sendState: .sent,
             inReplyToEventID: inReplyTo,
-            turnCauses: turnCauses
+            turnCauses: turnCauses,
+            voiceNote: voiceNote
         )
+    }
+
+    /// A voice note is audio the user sent from the composer's recorder:
+    /// an audio file of their own that was not picked as a file
+    /// (`as_file`), which the bridge transcribes for the agent. Its words
+    /// start unknown (`VoiceNoteFold` and the journal fill them in), except
+    /// once the journal has deleted the audio: it keeps its own transcript
+    /// on the event then (`transcript`, `transcript_by: "journal"`).
+    static func voiceNoteTranscript(payload: [String: Any], isOwn: Bool) -> VoiceNoteTranscript? {
+        guard isOwn, (payload["content_type"] as? String)?.lowercased().hasPrefix("audio/") == true,
+              payload["as_file"] as? Bool != true
+        else { return nil }
+        if let words = (payload["transcript"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !words.isEmpty {
+            return .words(words)
+        }
+        return VoiceNoteTranscript.none
     }
 
     /// The journal server's tool-log TTL (docs/protocol.md Retention).

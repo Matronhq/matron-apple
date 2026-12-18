@@ -24,6 +24,9 @@ import MatronModels
 /// full body size — same treatment as `AttachmentImage`.
 public struct AttachmentFile: View {
     let filename: String
+    /// What the chip calls the file, when not its name: "Voice note" for
+    /// a recording, whose file name says nothing.
+    let title: String?
     let sizeBytes: Int64?
     let contentType: String?
     let poster: Image?
@@ -35,6 +38,7 @@ public struct AttachmentFile: View {
 
     public init(
         filename: String,
+        title: String? = nil,
         sizeBytes: Int64?,
         contentType: String? = nil,
         poster: Image? = nil,
@@ -45,6 +49,7 @@ public struct AttachmentFile: View {
         dragItem: (() -> NSItemProvider)? = nil
     ) {
         self.filename = filename
+        self.title = title
         self.sizeBytes = sizeBytes
         self.contentType = contentType
         self.poster = poster
@@ -71,7 +76,10 @@ public struct AttachmentFile: View {
     private var play: (() -> Void)? { isExpired || playback == nil ? nil : onTap }
 
     private var iconName: String {
-        guard let playback else { return "doc" }
+        guard let playback else {
+            // iOS plays nothing in place, but a recording still looks like one.
+            return contentType?.lowercased().hasPrefix("audio/") == true ? "waveform" : "doc"
+        }
         return playback.isVideo ? "play.rectangle.fill" : "play.circle.fill"
     }
 
@@ -144,7 +152,7 @@ public struct AttachmentFile: View {
             }
             .frame(width: 32, height: 32)
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: AttachmentOpenPolicy.visibleFilename(filename)).font(.callout).lineLimit(1)
+                Text(verbatim: title ?? AttachmentOpenPolicy.visibleFilename(filename)).font(.callout).lineLimit(1)
                     // Middle, so a long name keeps its extension.
                     .truncationMode(.middle)
                     .foregroundStyle(isExpired ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
