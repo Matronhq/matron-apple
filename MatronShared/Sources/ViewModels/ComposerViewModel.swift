@@ -81,7 +81,19 @@ public final class ComposerViewModel {
     /// simply "is there text".
     public var canSend: Bool {
         !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !stagedAttachments.isEmpty
+            || !quotes.isEmpty
     }
+
+    /// Where this chat's quotes wait (reply with a quote). The app's one
+    /// store unless a test gives its own.
+    public var quoteStore: ChatQuoteStore = .shared
+
+    /// The quotes waiting above the message bar, oldest first. A send puts
+    /// them in front of the typed text (`ChatQuote.join`).
+    public var quotes: [ChatQuote] { quoteStore.quotes(in: roomID) }
+
+    /// Removes one quote (its chip's ✕).
+    public func removeQuote(_ quote: ChatQuote) { quoteStore.remove(quote) }
 
     /// Mac slash palette is also openable via `⌘K`; iOS toggles purely via `/` typing.
     public var palettePinnedOpen: Bool = false
@@ -463,6 +475,12 @@ public final class ComposerViewModel {
     private func sendComposer(leading: StagedAttachment?) async -> ComposerSendFailure? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = (leading.map { [$0] } ?? []) + stagedAttachments
+        // The waiting quotes go in front of the typed text, and on the
+        // caption when files go with it. A voice note never carries them:
+        // its chips stay for the next typed message, as does a slash
+        // command's.
+        let quoted = leading == nil ? quoteStore.send(trimmed, in: roomID) : QuotedSend(text: trimmed, sent: [])
+        let outgoing = quoted.text
         sendsInFlight += 1
         defer { sendsInFlight -= 1 }
 
@@ -477,10 +495,11 @@ public final class ComposerViewModel {
 
         do {
             if attachments.isEmpty {
-                try await timeline.sendText(trimmed)
+                try await timeline.sendText(outgoing)
             } else {
-                try await sendAttachments(attachments, caption: trimmed)
+                try await sendAttachments(attachments, caption: outgoing)
             }
+            quoteStore.clear(quoted.sent, in: roomID)
             // Record the sent line for Up/Down recall. `record` also ends
             // any in-progress walk. An empty caption isn't a sent line.
             if !trimmed.isEmpty { history.record(trimmed, room: roomID) }
@@ -497,6 +516,8 @@ public final class ComposerViewModel {
             // If the caption's own attachment made it, the text HAS been
             // delivered — restoring it would leave the user staring at
             // words they already sent, and re-sending would duplicate them.
+            // The quotes rode on the caption: delivered with it, they go.
+            if failure.captionDelivered { quoteStore.clear(quoted.sent, in: roomID) }
             if !handBack(failure.unsent, text: failure.captionDelivered ? "" : pending) {
                 stagedAttachments = failure.unsent + stagedAttachments
                 if !failure.captionDelivered { restoreInput(pending) }
