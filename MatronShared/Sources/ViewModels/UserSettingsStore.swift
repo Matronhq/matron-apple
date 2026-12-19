@@ -18,6 +18,12 @@ public final class UserSettingsStore {
 
     /// `nil` until the first `GET /settings` answers.
     public private(set) var settings: UserSettings?
+    /// The journal's latest word (a read, a live frame or a write's
+    /// answer), as opposed to `settings`, which also shows writes still on
+    /// their way. A failed write goes back to this, not to what the screen
+    /// showed when it started: that may have been another write that fails
+    /// too.
+    private var confirmed: UserSettings?
     /// `nil` until the journal answers; `false` once `GET /settings` 404s —
     /// a journal predating the route, where the settings screens hide the
     /// switch.
@@ -163,6 +169,7 @@ public final class UserSettingsStore {
             isSupported = true
             errorMessage = nil
             settings = answer
+            confirmed = answer
         } catch JournalAPIError.notFound {
             guard isCurrent(since: start) else {
                 Self.logger.debug("dropping a GET /settings 404 superseded by a newer answer")
@@ -209,8 +216,9 @@ public final class UserSettingsStore {
         }
     }
 
-    /// Shows `shown` at once, then sends it; a failure puts back `before`
-    /// and says why in `error`, unless a newer word has landed meanwhile.
+    /// Shows `shown` at once, then sends it; a failure puts back the
+    /// journal's latest word (`confirmed`, else `before`) and says why in
+    /// `error`, unless a newer word has landed meanwhile.
     private func write(_ shown: UserSettings, before: UserSettings,
                        error errorKey: ReferenceWritableKeyPath<UserSettingsStore, String?>,
                        _ send: (any UserSettingsProviding) async throws -> UserSettings) async {
@@ -225,6 +233,7 @@ public final class UserSettingsStore {
         do {
             let answer = try await send(api)
             isSupported = true
+            confirmed = answer
             self[keyPath: errorKey] = nil
             // A newer write or frame landed meanwhile: it is the user's or
             // the journal's latest word, so this answer does not override it.
@@ -234,7 +243,7 @@ public final class UserSettingsStore {
             self[keyPath: errorKey] = "Couldn't save the setting — \(error.localizedDescription)"
             Self.logger.warning("PATCH /settings failed: \(error.localizedDescription, privacy: .public)")
             guard epoch == writeEpoch else { return }
-            settings = before
+            settings = confirmed ?? before
         }
     }
 
@@ -244,6 +253,7 @@ public final class UserSettingsStore {
 
     private func applyLive(_ settings: UserSettings) {
         self.settings = settings
+        confirmed = settings
         epoch += 1
         isSupported = true
         // The journal's word is in: a failed write's message is stale now.

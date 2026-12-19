@@ -761,10 +761,13 @@ struct ChatView: View {
         }
         // The Coordinator's root chat starts where the display mode says:
         // quiet in Quiet, everything otherwise. A jump that needs a folded
-        // row shows everything until the chat next appears or the mode
-        // changes. Every other chat shows everything.
-        .onAppear { viewModel.quietView = isCoordinatorRootChat && coordinatorStartsQuiet }
+        // row shows everything until the display mode changes. Every other
+        // chat shows everything.
+        .onAppear {
+            viewModel.quietView = isCoordinatorRootChat && coordinatorStartsQuiet && !viewModel.leftQuietForJump
+        }
         .onChange(of: coordinatorStartsQuiet) { _, quiet in
+            viewModel.forgetQuietJump()
             viewModel.quietView = isCoordinatorRootChat && quiet
         }
         .toolbar {

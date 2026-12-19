@@ -356,6 +356,9 @@ public final class ChatViewModel {
         }
         if let seq = parkedSeq {
             pendingChatSearchFocusSeq = nil
+            // The quiet view may have been turned on after the jump was
+            // parked (the Coordinator starting quiet): check the fold again.
+            if let owner = focusOwner { revealIfFolded(seq: seq, owner: owner) }
             Task { @MainActor [weak self] in await self?.focus(seq: seq) }
         }
     }
@@ -451,11 +454,21 @@ public final class ChatViewModel {
     @ObservationIgnored private var quietHiddenIDs: Set<String> = []
 
     /// Leaves the quiet view for a jump that needs a folded or unloaded
-    /// row. Nothing is saved: the Coordinator chat starts quiet again the
-    /// next time it appears, if the display mode says so.
+    /// row, and remembers it (`leftQuietForJump`), so the chat coming back
+    /// (from the milestone it opened, say) does not fold that row again.
+    /// Nothing is saved: a new display mode, or a new launch, starts from
+    /// the mode again.
     private func showEverything() {
         quietView = false
+        leftQuietForJump = true
     }
+
+    /// Whether a jump left the quiet view (`showEverything`). The views
+    /// that set `quietView` leave it off while this holds.
+    public private(set) var leftQuietForJump = false
+
+    /// A new display mode: the next view starts from the mode again.
+    public func forgetQuietJump() { leftQuietForJump = false }
 
     private func applyDerivedRecompute() {
         // Single pass over items so a 1000-item room doesn't walk
@@ -1421,19 +1434,24 @@ public final class ChatViewModel {
         // is always folded; a search match not loaded yet (or parked before
         // the first snapshot) may be. A loaded row that no view draws (an
         // item card's text mirror) leaves the view as it is.
-        if quietView {
-            let id = String(seq)
-            let notLoaded = !hasReceivedFirstSnapshot || !items.contains { $0.id == id }
-            if owner == .milestone || quietHiddenIDs.contains(id) || (owner == .search && notLoaded) {
-                showEverything()
-            }
-        }
+        revealIfFolded(seq: seq, owner: owner)
         focusOwner = owner
         if hasReceivedFirstSnapshot, observationTask != nil {
             pendingChatSearchFocusSeq = nil
             await focus(seq: seq)
         } else {
             pendingChatSearchFocusSeq = seq
+        }
+    }
+
+    /// Leaves the quiet view when `seq` is folded away in it (or may be, not
+    /// loaded yet), so a jump lands on it.
+    private func revealIfFolded(seq: Int64, owner: FocusOwner) {
+        guard quietView else { return }
+        let id = String(seq)
+        let notLoaded = !hasReceivedFirstSnapshot || !items.contains { $0.id == id }
+        if owner == .milestone || quietHiddenIDs.contains(id) || (owner == .search && notLoaded) {
+            showEverything()
         }
     }
 

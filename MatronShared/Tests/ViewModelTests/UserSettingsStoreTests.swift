@@ -68,7 +68,13 @@ private final class FakeUserSettingsAPI: UserSettingsProviding, @unchecked Senda
     }
 
     func updateUserSettings(displayMode: DisplayMode) async throws -> UserSettings {
-        lock.withLock { _displayModePatches.append(displayMode) }
+        let gate = lock.withLock { () -> AsyncStream<Void>? in
+            _displayModePatches.append(displayMode)
+            let gate = _patchGate
+            _patchGate = nil
+            return gate
+        }
+        if let gate { for await _ in gate { break } }
         if let patchError { throw patchError }
         return lock.withLock {
             _stored.displayMode = displayMode
@@ -338,6 +344,26 @@ final class UserSettingsStoreTests: XCTestCase {
         XCTAssertNil(store.displayModeErrorMessage)
         await store.setDisplayMode(.standard)
         XCTAssertEqual(api.displayModePatches, [.standard], "no write for the value already shown")
+    }
+
+    /// Two choices made while the first is still saving, and both fail:
+    /// the journal's own value comes back, not the first unsaved choice.
+    func testOverlappingFailedWritesPutBackTheJournalsValue() async {
+        let api = FakeUserSettingsAPI(stored: UserSettings(displayMode: .quiet))
+        let store = makeStore(api)
+        await store.refresh()
+        api.patchError = JournalAPIError.transport("offline")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        api.patchGate = gate
+        let first = Task { await store.setDisplayMode(.standard) }
+        await eventually("first write sent") { api.displayModePatches.count == 1 }
+        await store.setDisplayMode(.developer)
+        XCTAssertEqual(store.displayMode, .quiet, "the second failure goes back to the journal's Quiet")
+        release.yield()
+        release.finish()
+        await first.value
+        XCTAssertEqual(store.displayMode, .quiet)
+        XCTAssertTrue(store.coordinatorStartsQuiet)
     }
 
     func testAFailedDisplayModeWritePutsTheChoiceBack() async {

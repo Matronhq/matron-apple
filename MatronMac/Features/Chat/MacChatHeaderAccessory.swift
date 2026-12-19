@@ -273,9 +273,12 @@ struct MacCoordinatorRequestsCapsule: View {
             .modifier(MacChatHeaderGlass())
             // Keyed to the chat: a Coordinator switched while the page is
             // up starts the same way. A jump that needs a folded row shows
-            // everything until the page next appears or the mode changes.
-            .task(id: ObjectIdentifier(chatVM)) { chatVM.quietView = startsQuiet }
-            .onChange(of: startsQuiet) { _, quiet in chatVM.quietView = quiet }
+            // everything until the display mode changes.
+            .task(id: ObjectIdentifier(chatVM)) { chatVM.quietView = startsQuiet && !chatVM.leftQuietForJump }
+            .onChange(of: startsQuiet) { _, quiet in
+                chatVM.forgetQuietJump()
+                chatVM.quietView = quiet
+            }
             // The same chat may also be open as an ordinary chat, which
             // shows everything; the page sets it again when it comes back.
             .onDisappear { chatVM.quietView = false }

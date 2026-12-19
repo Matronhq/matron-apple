@@ -3270,6 +3270,27 @@ final class ChatViewModelTests: XCTestCase {
         await vm.jumpToMilestone(seq: 120)
         XCTAssertFalse(vm.quietView, "the milestone's marker is folded in the quiet view")
         XCTAssertNil(UserDefaults.standard.object(forKey: oldKey))
+        // The views keep the quiet view off when the chat comes back, until
+        // a new display mode.
+        XCTAssertTrue(vm.leftQuietForJump)
+        vm.forgetQuietJump()
+        XCTAssertFalse(vm.leftQuietForJump)
+    }
+
+    /// A jump parked before the first snapshot, with the quiet view turned
+    /// on after it was parked (the Coordinator starting quiet): the fold is
+    /// checked again when the jump fires.
+    @MainActor
+    func test_parkedMilestoneJump_revealsTheRowTheQuietViewFoldedAfterwards() async throws {
+        let fake = PagingFakeTimelineService(loaded: [row(120, own: false)], olderPages: [])
+        let vm = ChatViewModel(roomID: "r1", timeline: fake, media: FakeMediaService())
+        await vm.jumpToMilestone(seq: 120)
+        XCTAssertFalse(vm.leftQuietForJump, "parked with the quiet view off: nothing to reveal yet")
+        vm.quietView = true
+        await vm.start()
+        for _ in 0..<200 where vm.quietView { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertFalse(vm.quietView, "the parked jump reveals its folded target")
+        vm.stop()
     }
 }
 
