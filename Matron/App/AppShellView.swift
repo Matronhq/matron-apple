@@ -311,7 +311,10 @@ struct AppShellView: View {
         }
         .task { decisionsVM.start() }
         // Failed voice notes an earlier launch kept, with Retry.
-        .task { voiceNotes.restoreSavedFailures(resolveDeliver: deps.voiceNoteDeliverer(for: session)) }
+        .task {
+            voiceNotes.restoreSavedFailures(resolveDeliver: deps.voiceNoteDeliverer(
+                for: session, noteAlone: deps.voiceNoteAloneDeliverer(for: session)))
+        }
         // The Conversations list VM needs to keep running even while
         // another tab shows: the coordinator badge and title read it.
         // `ChatListViewModel.start()` is idempotent — it cancels any prior

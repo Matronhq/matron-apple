@@ -96,20 +96,10 @@ final class VoiceModeSession {
         }
     }
 
-    /// Retry for a note recorded in voice mode: the note alone, as voice
-    /// mode sends it. Not through the place's composer, which would send
-    /// a draft left there along with it.
+    /// Retry for a note recorded in voice mode: the note alone
+    /// (`VoiceNoteAlone`).
     static func noteOnly(sender: any VoiceSending, to target: VoiceModeEngine.SendTarget) -> VoiceNoteSession.Deliver {
-        { url, _ in
-            do {
-                let data = try Data(contentsOf: url)
-                let ref = try await sender.upload(data)
-                try await sender.sendVoiceNote(blobRef: ref, size: data.count, to: target)
-                return nil
-            } catch {
-                return "Not sent: \(error.localizedDescription)"
-            }
-        }
+        VoiceNoteAlone.deliver(sender: sender, to: target)
     }
 
     /// Where an unsent note goes on the voice-note list, named as the
