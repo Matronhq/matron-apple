@@ -107,9 +107,10 @@ final class ChatTimelineUITests: XCTestCase {
         field.typeText(text)
         app.buttons["composer.send"].tap()
         // The reader stays put; the jump button is now the "Sent ✓" pill.
-        let pill = app.buttons["chat.jumpToBottom"].firstMatch
+        let pill = app.buttons["chat.sentPill"]
         XCTAssertTrue(pill.waitForExistence(timeout: 10))
         XCTAssertTrue(pill.label.hasPrefix("Jump to latest"))
+        XCTAssertFalse(app.buttons["chat.jumpToBottom"].exists, "the pill replaces the round button")
         let sent = message(text)
         XCTAssertFalse(sent.exists && isOnScreen(sent), "your own send keeps your place")
         pill.tap()

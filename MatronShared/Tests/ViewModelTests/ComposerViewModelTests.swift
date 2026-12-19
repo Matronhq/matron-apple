@@ -219,6 +219,18 @@ final class ComposerViewModelTests: XCTestCase {
     }
 
     @MainActor
+    func test_send_callsOnSendAtTheTap() async {
+        let fake = FakeTimelineService()
+        let vm = ComposerViewModel(roomID: "!test:s", timeline: fake, commands: [])
+        var sentBeforeTap: [String]?
+        vm.onSend = { sentBeforeTap = fake.sentText }
+        vm.input = "hello"
+        await vm.send()
+        XCTAssertEqual(sentBeforeTap, [], "called before the message goes out")
+        XCTAssertEqual(fake.sentText, ["hello"])
+    }
+
+    @MainActor
     func test_send_sendsTrimmedAndClearsInput() async {
         let fake = FakeTimelineService()
         let vm = ComposerViewModel(roomID: "!test:s", timeline: fake, commands: [])

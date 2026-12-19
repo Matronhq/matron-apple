@@ -54,6 +54,7 @@ final class ChatTimelineControllerTests: XCTestCase {
         try await h.start(with: items)
         h.drag(to: 300)
         let anchor = h.controller.scrollModel.topAnchor()
+        h.viewModel.noteOwnSend()
         items.append(TimelineFixtures.text(61, own: true))
         try await h.emit(items)
         XCTAssertFalse(h.bridge.isFollowingTail)
@@ -66,6 +67,7 @@ final class ChatTimelineControllerTests: XCTestCase {
         XCTAssertEqual(h.collectionView.contentOffset.y, 300, accuracy: 0.5)
         XCTAssertEqual(h.bridge.sentPill?.replies, 1)
         // A second send from further up starts a new count.
+        h.viewModel.noteOwnSend()
         items.append(TimelineFixtures.text(63, own: true))
         try await h.emit(items)
         XCTAssertEqual(h.bridge.sentPill, SentWhileReading(sendID: "63", replies: 0, delivered: true))
@@ -87,6 +89,7 @@ final class ChatTimelineControllerTests: XCTestCase {
         var items = TimelineFixtures.conversation(60)
         try await h.start(with: items)
         h.drag(to: 300)
+        h.viewModel.noteOwnSend()
         items += [TimelineFixtures.text(61, own: true), TimelineFixtures.text(62)]
         try await h.emit(items)
         XCTAssertFalse(h.bridge.isFollowingTail)
@@ -94,33 +97,55 @@ final class ChatTimelineControllerTests: XCTestCase {
         XCTAssertEqual(h.bridge.sentPill, SentWhileReading(sendID: "61", replies: 1, delivered: true))
     }
 
-    /// Older history paging in above the reader is not a reply.
+    /// Older history paging in above the reader is not a reply, and
+    /// without a Send tap it makes no pill.
     func test_olderHistoryDoesNotCountAsReplies() async throws {
         let h = TimelineHarness()
         let items = Array(TimelineFixtures.conversation(80).suffix(40))
         try await h.start(with: items)
         h.drag(to: 300)
-        try await h.emit(items + [TimelineFixtures.text(81, own: true)])
+        try await h.emit(Array(TimelineFixtures.conversation(80).suffix(60)))
+        XCTAssertNil(h.bridge.sentPill)
+        h.viewModel.noteOwnSend()
+        try await h.emit(Array(TimelineFixtures.conversation(80).suffix(60)) + [TimelineFixtures.text(81, own: true)])
         XCTAssertEqual(h.bridge.sentPill?.replies, 0)
         try await h.emit(TimelineFixtures.conversation(80) + [TimelineFixtures.text(81, own: true)])
-        XCTAssertEqual(h.bridge.sentPill?.replies, 0)
+        XCTAssertEqual(h.bridge.sentPill, SentWhileReading(sendID: "81", replies: 0, delivered: true))
     }
 
-    /// A message still on its way (or failed) gets no "Sent ✓".
+    /// A message still on its way gets no "Sent ✓"; a failed one left from
+    /// before the tap is not the send.
     func test_undeliveredSendShowsThePillWithoutSent() async throws {
         let h = TimelineHarness()
-        var items = TimelineFixtures.conversation(60)
-        try await h.start(with: items)
-        h.drag(to: 300)
         let sent = TimelineFixtures.text(61, own: true)
-        items.append(TimelineItem(id: "echo:a", sender: sent.sender, timestamp: sent.timestamp, kind: sent.kind,
-                                  isOwn: true, sendState: .queued))
-        try await h.emit(items)
-        XCTAssertEqual(h.bridge.sentPill, SentWhileReading(sendID: "echo:a", replies: 0, delivered: false))
-        // Delivered: the echo becomes the journal row.
-        items[items.count - 1] = sent
-        try await h.emit(items)
+        let echo = { (id: String, state: TimelineItem.SendState) in
+            TimelineItem(id: id, sender: sent.sender, timestamp: sent.timestamp, kind: sent.kind,
+                         isOwn: true, sendState: state)
+        }
+        let history = TimelineFixtures.conversation(60)
+        let failed = echo("echo:old", .failed(reason: "offline"))
+        try await h.start(with: history + [failed])
+        h.drag(to: 300)
+        h.viewModel.noteOwnSend()
+        try await h.emit(history + [failed, echo("echo:new", .queued)])
+        XCTAssertEqual(h.bridge.sentPill, SentWhileReading(sendID: "echo:new", replies: 0, delivered: false))
+        // Delivered: the echo becomes the journal row, above the failed echo.
+        try await h.emit(history + [sent, failed])
         XCTAssertEqual(h.bridge.sentPill, SentWhileReading(sendID: "61", replies: 0, delivered: true))
+    }
+
+    /// Any incoming message counts: text, a picture, a file.
+    func test_sentPillCountsEveryIncomingMessageAfterTheSend() {
+        let before = TimelineFixtures.conversation(3)
+        let own = TimelineFixtures.text(4, own: true)
+        let picture = TimelineItem(id: "5", sender: "matron", timestamp: own.timestamp,
+                                   kind: .image(url: nil, caption: nil, sizeBytes: nil, expired: false), isOwn: false)
+        let file = TimelineItem(id: "6", sender: "matron", timestamp: own.timestamp,
+                                kind: .file(url: nil, filename: "notes.md", caption: nil, sizeBytes: nil, expired: false),
+                                isOwn: false)
+        let rows = (before + [own, picture, file, TimelineFixtures.text(7)]).map(TimelineRow.message)
+        let pill = TimelineSession.sentPill(rows: rows, rowIDsBefore: Set(before.map(\.id)))
+        XCTAssertEqual(pill, SentWhileReading(sendID: "4", replies: 3, delivered: true))
     }
 
     /// Sending from the tail follows it, with no pill.
@@ -128,6 +153,7 @@ final class ChatTimelineControllerTests: XCTestCase {
         let h = TimelineHarness()
         var items = TimelineFixtures.conversation(60)
         try await h.start(with: items)
+        h.viewModel.noteOwnSend()
         items.append(TimelineFixtures.text(61, own: true))
         try await h.emit(items)
         XCTAssertTrue(h.bridge.isFollowingTail)
@@ -141,6 +167,7 @@ final class ChatTimelineControllerTests: XCTestCase {
         var items = TimelineFixtures.conversation(60)
         try await h.start(with: items)
         h.drag(to: 300)
+        h.viewModel.noteOwnSend()
         items.append(TimelineFixtures.text(61, own: true))
         try await h.emit(items)
         XCTAssertNotNil(h.bridge.sentPill)

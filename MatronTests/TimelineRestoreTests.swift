@@ -168,6 +168,7 @@ final class TimelineRestoreTests: XCTestCase {
         let anchor = try XCTUnwrap(h.controller.scrollModel.topAnchor())
         h.controller.tearDown()
         let stored = try XCTUnwrap(ChatScrollPositionMemory.retrievePosition(roomID: h.viewModel.roomID))
+        h.viewModel.noteOwnSend()
         XCTAssertEqual(stored.itemID, anchor.rowID)
         XCTAssertEqual(try XCTUnwrap(stored.offsetInRow), Double(anchor.offsetInRow), accuracy: 0.5)
     }
@@ -251,6 +252,7 @@ final class TimelineRestoreTests: XCTestCase {
         h.drag(to: 1000)
         h.bridge.storeScrollPosition()
         let stored = try XCTUnwrap(ChatScrollPositionMemory.retrievePosition(roomID: h.viewModel.roomID))
+        h.viewModel.noteOwnSend()
         try await h.emit(items + [TimelineFixtures.text(61, own: true)])
         XCTAssertFalse(h.bridge.isFollowingTail, "precondition: own send keeps the place")
         h.controller.tearDown()

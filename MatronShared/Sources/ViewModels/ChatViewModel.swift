@@ -226,10 +226,26 @@ public final class ChatViewModel {
     /// in `applyDerivedRecompute()`.
     public private(set) var lastRenderableItemID: TimelineItem.ID?
 
-    /// Whether the current tail row is the user's own message. The views
-    /// use this on tail changes: your own outgoing message, sent while
-    /// reading further up, keeps your place and shows the "Sent ✓" pill.
+    /// Whether the current tail row is the user's own message.
     public private(set) var lastRenderableItemIsOwn = false
+
+    /// The user's latest tap on Send in this chat's composer, with the
+    /// message rows there were at that moment: the timeline tells the
+    /// send's own rows (its echo, then the journal row) and the replies
+    /// after it from everything that was already there.
+    public struct OwnSend: Sendable {
+        public let generation: Int
+        public let rowIDsBefore: Set<String>
+    }
+
+    public private(set) var lastOwnSend: OwnSend?
+
+    /// The composer's Send, at the tap (`ComposerViewModel.onSend`).
+    public func noteOwnSend() {
+        var ids = Set<String>()
+        for case .message(let item) in rows { ids.insert(item.id) }
+        lastOwnSend = OwnSend(generation: (lastOwnSend?.generation ?? 0) + 1, rowIDsBefore: ids)
+    }
 
     /// Every scroll-target id in the current snapshot: `item.id` for
     /// message rows (the views tag rows with the ITEM id, not

@@ -129,6 +129,7 @@ import MatronDesignSystem
         h.controller.session.userDragBegan()
         h.controller.session.userScrolled(toOffset: 0)
         let anchor = h.controller.session.scrollModel.topAnchor()
+        h.viewModel.noteOwnSend()
         items.append(TimelineItem(id: "own1", sender: "@me:s", timestamp: Date(), kind: .text(body: "mine", formattedHTML: nil),
                                   isOwn: true, sendState: .sent))
         try await h.emit(items)
@@ -157,6 +158,7 @@ import MatronDesignSystem
         try await h.start(with: items)
         h.controller.session.userDragBegan()
         h.controller.session.userScrolled(toOffset: 0)
+        h.viewModel.noteOwnSend()
         items.append(TimelineItem(id: "own1", sender: "@me:s", timestamp: Date(), kind: .text(body: "mine", formattedHTML: nil),
                                   isOwn: true, sendState: .sent))
         try await h.emit(items)
@@ -178,6 +180,7 @@ import MatronDesignSystem
         let h = MacTimelineHarness()
         var items = h.texts(100)
         try await h.start(with: items)
+        h.viewModel.noteOwnSend()
         items.append(TimelineItem(id: "own1", sender: "@me:s", timestamp: Date(), kind: .text(body: "mine", formattedHTML: nil),
                                   isOwn: true, sendState: .sent))
         try await h.emit(items)
@@ -1011,6 +1014,7 @@ import MatronDesignSystem
         let own = TimelineItem(id: "own1", sender: "@me:s", timestamp: lastDay.addingTimeInterval(60),
                                kind: .text(body: "mine", formattedHTML: nil), isOwn: true, sendState: .sent)
         let readerAnchor = try XCTUnwrap(h.controller.session.scrollModel.topAnchor())
+        h.viewModel.noteOwnSend()
         h.service.emit(items + [own])
         try await waitUntil { h.controller.session.scrollModel.rows.last?.id == "own1" }
         XCTAssertTrue(h.controller.isSlicingHostedRowsForTesting)

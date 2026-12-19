@@ -31,9 +31,8 @@ final class TimelineSession {
     /// not the reader's.
     private(set) var isApplyingLayout = false
     private(set) var isTornDown = false
-    /// The newest own message seen so far (see `handleOwnSend`); `nil`
-    /// until the first apply.
-    private var newestOwn: (id: String?, timestamp: Date?)?
+    /// The last Send tap this session has acted on (see `handleOwnSend`).
+    private var seenSendGeneration: Int?
     private var extendInFlight = false
     /// The window head an extend last came back with unchanged AND the
     /// view model confirmed exhausted: near-top stops asking until the
@@ -74,14 +73,14 @@ final class TimelineSession {
     /// The blank-chat tripwire's fire count (spec §2 invariant). A test seam
     /// and a field-diagnostics counter; should stay 0 forever.
     private(set) var invariantSnapCount = 0
-    /// The reader sent from further up and has not been back to the tail
-    /// since (see `handleOwnSend`): the jump button is the "Sent ✓" pill.
-    private var sentWhileReading = false
-    /// What the pill shows, or nil for the plain jump button.
+    /// Set while the reader has sent from further up and not been back to
+    /// the tail since: the message rows there were at the Send tap.
+    private var sentFromRows: Set<String>?
+    /// What the jump button's pill shows, or nil for the plain button.
     private(set) var sentPill: SentWhileReading?
-    /// Rooms whose pill is up, so a controller replaced mid-read (a Mac
-    /// side pane opening) brings it back along with the reader's place.
-    private static var roomsWithSentPill: Set<String> = []
+    /// `sentFromRows` per room, so a controller replaced mid-read (a Mac
+    /// side pane opening) brings the pill back along with the reader's place.
+    private static var sentFromRowsByRoom: [String: Set<String>] = [:]
 
     init(viewModel: ChatViewModel, surface: any TimelineSurface, metrics: TimelineScrollModel.Metrics = .init()) {
         self.viewModel = viewModel
@@ -97,9 +96,11 @@ final class TimelineSession {
         // Read at mount, not in `init`: a controller can exist before its
         // room's position is stored (`TimelineHarness(attach: false)`).
         pendingRestore = ChatScrollPositionMemory.retrievePosition(roomID: viewModel.roomID)
-        // The pill comes back only with the place it was shown at.
-        sentWhileReading = pendingRestore != nil && Self.roomsWithSentPill.contains(viewModel.roomID)
-        if !sentWhileReading { Self.roomsWithSentPill.remove(viewModel.roomID) }
+        // Only a Send tap after this point counts; the pill comes back only
+        // with the place it was shown at.
+        seenSendGeneration = viewModel.lastOwnSend?.generation
+        sentFromRows = pendingRestore != nil ? Self.sentFromRowsByRoom[viewModel.roomID] : nil
+        Self.sentFromRowsByRoom[viewModel.roomID] = sentFromRows
         surface?.sentPillChanged(nil)
         if pendingRestore != nil {
             // Same as the SwiftUI path: a remembered position opens released.
@@ -228,6 +229,9 @@ final class TimelineSession {
         handlePendingRestore()
         handlePendingFocus()
         handleOwnSend()
+        // Every pass, applied or not: a reply can land outside the window
+        // on screen (a window detached from the tail).
+        refreshSentPill()
         // A prepend that lands while the reader is still near the top keeps
         // revealing; a detached window's bottom keeps sliding. A jump's own
         // landing apply is excluded (`suppressEdgeTriggersUntilScroll`):
@@ -274,57 +278,51 @@ final class TimelineSession {
 
     // MARK: Position rules
 
-    /// Your own outgoing message, sent while reading further up, keeps your
-    /// place: the jump button becomes the "Sent ✓" pill, counting the
-    /// replies since. Sent from the tail, the timeline follows it as before.
-    /// A send is a newer own message than the newest one seen, wherever it
-    /// sits: a reply in the same snapshot can already be below it.
+    /// A Send tap while reading further up keeps your place: the jump
+    /// button becomes the "Sent ✓" pill, counting the replies since. Sent
+    /// from the tail, the timeline follows the message as before.
     private func handleOwnSend() {
-        // The first rows to land are the chat opening, not a send.
-        guard !viewModel.rows.isEmpty else { return }
-        let own = newestOwnItem()
-        let current = (id: own?.id, timestamp: own?.timestamp)
-        defer { newestOwn = current }
-        guard let previous = newestOwn, let own, own.id != previous.id,
-              previous.timestamp.map({ own.timestamp >= $0 }) ?? true,
-              !scrollModel.isFollowingTail else { return }
+        guard let send = viewModel.lastOwnSend, send.generation != seenSendGeneration else { return }
+        seenSendGeneration = send.generation
+        guard !scrollModel.isFollowingTail else { return }
         timelineLogger.breadcrumb("stay (own send while reading)")
-        sentWhileReading = true
-        Self.roomsWithSentPill.insert(viewModel.roomID)
-        refreshSentPill()
+        sentFromRows = send.rowIDsBefore
+        Self.sentFromRowsByRoom[viewModel.roomID] = send.rowIDsBefore
     }
 
-    private func newestOwnItem() -> TimelineItem? {
-        for row in viewModel.rows.reversed() {
-            if case .message(let item) = row, item.isOwn { return item }
-        }
-        return nil
-    }
-
-    /// Recount the pill: the other side's messages after the newest own one
-    /// (older history paging in lands above it, so never counts). Drop the
-    /// pill once the reader follows the tail again (a jump, or scrolling
-    /// down to it).
+    /// Recount the pill, or drop it once the reader follows the tail again
+    /// (a jump, or scrolling down to it).
     private func refreshSentPill() {
-        if sentWhileReading, scrollModel.isFollowingTail {
-            sentWhileReading = false
-            Self.roomsWithSentPill.remove(viewModel.roomID)
+        if sentFromRows != nil, scrollModel.isFollowingTail {
+            sentFromRows = nil
+            Self.sentFromRowsByRoom[viewModel.roomID] = nil
         }
-        var pill: SentWhileReading?
-        if sentWhileReading {
-            var replies = 0
-            for row in viewModel.rows.reversed() {
-                guard case .message(let item) = row else { continue }
-                if item.isOwn {
-                    pill = SentWhileReading(sendID: item.id, replies: replies, delivered: item.sendState == .sent)
-                    break
-                }
-                if case .text = item.kind { replies += 1 }
-            }
-        }
+        let pill = sentFromRows.map { Self.sentPill(rows: viewModel.rows, rowIDsBefore: $0) }
         guard pill != sentPill else { return }
         sentPill = pill
         surface?.sentPillChanged(pill)
+    }
+
+    /// The pill for a send whose tap found `rowIDsBefore`: the send is the
+    /// newest own message that wasn't there, and the replies are the other
+    /// side's messages after it. Older history pages in above the first
+    /// row there was, so it never counts.
+    static func sentPill(rows: [TimelineRow], rowIDsBefore: Set<String>) -> SentWhileReading {
+        var messages: [TimelineItem] = []
+        for case .message(let item) in rows { messages.append(item) }
+        let start = messages.firstIndex { rowIDsBefore.contains($0.id) } ?? 0
+        var replies = 0
+        for item in messages[start...].reversed() where !rowIDsBefore.contains(item.id) {
+            if item.isOwn {
+                return SentWhileReading(sendID: item.id, replies: replies, delivered: item.sendState == .sent)
+            }
+            switch item.kind {
+            case .text, .image, .file: replies += 1
+            default: break
+            }
+        }
+        // The tap's echo hasn't landed yet.
+        return SentWhileReading(sendID: nil, replies: replies, delivered: false)
     }
 
     /// The jump-to-latest button.

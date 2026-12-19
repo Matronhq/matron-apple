@@ -7,14 +7,15 @@ import UIKit
 
 /// The jump button's pill after the user sends while reading further up.
 public struct SentWhileReading: Equatable, Sendable {
-    /// The own message the pill is about; a new one is a new send.
-    public var sendID: String
+    /// The own message the pill is about (nil until its echo lands); a
+    /// new one is a new send.
+    public var sendID: String?
     /// The other side's messages since it.
     public var replies: Int
     /// The server has it: only then does the pill say "Sent ✓".
     public var delivered: Bool
 
-    public init(sendID: String, replies: Int, delivered: Bool) {
+    public init(sendID: String?, replies: Int, delivered: Bool) {
         self.sendID = sendID
         self.replies = replies
         self.delivered = delivered
@@ -99,7 +100,7 @@ public struct JumpToBottomButton: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(sent.accessibilityLabel)
-        .accessibilityIdentifier("chat.jumpToBottom")
+        .accessibilityIdentifier("chat.sentPill")
         .padding(.horizontal, 16)
         .padding(.bottom, 8)
         // The overlay is anchored bottom-trailing; the pill sits centred.

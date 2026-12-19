@@ -504,6 +504,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate, 
             _ = viewModel.windowTailAnchorID
             _ = viewModel.pendingFocusID
             _ = viewModel.lastRenderableItemID
+            _ = viewModel.lastOwnSend?.generation
             _ = stripViewModel.children
             for case .message(let item) in viewModel.windowedRows {
                 if case .image(let url?, _, _, _) = item.kind { _ = viewModel.imagePixelSize(for: url) }
