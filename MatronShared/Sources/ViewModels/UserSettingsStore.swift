@@ -4,9 +4,10 @@ import Observation
 import MatronJournal
 import MatronModels
 
-/// The user's journal settings (`GET` / `PATCH /settings`): today only the
-/// "Send things I need to read to For you" switch. Reads `GET /settings`
-/// on reconnect and on return to the front, paced by `RefreshPacer` (the live frame has no replay, so one missed while offline
+/// The user's journal settings (`GET` / `PATCH /settings`): the "Send
+/// things I need to read to For you" switch, auto-archive and the display
+/// mode, which also sets where the Coordinator chat starts. Reads
+/// `GET /settings` on reconnect and on return to the front, paced by `RefreshPacer` (the live frame has no replay, so one missed while offline
 /// is caught there) and applies live `settings` control frames as they land.
 /// A write shows at once; a failed `PATCH` puts the switch back. Mirrors
 /// `NotifySettingsStore`, without its overlapping-writes replay: there is
@@ -34,6 +35,25 @@ public final class UserSettingsStore {
 
     /// Whether the settings screens show the switch at all.
     public var showsNoticesSwitch: Bool { isSupported != false && settings != nil }
+
+    /// The last failed display mode write, shown under that choice.
+    public private(set) var displayModeErrorMessage: String?
+
+    /// The display mode to act on: Quiet until the journal answers, and on
+    /// a journal that sends none.
+    public var displayMode: DisplayMode { settings?.effectiveDisplayMode ?? .quiet }
+
+    /// The display mode choice's words, shared by the iPhone and the Mac.
+    public static let displayModeTitle = "Display mode"
+    public static let displayModeFooter = "How much of each conversation the apps show, on all your devices. It changes only what is shown, never what an agent may do."
+
+    /// Whether the settings screens offer the display mode choice: only on
+    /// a journal that reports it.
+    public var showsDisplayMode: Bool { isSupported != false && settings?.displayMode != nil }
+
+    /// Whether the Coordinator chat starts in its quiet view: only in the
+    /// Quiet display mode. Standard and Developer show every event.
+    public var coordinatorStartsQuiet: Bool { displayMode.coordinatorStartsQuiet }
 
     /// The auto-archive choice's words, shared by the iPhone and the Mac.
     public static let autoArchiveTitle = "Archive idle conversations"
@@ -177,6 +197,18 @@ public final class UserSettingsStore {
         }
     }
 
+    /// The display mode choice. Same optimistic shape as the For you
+    /// switch.
+    public func setDisplayMode(_ mode: DisplayMode) async {
+        let before = settings ?? .defaults
+        guard before.displayMode != mode else { return }
+        var shown = before
+        shown.displayMode = mode
+        await write(shown, before: before, error: \.displayModeErrorMessage) {
+            try await $0.updateUserSettings(displayMode: mode)
+        }
+    }
+
     /// Shows `shown` at once, then sends it; a failure puts back `before`
     /// and says why in `error`, unless a newer word has landed meanwhile.
     private func write(_ shown: UserSettings, before: UserSettings,
@@ -217,6 +249,6 @@ public final class UserSettingsStore {
         // The journal's word is in: a failed write's message is stale now.
         errorMessage = nil
         autoArchiveErrorMessage = nil
-
+        displayModeErrorMessage = nil
     }
 }

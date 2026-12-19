@@ -48,9 +48,6 @@ struct ChatView: View {
     @Environment(\.openVoiceMode) private var openVoiceMode
     /// The Coordinator tab's root chat: its header reads "Coordinator".
     @Environment(\.isCoordinatorRootChat) private var isCoordinatorRootChat
-    /// The Coordinator's quiet view (`ChatViewModel.quietView`), kept
-    /// across launches. Read only on the Coordinator's root chat.
-    @AppStorage(ChatViewModel.coordinatorQuietViewKey) private var coordinatorQuietView = true
     @State private var showCoordinatorRequests = false
     /// Back to the tab the app jumped to the Coordinator from; set on the
     /// Coordinator's root chat only.
@@ -113,12 +110,6 @@ struct ChatView: View {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 if isCoordinatorRootChat {
-                    Picker("Show", selection: $coordinatorQuietView) {
-                        Label("Quiet", systemImage: "text.bubble").tag(true)
-                        Label("Everything", systemImage: "list.bullet").tag(false)
-                    }
-                    .pickerStyle(.inline)
-                    .accessibilityIdentifier("chat.quietView")
                     Button { showCoordinatorRequests = true } label: {
                         Label("Your requests", systemImage: "clock.arrow.circlepath")
                     }
@@ -447,6 +438,20 @@ struct ChatView: View {
         }
     }
 
+    /// The user's journal settings: the display mode sets where the
+    /// Coordinator's root chat starts.
+    private var userSettings: UserSettingsStore? {
+        guard let deps, let session else { return nil }
+        return deps.userSettings(for: session)
+    }
+
+    /// Whether the Coordinator's root chat starts in its quiet view: only
+    /// in the Quiet display mode (and before the journal's settings answer).
+    /// Read only on the Coordinator's root chat.
+    private var coordinatorStartsQuiet: Bool {
+        userSettings?.coordinatorStartsQuiet ?? true
+    }
+
     /// This chat's bell-slash and the ⓘ sheet's Notifications menu read it.
     private var notifyStore: NotifySettingsStore? {
         guard let deps, let session else { return nil }
@@ -754,10 +759,12 @@ struct ChatView: View {
                 conversationMissions = missions
             }
         }
-        // The Coordinator's root chat shows the quiet view unless the
-        // user picked Everything; every other chat shows everything.
-        .onAppear { viewModel.quietView = isCoordinatorRootChat && coordinatorQuietView }
-        .onChange(of: coordinatorQuietView) { _, quiet in
+        // The Coordinator's root chat starts where the display mode says:
+        // quiet in Quiet, everything otherwise. A jump that needs a folded
+        // row shows everything until the chat next appears or the mode
+        // changes. Every other chat shows everything.
+        .onAppear { viewModel.quietView = isCoordinatorRootChat && coordinatorStartsQuiet }
+        .onChange(of: coordinatorStartsQuiet) { _, quiet in
             viewModel.quietView = isCoordinatorRootChat && quiet
         }
         .toolbar {
