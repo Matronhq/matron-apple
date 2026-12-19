@@ -49,6 +49,11 @@ struct MacComposerTextEditor: NSViewRepresentable {
     /// The tallest the caller lets the editor grow before it scrolls. The
     /// vertical scroll bar shows only past it (see `Coordinator.reportHeight`).
     var maxVisibleHeight: CGFloat = .greatestFiniteMagnitude
+    /// Esc: `true` when the caller used the key (the chat composer drops its
+    /// newest quote chip); `false` lets AppKit have it.
+    var onCancel: () -> Bool = { false }
+    /// Bumped to put the caret in the field (a Reply just added a quote).
+    var focusRequest = 0
 
     /// Matches the `.padding(8)` the SwiftUI field carried, so the swap
     /// doesn't move the text. `MacComposerField.singleLineHeight`
@@ -134,6 +139,10 @@ struct MacComposerTextEditor: NSViewRepresentable {
         textView.attachablePasteboardTypes = onAttachablePasteboardTypes
         textView.focusChanged = onFocusChange
         textView.isChatComposer = isChatComposer
+        if focusRequest != context.coordinator.focusRequestSeen {
+            context.coordinator.focusRequestSeen = focusRequest
+            DispatchQueue.main.async { textView.window?.makeFirstResponder(textView) }
+        }
         if textView.string != text {
             // An external write (post-send clear, draft restore, history
             // recall, palette completion) replaces the text behind the undo
@@ -153,6 +162,8 @@ struct MacComposerTextEditor: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: MacComposerTextEditor
+        /// The last `focusRequest` acted on.
+        var focusRequestSeen = 0
         var frameObserver: (any NSObjectProtocol)?
         private var lastReportedHeight: CGFloat = -1
 
@@ -191,6 +202,8 @@ struct MacComposerTextEditor: NSViewRepresentable {
                 return parent.onMoveUp()
             case #selector(NSResponder.moveDown(_:)):
                 return parent.onMoveDown()
+            case #selector(NSResponder.cancelOperation(_:)):
+                return parent.onCancel()
             default:
                 return false
             }

@@ -200,6 +200,10 @@ private struct CodeBlockCopyButton: View {
 /// single seam — ⌘C, the Edit menu, and the context menu all route through
 /// it for a non-editable text view.
 final class MessageCopyTextView: MouseTrackingRescueTextView, CrossSelectionTarget {
+    /// Reply with a quote: called with the selected passage, or `nil` to
+    /// quote the whole message. `nil` (the default) offers no Reply.
+    var onReply: ((String?) -> Void)?
+
     /// Raw markdown source of the rendered message. A selection covering the
     /// whole storage copies this verbatim (perfect fidelity, matching the
     /// message context menu's Copy); partial selections reconstruct via
@@ -798,6 +802,20 @@ final class MessageCopyTextView: MouseTrackingRescueTextView, CrossSelectionTarg
         if let menu = base, selectedRange().length > 0 {
             Self.addCopyAsMarkdown(to: menu, target: self)
         }
+        if onReply != nil {
+            // Reply leads the menu: the selected passage when there is one,
+            // else the whole message.
+            let menu = base ?? NSMenu()
+            let item = NSMenuItem(title: Self.replyTitle, action: #selector(replyWithQuote(_:)), keyEquivalent: "")
+            item.target = self
+            item.image = NSImage(systemSymbolName: "arrowshape.turn.up.left", accessibilityDescription: nil)
+            // The passage as the menu opens on it, whatever the click does
+            // to the selection later.
+            item.representedObject = selectedPassage
+            if !menu.items.isEmpty { menu.insertItem(.separator(), at: 0) }
+            menu.insertItem(item, at: 0)
+            base = menu
+        }
         guard let selectionController, selectionController.hasSelection,
               // The FINISHED snapshot, not the live provider: the title and
               // the payload must agree, and neither may change under the
@@ -820,6 +838,21 @@ final class MessageCopyTextView: MouseTrackingRescueTextView, CrossSelectionTarg
     }
 
     static let copyAsMarkdownTitle = "Copy as Markdown"
+    static let replyTitle = "Reply"
+
+    /// The selection as its words read, for a quote; `nil` with none.
+    var selectedPassage: String? {
+        let range = selectedRange()
+        guard range.length > 0, NSMaxRange(range) <= (string as NSString).length else { return nil }
+        let text = (string as NSString).substring(with: range)
+            .replacingOccurrences(of: "\u{FFFC}", with: "")
+        return text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? nil : text
+    }
+
+    @objc func replyWithQuote(_ sender: Any?) {
+        onReply?((sender as? NSMenuItem)?.representedObject as? String)
+        setSelectedRange(NSRange(location: selectedRange().location, length: 0))
+    }
 
     /// Puts "Copy as Markdown" straight after AppKit's Copy (or first, if
     /// this OS's menu has no Copy item we can find).

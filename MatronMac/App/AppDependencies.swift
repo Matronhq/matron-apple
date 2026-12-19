@@ -537,6 +537,8 @@ final class AppDependencies {
         // account must not find them in its reply boxes.
         unsentReplies.wipeAll()
         UnsentStorage.removeFailedVoiceNotes()
+        // So do quotes waiting to be sent.
+        ChatQuoteStore.shared.removeAll()
         // Disarm first: the teardown below still talks to the server with
         // the old token (push deregistration), and a revoked token's 401s
         // must not ask for a second sign-out.

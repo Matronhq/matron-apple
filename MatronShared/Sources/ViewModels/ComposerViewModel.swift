@@ -93,7 +93,36 @@ public final class ComposerViewModel {
     public var quotes: [ChatQuote] { quoteStore.quotes(in: roomID) }
 
     /// Removes one quote (its chip's ✕).
-    public func removeQuote(_ quote: ChatQuote) { quoteStore.remove(quote) }
+    public func removeQuote(_ quote: ChatQuote) {
+        quoteStore.remove(quote)
+        quoteNotice = nil
+    }
+
+    /// Why the last Reply added no chip ("3 quotes at most…"), shown under
+    /// the chips until the next change to them.
+    public private(set) var quoteNotice: String?
+
+    /// Bumped by every Reply, added or not: the view puts the caret in the
+    /// message field, ready to type the answer.
+    public private(set) var quoteFocusRequest = 0
+
+    /// Reply with a quote: adds a chip above the message bar, unless the
+    /// chat already holds the most a message carries.
+    public func addQuote(_ quote: ChatQuote) {
+        switch quoteStore.add(quote) {
+        case .added, .duplicate: quoteNotice = nil
+        case .full: quoteNotice = "\(ChatQuote.maxPerMessage) quotes at most. Remove one first."
+        }
+        quoteFocusRequest += 1
+    }
+
+    /// Esc in the message field: the newest chip goes. False when there is
+    /// none, so the key does its usual job.
+    @discardableResult
+    public func removeLastQuote() -> Bool {
+        quoteNotice = nil
+        return quoteStore.removeLast(in: roomID)
+    }
 
     /// Mac slash palette is also openable via `⌘K`; iOS toggles purely via `/` typing.
     public var palettePinnedOpen: Bool = false
@@ -500,6 +529,7 @@ public final class ComposerViewModel {
                 try await sendAttachments(attachments, caption: outgoing)
             }
             quoteStore.clear(quoted.sent, in: roomID)
+            if !quoted.sent.isEmpty { quoteNotice = nil }
             // Record the sent line for Up/Down recall. `record` also ends
             // any in-progress walk. An empty caption isn't a sent line.
             if !trimmed.isEmpty { history.record(trimmed, room: roomID) }

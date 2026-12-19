@@ -14,6 +14,8 @@ import MatronViewModels
 /// (`MatronShared/Sources/ViewModels/ComposerViewModel.swift`).
 struct ComposerView: View {
     @State var viewModel: ComposerViewModel
+    /// The message field's focus: a Reply puts the caret in it.
+    @FocusState private var fieldFocused: Bool
     @State private var photoItem: PhotosPickerItem?
     @State private var showPhotosPicker = false
     @State private var showFileImporter = false
@@ -196,6 +198,16 @@ struct ComposerView: View {
     /// ever turned back off.
     private var composerBar: some View {
         VStack(spacing: 0) {
+            // Reply with a quote: the quotes this message will open with.
+            QuoteChipTray(quotes: viewModel.quotes, lineLimit: 1) { viewModel.removeQuote($0) }
+            if let notice = viewModel.quoteNotice {
+                Text(notice)
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 4)
+            }
             // Above the input, so what's about to be sent sits next to the
             // words being written about it.
             AttachmentTray(attachments: viewModel.stagedAttachments) { id in
@@ -219,6 +231,9 @@ struct ComposerView: View {
 
             TextField("Message…", text: $viewModel.input, axis: .vertical)
                 .lineLimit(1...8)
+                .focused($fieldFocused)
+                // A Reply puts the caret here, ready for the answer.
+                .onChange(of: viewModel.quoteFocusRequest) { _, _ in fieldFocused = true }
                 .accessibilityIdentifier("composer.field")
                 .padding(Self.inputPadding)
                 .background(.regularMaterial)

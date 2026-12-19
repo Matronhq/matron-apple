@@ -24,6 +24,10 @@ struct MacComposerField: View {
     var onFocusChange: ((Bool, NSWindow?) -> Void)? = nil
     /// See `MacComposerTextEditor.isChatComposer`.
     var isChatComposer = false
+    /// Esc; `true` when used (see `MacComposerTextEditor.onCancel`).
+    var onCancel: () -> Bool = { false }
+    /// Bumped to put the caret in the field.
+    var focusRequest = 0
 
     /// Measured height of the input's content (text + padding), reported by
     /// `MacComposerTextEditor` and driving the grow-then-scroll frame below.
@@ -72,7 +76,9 @@ struct MacComposerField: View {
             onAttachablePasteboardTypes: onAttachablePasteboardTypes,
             onFocusChange: onFocusChange,
             isChatComposer: isChatComposer,
-            maxVisibleHeight: Self.maxHeight
+            maxVisibleHeight: Self.maxHeight,
+            onCancel: onCancel,
+            focusRequest: focusRequest
         )
             .frame(height: min(max(contentHeight, Self.singleLineHeight), Self.maxHeight))
             // White (dark-mode: elevated warm) input surface, same

@@ -32,6 +32,9 @@ struct MacTimelineActions {
     /// (sub-chat panes, tests).
     var seenRows: MacSeenRows? = nil
     var linkRouting: MacTimelineLinkRouting
+    /// Reply with a quote: a text row, and the passage selected in it
+    /// (`nil` quotes the whole message). `nil` offers no Reply.
+    var quote: ((TextRowContent, String?) -> Void)? = nil
 
     static let inert = MacTimelineActions(onOpenSubChat: { _ in }, onOpenSpawnRoom: nil, onOpenItem: nil,
                                           onOpenMission: nil, onPreviewImage: { _, _ in }, onPreviewMedia: { _ in },
@@ -1414,8 +1417,12 @@ final class MacTimelineController: NSViewController, TimelineSurface, NSTableVie
         let retry: (String) -> Void = { [weak viewModel] id in viewModel?.retrySend(itemID: id) }
         let discard: (String) -> Void = { [weak viewModel] id in viewModel?.discardSend(itemID: id) }
         let routing = currentLinkRouting
+        // Reply quotes a sent message: one with a journal seq.
+        let reply: ((String?) -> Void)? = Int64(content.itemID) == nil ? nil : actions.quote.map { quote in
+            { passage in quote(content, passage) }
+        }
         view.configure(
-            render: render, selectionController: selection, linkRouting: routing,
+            render: render, selectionController: selection, linkRouting: routing, reply: reply,
             pills: {
                 guard !content.pills.isEmpty else { return nil }
                 return AnyView(ConversationLinkPillRow(refs: content.pills, style: content.isOwn ? .me : .bot,

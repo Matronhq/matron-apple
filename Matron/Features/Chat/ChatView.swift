@@ -550,7 +550,13 @@ struct ChatView: View {
                     attachmentPreview = .image(ImageGalleries.conversation(
                         tapped: url, image: image, chatViewModel: viewModel, deps: deps, session: session))
                 },
-                previewMarkdown: { attachmentPreview = .markdown($0) }
+                previewMarkdown: { attachmentPreview = .markdown($0) },
+                // No message bar in an integration's feed: nothing to reply in.
+                quote: isIntegrationFeed ? nil : { content, passage in
+                    guard let quote = ChatQuote.from(content, convoID: viewModel.roomID, ownName: session?.userID,
+                                                     passage: passage) else { return }
+                    composerVM.addQuote(quote)
+                }
             )
         )
         // Persist cross-device ask-user answers the moment a snapshot

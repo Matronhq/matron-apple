@@ -1079,7 +1079,12 @@ struct MacChatView: View {
                                                 openConversation: openConversationLink,
                                                 openPageLink: openPageLink,
                                                 trackerNumberLinks: trackerNumberLinks,
-                                                conversationLinkHost: conversationLinkHost)
+                                                conversationLinkHost: conversationLinkHost),
+            // No message bar in an integration's feed: nothing to reply in.
+            quote: isIntegrationFeed ? nil : { [composerVM, roomID = viewModel.roomID, ownName = session?.userID] content, passage in
+                guard let quote = ChatQuote.from(content, convoID: roomID, ownName: ownName, passage: passage) else { return }
+                composerVM.addQuote(quote)
+            }
         )
     }
 
