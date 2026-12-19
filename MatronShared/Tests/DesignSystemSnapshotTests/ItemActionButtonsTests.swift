@@ -37,6 +37,48 @@ final class ItemActionButtonsTests: XCTestCase {
         XCTAssertEqual(ItemActionButtons.states(actions: ["Go", "Wait"], selected: "Go", isEnabled: false).map(\.isEnabled), [false, false])
     }
 
+    // MARK: Recommended action
+
+    /// Before any answer, the agent's pick is the one filled button.
+    func testTheRecommendedActionIsMarkedBeforeAnyAnswer() {
+        let states = ItemActionButtons.states(actions: ["Merge", "Wait", "Close"], selected: nil,
+                                              recommended: "Merge", isEnabled: true)
+        XCTAssertEqual(states.map(\.isRecommended), [true, false, false])
+        XCTAssertEqual(states.map(\.isChosen), [false, false, false])
+    }
+
+    func testNothingIsMarkedWithoutARecommendation() {
+        let states = ItemActionButtons.states(actions: ["Merge", "Wait"], selected: nil, isEnabled: true)
+        XCTAssertEqual(states.map(\.isRecommended), [false, false])
+        XCTAssertNil(ItemActionButtons.shownReason(actions: ["Merge", "Wait"], selected: nil,
+                                                   recommended: nil, reason: "Ignored without a pick."))
+    }
+
+    /// Once the user answers, only their answer is filled, and the reason
+    /// goes.
+    func testAnAnswerReplacesTheRecommendation() {
+        let states = ItemActionButtons.states(actions: ["Merge", "Wait"], selected: "Wait",
+                                              recommended: "Merge", isEnabled: true)
+        XCTAssertEqual(states.map(\.isRecommended), [false, false])
+        XCTAssertEqual(states.map(\.isChosen), [false, true])
+        XCTAssertNil(ItemActionButtons.shownReason(actions: ["Merge", "Wait"], selected: "Wait",
+                                                   recommended: "Merge", reason: "All green."))
+    }
+
+    /// A recommendation that is not one of the buttons marks nothing.
+    func testARecommendationThatIsNotOfferedMarksNothing() {
+        let states = ItemActionButtons.states(actions: ["Merge", "Wait"], selected: nil,
+                                              recommended: "Ship", isEnabled: true)
+        XCTAssertEqual(states.map(\.isRecommended), [false, false])
+        XCTAssertNil(ItemActionButtons.shownReason(actions: ["Merge", "Wait"], selected: nil,
+                                                   recommended: "Ship", reason: "Why"))
+    }
+
+    func testTheReasonShowsBesideADrawnRecommendation() {
+        XCTAssertEqual(ItemActionButtons.shownReason(actions: ["Merge", "Wait"], selected: nil,
+                                                     recommended: "Merge", reason: "All green."), "All green.")
+    }
+
     #if os(macOS)
     /// Review (PR #242): stacked, a 40-character label must give way to
     /// the measure — `.fixedSize()` pinned it to one line wider than a
