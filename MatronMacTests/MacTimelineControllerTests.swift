@@ -135,18 +135,42 @@ import MatronDesignSystem
         XCTAssertFalse(h.controller.session.scrollModel.isFollowingTail)
         XCTAssertEqual(h.controller.session.scrollModel.topAnchor(), anchor)
         XCTAssertEqual(h.clipY, h.controller.session.scrollModel.contentOffsetY, accuracy: 0.5)
-        XCTAssertEqual(h.bridge.sentReplies, 0)
+        XCTAssertEqual(h.bridge.sentPill, SentWhileReading(sendID: "own1", replies: 0, delivered: true))
 
         items.append(TimelineItem(id: "reply1", sender: "@bot:s", timestamp: Date(), kind: .text(body: "an answer", formattedHTML: nil),
                                   isOwn: false, sendState: .sent))
         try await h.emit(items)
-        XCTAssertEqual(h.bridge.sentReplies, 1)
+        XCTAssertEqual(h.bridge.sentPill?.replies, 1)
         XCTAssertEqual(h.controller.session.scrollModel.topAnchor(), anchor)
 
         h.bridge.jumpToBottom()
         XCTAssertTrue(h.controller.session.scrollModel.isFollowingTail)
-        XCTAssertNil(h.bridge.sentReplies)
+        XCTAssertNil(h.bridge.sentPill)
         XCTAssertEqual(h.clipY, h.maxY, accuracy: 0.5)
+    }
+
+    /// A replacement controller (a side pane opening) brings the pill back
+    /// with the reader's place.
+    func test_aReplacementControllerKeepsTheSentPill() async throws {
+        let h = MacTimelineHarness()
+        var items = h.texts(100)
+        try await h.start(with: items)
+        h.controller.session.userDragBegan()
+        h.controller.session.userScrolled(toOffset: 0)
+        items.append(TimelineItem(id: "own1", sender: "@me:s", timestamp: Date(), kind: .text(body: "mine", formattedHTML: nil),
+                                  isOwn: true, sendState: .sent))
+        try await h.emit(items)
+        XCTAssertNotNil(h.bridge.sentPill)
+        h.bridge.storeScrollPosition()
+        h.controller.tearDown()
+        let (cold, window) = h.coldController { _ in }
+        defer { window.orderOut(nil) }
+        try await waitUntil(timeout: 5) { cold.session.sentPill != nil }
+        XCTAssertFalse(cold.session.scrollModel.isFollowingTail)
+        XCTAssertEqual(cold.session.sentPill, SentWhileReading(sendID: "own1", replies: 0, delivered: true))
+        cold.session.jumpToBottom()
+        XCTAssertNil(cold.session.sentPill)
+        cold.tearDown()
     }
 
     /// Sending from the tail follows it, with no pill.
@@ -158,7 +182,7 @@ import MatronDesignSystem
                                   isOwn: true, sendState: .sent))
         try await h.emit(items)
         XCTAssertTrue(h.controller.session.scrollModel.isFollowingTail)
-        XCTAssertNil(h.bridge.sentReplies)
+        XCTAssertNil(h.bridge.sentPill)
         XCTAssertEqual(h.clipY, h.maxY, accuracy: 0.5)
     }
 
@@ -993,7 +1017,7 @@ import MatronDesignSystem
         XCTAssertFalse(h.controller.session.scrollModel.isFollowingTail)
         XCTAssertEqual(h.controller.session.scrollModel.topAnchor(), readerAnchor)
         XCTAssertEqual(h.clipY, h.controller.session.scrollModel.contentOffsetY, accuracy: 0.5)
-        XCTAssertEqual(h.bridge.sentReplies, 0)
+        XCTAssertEqual(h.bridge.sentPill?.replies, 0)
         XCTAssertEqual(h.controller.session.extendRequestCount, requests)
 
         h.controller.holdsHostedSlicesForTesting = false

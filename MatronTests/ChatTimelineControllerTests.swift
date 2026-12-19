@@ -59,25 +59,68 @@ final class ChatTimelineControllerTests: XCTestCase {
         XCTAssertFalse(h.bridge.isFollowingTail)
         XCTAssertEqual(h.collectionView.contentOffset.y, 300, accuracy: 0.5)
         XCTAssertEqual(h.controller.scrollModel.topAnchor(), anchor)
-        XCTAssertEqual(h.bridge.sentReplies, 0)
+        XCTAssertEqual(h.bridge.sentPill, SentWhileReading(sendID: "61", replies: 0, delivered: true))
 
         items.append(TimelineFixtures.text(62))
         try await h.emit(items)
         XCTAssertEqual(h.collectionView.contentOffset.y, 300, accuracy: 0.5)
-        XCTAssertEqual(h.bridge.sentReplies, 1)
+        XCTAssertEqual(h.bridge.sentPill?.replies, 1)
         // A second send from further up starts a new count.
         items.append(TimelineFixtures.text(63, own: true))
         try await h.emit(items)
-        XCTAssertEqual(h.bridge.sentReplies, 0)
+        XCTAssertEqual(h.bridge.sentPill, SentWhileReading(sendID: "63", replies: 0, delivered: true))
         items.append(TimelineFixtures.text(64))
         items.append(TimelineFixtures.text(65))
         try await h.emit(items)
-        XCTAssertEqual(h.bridge.sentReplies, 2)
+        XCTAssertEqual(h.bridge.sentPill?.replies, 2)
 
         h.bridge.jumpToBottom()
         XCTAssertTrue(h.bridge.isFollowingTail)
-        XCTAssertNil(h.bridge.sentReplies)
+        XCTAssertNil(h.bridge.sentPill)
         XCTAssertEqual(h.collectionView.contentOffset.y, h.maxOffset, accuracy: 0.5)
+    }
+
+    /// The send and a fast reply can land in one snapshot: the send is
+    /// still seen, and the reply counted.
+    func test_ownSendAndAReplyInOneSnapshotStillShowThePill() async throws {
+        let h = TimelineHarness()
+        var items = TimelineFixtures.conversation(60)
+        try await h.start(with: items)
+        h.drag(to: 300)
+        items += [TimelineFixtures.text(61, own: true), TimelineFixtures.text(62)]
+        try await h.emit(items)
+        XCTAssertFalse(h.bridge.isFollowingTail)
+        XCTAssertEqual(h.collectionView.contentOffset.y, 300, accuracy: 0.5)
+        XCTAssertEqual(h.bridge.sentPill, SentWhileReading(sendID: "61", replies: 1, delivered: true))
+    }
+
+    /// Older history paging in above the reader is not a reply.
+    func test_olderHistoryDoesNotCountAsReplies() async throws {
+        let h = TimelineHarness()
+        let items = Array(TimelineFixtures.conversation(80).suffix(40))
+        try await h.start(with: items)
+        h.drag(to: 300)
+        try await h.emit(items + [TimelineFixtures.text(81, own: true)])
+        XCTAssertEqual(h.bridge.sentPill?.replies, 0)
+        try await h.emit(TimelineFixtures.conversation(80) + [TimelineFixtures.text(81, own: true)])
+        XCTAssertEqual(h.bridge.sentPill?.replies, 0)
+    }
+
+    /// A message still on its way (or failed) gets no "Sent ✓".
+    func test_undeliveredSendShowsThePillWithoutSent() async throws {
+        let h = TimelineHarness()
+        var items = TimelineFixtures.conversation(60)
+        try await h.start(with: items)
+        h.drag(to: 300)
+        let sent = TimelineFixtures.text(61, own: true)
+        items.append(TimelineItem(id: "echo:a", sender: sent.sender, timestamp: sent.timestamp, kind: sent.kind,
+                                  isOwn: true, sendState: .queued))
+        try await h.emit(items)
+        XCTAssertEqual(h.bridge.sentPill, SentWhileReading(sendID: "echo:a", replies: 0, delivered: false))
+        // Delivered: the echo becomes the journal row.
+        items[items.count - 1] = sent
+        try await h.emit(items)
+        XCTAssertEqual(h.bridge.sentPill, SentWhileReading(sendID: "61", replies: 0, delivered: true))
     }
 
     /// Sending from the tail follows it, with no pill.
@@ -88,7 +131,7 @@ final class ChatTimelineControllerTests: XCTestCase {
         items.append(TimelineFixtures.text(61, own: true))
         try await h.emit(items)
         XCTAssertTrue(h.bridge.isFollowingTail)
-        XCTAssertNil(h.bridge.sentReplies)
+        XCTAssertNil(h.bridge.sentPill)
         XCTAssertEqual(h.collectionView.contentOffset.y, h.maxOffset, accuracy: 0.5)
     }
 
@@ -100,24 +143,31 @@ final class ChatTimelineControllerTests: XCTestCase {
         h.drag(to: 300)
         items.append(TimelineFixtures.text(61, own: true))
         try await h.emit(items)
-        XCTAssertEqual(h.bridge.sentReplies, 0)
+        XCTAssertNotNil(h.bridge.sentPill)
         h.drag(to: h.maxOffset)
         XCTAssertTrue(h.bridge.isFollowingTail)
-        XCTAssertNil(h.bridge.sentReplies)
+        XCTAssertNil(h.bridge.sentPill)
         // Leaving the tail again shows the plain button.
         h.drag(to: 300)
         XCTAssertFalse(h.bridge.isFollowingTail)
-        XCTAssertNil(h.bridge.sentReplies)
+        XCTAssertNil(h.bridge.sentPill)
     }
 
     func test_sentPillWording() {
-        XCTAssertEqual(JumpToBottomButton.sentLabel(replies: 0), "Sent ✓ · Jump to latest ↓")
-        XCTAssertEqual(JumpToBottomButton.sentLabel(replies: 1), "Sent ✓ · 1 new reply · Jump to latest ↓")
-        XCTAssertEqual(JumpToBottomButton.sentLabel(replies: 2), "Sent ✓ · 2 new replies · Jump to latest ↓")
-        XCTAssertEqual(JumpToBottomButton.sentAccessibilityLabel(replies: 0), "Jump to latest")
-        XCTAssertEqual(JumpToBottomButton.sentAccessibilityLabel(replies: 3), "Jump to latest, 3 new replies")
-        XCTAssertEqual(JumpToBottomButton.sentAnnouncement(replies: 0), "Sent.")
-        XCTAssertEqual(JumpToBottomButton.sentAnnouncement(replies: 1), "Sent. 1 new reply.")
+        let pill = { (replies: Int, delivered: Bool) in
+            SentWhileReading(sendID: "1", replies: replies, delivered: delivered)
+        }
+        XCTAssertEqual(pill(0, true).label, "Sent ✓ · Jump to latest ↓")
+        XCTAssertEqual(pill(1, true).label, "Sent ✓ · 1 new reply · Jump to latest ↓")
+        XCTAssertEqual(pill(2, true).label, "Sent ✓ · 2 new replies · Jump to latest ↓")
+        XCTAssertEqual(pill(0, false).label, "Jump to latest ↓")
+        XCTAssertEqual(pill(1, false).label, "1 new reply · Jump to latest ↓")
+        XCTAssertEqual(pill(0, true).accessibilityLabel, "Jump to latest")
+        XCTAssertEqual(pill(3, false).accessibilityLabel, "Jump to latest, 3 new replies")
+        XCTAssertEqual(pill(0, true).announcement, "Sent.")
+        XCTAssertEqual(pill(1, true).announcement, "Sent. 1 new reply.")
+        XCTAssertEqual(pill(2, false).announcement, "2 new replies.")
+        XCTAssertNil(pill(0, false).announcement)
     }
 
     func test_activityFooterPinsWhileFollowing_andIsNotARow() async throws {

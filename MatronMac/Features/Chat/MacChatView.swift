@@ -1045,7 +1045,7 @@ struct MacChatView: View {
             }
             .overlay(alignment: .bottomTrailing) {
                 if !timelineBridge.isFollowingTail {
-                    JumpToBottomButton(sentReplies: timelineBridge.sentReplies) { timelineBridge.jumpToBottom() }
+                    JumpToBottomButton(sent: timelineBridge.sentPill) { timelineBridge.jumpToBottom() }
                 }
             }
             .overlay(alignment: .topTrailing) {

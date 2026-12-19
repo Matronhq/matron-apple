@@ -580,7 +580,7 @@ struct ChatView: View {
         }
         .overlay(alignment: .bottomTrailing) {
             if !timelineBridge.isFollowingTail {
-                JumpToBottomButton(sentReplies: timelineBridge.sentReplies) { timelineBridge.jumpToBottom() }
+                JumpToBottomButton(sent: timelineBridge.sentPill) { timelineBridge.jumpToBottom() }
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -1199,7 +1199,7 @@ struct SubChatView: View {
             // user has left the live tail.
             .overlay(alignment: .bottomTrailing) {
                 if !timelineBridge.isFollowingTail {
-                    JumpToBottomButton(sentReplies: timelineBridge.sentReplies) { timelineBridge.jumpToBottom() }
+                    JumpToBottomButton(sent: timelineBridge.sentPill) { timelineBridge.jumpToBottom() }
                 }
             }
         }

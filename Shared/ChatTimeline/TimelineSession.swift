@@ -4,6 +4,7 @@ import os
 import MatronChat
 import MatronModels
 import MatronViewModels
+import MatronDesignSystem
 
 /// Un-gated breadcrumbs for the UIKit timeline — same subsystem as the
 /// SwiftUI path's `ios-chat-view`, so field traces read as one story.
@@ -30,7 +31,9 @@ final class TimelineSession {
     /// not the reader's.
     private(set) var isApplyingLayout = false
     private(set) var isTornDown = false
-    private var lastTailID: String?
+    /// The newest own message seen so far (see `handleOwnSend`); `nil`
+    /// until the first apply.
+    private var newestOwn: (id: String?, timestamp: Date?)?
     private var extendInFlight = false
     /// The window head an extend last came back with unchanged AND the
     /// view model confirmed exhausted: near-top stops asking until the
@@ -71,12 +74,14 @@ final class TimelineSession {
     /// The blank-chat tripwire's fire count (spec §2 invariant). A test seam
     /// and a field-diagnostics counter; should stay 0 forever.
     private(set) var invariantSnapCount = 0
-    /// The replies there were when the reader sent from further up (see
-    /// `handleTailChange`); nil once they are back at the tail.
-    private var sentWhileReadingBaseline: Set<String>?
-    /// The jump button's "Sent ✓" pill: the replies since that send, or nil
-    /// when there is no pill.
-    private(set) var sentReplyCount: Int?
+    /// The reader sent from further up and has not been back to the tail
+    /// since (see `handleOwnSend`): the jump button is the "Sent ✓" pill.
+    private var sentWhileReading = false
+    /// What the pill shows, or nil for the plain jump button.
+    private(set) var sentPill: SentWhileReading?
+    /// Rooms whose pill is up, so a controller replaced mid-read (a Mac
+    /// side pane opening) brings it back along with the reader's place.
+    private static var roomsWithSentPill: Set<String> = []
 
     init(viewModel: ChatViewModel, surface: any TimelineSurface, metrics: TimelineScrollModel.Metrics = .init()) {
         self.viewModel = viewModel
@@ -92,8 +97,10 @@ final class TimelineSession {
         // Read at mount, not in `init`: a controller can exist before its
         // room's position is stored (`TimelineHarness(attach: false)`).
         pendingRestore = ChatScrollPositionMemory.retrievePosition(roomID: viewModel.roomID)
-        // A bridge outlives its controller: no pill carries over from one.
-        surface?.sentRepliesChanged(nil)
+        // The pill comes back only with the place it was shown at.
+        sentWhileReading = pendingRestore != nil && Self.roomsWithSentPill.contains(viewModel.roomID)
+        if !sentWhileReading { Self.roomsWithSentPill.remove(viewModel.roomID) }
+        surface?.sentPillChanged(nil)
         if pendingRestore != nil {
             // Same as the SwiftUI path: a remembered position opens released.
             scrollModel.stopFollowing()
@@ -220,7 +227,7 @@ final class TimelineSession {
         // in the same pass (a focus handled first would be overwritten).
         handlePendingRestore()
         handlePendingFocus()
-        handleTailChange()
+        handleOwnSend()
         // A prepend that lands while the reader is still near the top keeps
         // revealing; a detached window's bottom keeps sliding. A jump's own
         // landing apply is excluded (`suppressEdgeTriggersUntilScroll`):
@@ -268,40 +275,56 @@ final class TimelineSession {
     // MARK: Position rules
 
     /// Your own outgoing message, sent while reading further up, keeps your
-    /// place: the jump button becomes a "Sent ✓" pill counting the replies
-    /// since. Sent from the tail, the timeline follows it as before.
-    private func handleTailChange() {
-        let tail = viewModel.lastRenderableItemID
-        defer { lastTailID = tail }
-        guard let tail, let previous = lastTailID, tail != previous,
-              viewModel.lastRenderableItemIsOwn, !scrollModel.isFollowingTail else { return }
+    /// place: the jump button becomes the "Sent ✓" pill, counting the
+    /// replies since. Sent from the tail, the timeline follows it as before.
+    /// A send is a newer own message than the newest one seen, wherever it
+    /// sits: a reply in the same snapshot can already be below it.
+    private func handleOwnSend() {
+        // The first rows to land are the chat opening, not a send.
+        guard !viewModel.rows.isEmpty else { return }
+        let own = newestOwnItem()
+        let current = (id: own?.id, timestamp: own?.timestamp)
+        defer { newestOwn = current }
+        guard let previous = newestOwn, let own, own.id != previous.id,
+              previous.timestamp.map({ own.timestamp >= $0 }) ?? true,
+              !scrollModel.isFollowingTail else { return }
         timelineLogger.breadcrumb("stay (own send while reading)")
-        sentWhileReadingBaseline = Set(replyIDs())
+        sentWhileReading = true
+        Self.roomsWithSentPill.insert(viewModel.roomID)
         refreshSentPill()
     }
 
-    /// The other side's messages in the room, oldest first.
-    private func replyIDs() -> [String] {
-        viewModel.rows.compactMap { row in
-            guard case .message(let item) = row, !item.isOwn, case .text = item.kind else { return nil }
-            return item.id
+    private func newestOwnItem() -> TimelineItem? {
+        for row in viewModel.rows.reversed() {
+            if case .message(let item) = row, item.isOwn { return item }
         }
+        return nil
     }
 
-    /// Recount the pill's replies, or drop the pill once the reader follows
-    /// the tail again (a jump, or scrolling down to it).
+    /// Recount the pill: the other side's messages after the newest own one
+    /// (older history paging in lands above it, so never counts). Drop the
+    /// pill once the reader follows the tail again (a jump, or scrolling
+    /// down to it).
     private func refreshSentPill() {
-        var count: Int?
-        if let baseline = sentWhileReadingBaseline {
-            if scrollModel.isFollowingTail {
-                sentWhileReadingBaseline = nil
-            } else {
-                count = replyIDs().reduce(0) { baseline.contains($1) ? $0 : $0 + 1 }
+        if sentWhileReading, scrollModel.isFollowingTail {
+            sentWhileReading = false
+            Self.roomsWithSentPill.remove(viewModel.roomID)
+        }
+        var pill: SentWhileReading?
+        if sentWhileReading {
+            var replies = 0
+            for row in viewModel.rows.reversed() {
+                guard case .message(let item) = row else { continue }
+                if item.isOwn {
+                    pill = SentWhileReading(sendID: item.id, replies: replies, delivered: item.sendState == .sent)
+                    break
+                }
+                if case .text = item.kind { replies += 1 }
             }
         }
-        guard count != sentReplyCount else { return }
-        sentReplyCount = count
-        surface?.sentRepliesChanged(count)
+        guard pill != sentPill else { return }
+        sentPill = pill
+        surface?.sentPillChanged(pill)
     }
 
     /// The jump-to-latest button.

@@ -1661,8 +1661,8 @@ final class MacTimelineController: NSViewController, TimelineSurface, NSTableVie
         bridge.setFollowing(following)
     }
 
-    func sentRepliesChanged(_ replies: Int?) {
-        bridge.setSentReplies(replies)
+    func sentPillChanged(_ pill: SentWhileReading?) {
+        bridge.setSentPill(pill)
     }
 
     /// The INVARIANT breadcrumb's real offset (diagnostics only).
