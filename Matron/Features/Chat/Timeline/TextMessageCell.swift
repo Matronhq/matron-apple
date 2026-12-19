@@ -221,6 +221,10 @@ final class TextMessageCell: UICollectionViewCell, UITextViewDelegate {
         case .code:
             let view = CodeBlockSegmentView()
             view.messageBodyForEditMenu = { [weak self] in self?.render?.content.body }
+            view.quoteSelection = { [weak self] passage in
+                guard let self, let content = self.render?.content, Int64(content.itemID) != nil else { return }
+                self.quoteAction?(content, passage)
+            }
             // The body text view reads the code where it sits.
             view.hidesCodeFromAccessibility()
             return view

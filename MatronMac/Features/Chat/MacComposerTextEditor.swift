@@ -203,6 +203,8 @@ struct MacComposerTextEditor: NSViewRepresentable {
             case #selector(NSResponder.moveDown(_:)):
                 return parent.onMoveDown()
             case #selector(NSResponder.cancelOperation(_:)):
+                // An input method's composition takes Esc first.
+                if textView.hasMarkedText() { return false }
                 return parent.onCancel()
             default:
                 return false

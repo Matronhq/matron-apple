@@ -67,10 +67,12 @@ public struct ChatQuote: Equatable, Hashable, Sendable, Identifiable {
         return (quotes.map(\.block) + (body.isEmpty ? [] : [body])).joined(separator: "\n\n")
     }
 
-    /// A slash command goes out exactly as typed: quotes in front of it
-    /// would hide it from the agent's command handling.
+    /// A command (`/compact`, or the `!` form the composer also takes)
+    /// goes out exactly as typed: quotes in front of it would hide it from
+    /// the agent's command handling.
     public static func isCommand(_ typed: String) -> Bool {
-        typed.drop(while: { $0.isWhitespace }).hasPrefix("/")
+        let start = typed.drop(while: { $0.isWhitespace })
+        return start.hasPrefix("/") || start.hasPrefix("!")
     }
 
     /// The link to a message: its conversation and its sequence number.

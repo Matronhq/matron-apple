@@ -117,6 +117,12 @@ final class ChatQuoteTests: XCTestCase {
         XCTAssertEqual(lists.quotes(in: "c1").map(\.seq), [2])
     }
 
+    func testABangCommandGoesAsTypedToo() {
+        var lists = ChatQuoteLists()
+        _ = lists.add(quote("one"))
+        XCTAssertEqual(lists.send("!compact", in: "c1").sent, [])
+    }
+
     func testWithoutQuotesASendIsTheTypedText() {
         XCTAssertEqual(ChatQuoteLists().send("Hello", in: "c1"), QuotedSend(text: "Hello", sent: []))
     }
