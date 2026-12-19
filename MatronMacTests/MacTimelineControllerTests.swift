@@ -120,16 +120,45 @@ import MatronDesignSystem
     }
     #endif
 
-    func test_ownSendReturnsToBottom() async throws {
+    /// Sending while reading further up keeps the reader's place and turns
+    /// the jump button into the "Sent ✓" pill; the jump clears it.
+    func test_ownSendWhileReadingKeepsThePlace() async throws {
         let h = MacTimelineHarness()
         var items = h.texts(100)
         try await h.start(with: items)
         h.controller.session.userDragBegan()
         h.controller.session.userScrolled(toOffset: 0)
+        let anchor = h.controller.session.scrollModel.topAnchor()
+        items.append(TimelineItem(id: "own1", sender: "@me:s", timestamp: Date(), kind: .text(body: "mine", formattedHTML: nil),
+                                  isOwn: true, sendState: .sent))
+        try await h.emit(items)
+        XCTAssertFalse(h.controller.session.scrollModel.isFollowingTail)
+        XCTAssertEqual(h.controller.session.scrollModel.topAnchor(), anchor)
+        XCTAssertEqual(h.clipY, h.controller.session.scrollModel.contentOffsetY, accuracy: 0.5)
+        XCTAssertEqual(h.bridge.sentReplies, 0)
+
+        items.append(TimelineItem(id: "reply1", sender: "@bot:s", timestamp: Date(), kind: .text(body: "an answer", formattedHTML: nil),
+                                  isOwn: false, sendState: .sent))
+        try await h.emit(items)
+        XCTAssertEqual(h.bridge.sentReplies, 1)
+        XCTAssertEqual(h.controller.session.scrollModel.topAnchor(), anchor)
+
+        h.bridge.jumpToBottom()
+        XCTAssertTrue(h.controller.session.scrollModel.isFollowingTail)
+        XCTAssertNil(h.bridge.sentReplies)
+        XCTAssertEqual(h.clipY, h.maxY, accuracy: 0.5)
+    }
+
+    /// Sending from the tail follows it, with no pill.
+    func test_ownSendAtTheBottomFollows() async throws {
+        let h = MacTimelineHarness()
+        var items = h.texts(100)
+        try await h.start(with: items)
         items.append(TimelineItem(id: "own1", sender: "@me:s", timestamp: Date(), kind: .text(body: "mine", formattedHTML: nil),
                                   isOwn: true, sendState: .sent))
         try await h.emit(items)
         XCTAssertTrue(h.controller.session.scrollModel.isFollowingTail)
+        XCTAssertNil(h.bridge.sentReplies)
         XCTAssertEqual(h.clipY, h.maxY, accuracy: 0.5)
     }
 
@@ -922,8 +951,8 @@ import MatronDesignSystem
     /// Fix round 1, finding 3: while an extension's hosted rows wait for
     /// slices, a stream commit and the reader's own send at the tail show
     /// on the next pass, without the rows still being measured above. The
-    /// own send returns to the bottom; paging waits for the whole window,
-    /// which then prepends with the tail still pinned.
+    /// own send keeps the reader's place; paging waits for the whole window,
+    /// which then prepends under the same anchor.
     func test_aTailChangeDuringExtensionSlicingAppliesOnTheNextPass() async throws {
         let h = MacTimelineHarness()
         let clock = FakeClock()
@@ -954,22 +983,25 @@ import MatronDesignSystem
         XCTAssertTrue(h.controller.session.scrollModel.isNearTop)
         XCTAssertEqual(h.controller.session.extendRequestCount, requests)
 
-        // The reader's own send: on screen, and back at the bottom.
+        // The reader's own send: on screen, and the reader stays put.
         let own = TimelineItem(id: "own1", sender: "@me:s", timestamp: lastDay.addingTimeInterval(60),
                                kind: .text(body: "mine", formattedHTML: nil), isOwn: true, sendState: .sent)
+        let readerAnchor = try XCTUnwrap(h.controller.session.scrollModel.topAnchor())
         h.service.emit(items + [own])
         try await waitUntil { h.controller.session.scrollModel.rows.last?.id == "own1" }
         XCTAssertTrue(h.controller.isSlicingHostedRowsForTesting)
-        XCTAssertTrue(h.controller.session.scrollModel.isFollowingTail)
-        XCTAssertEqual(h.clipY, h.maxY, accuracy: 0.5)
+        XCTAssertFalse(h.controller.session.scrollModel.isFollowingTail)
+        XCTAssertEqual(h.controller.session.scrollModel.topAnchor(), readerAnchor)
+        XCTAssertEqual(h.clipY, h.controller.session.scrollModel.contentOffsetY, accuracy: 0.5)
+        XCTAssertEqual(h.bridge.sentReplies, 0)
         XCTAssertEqual(h.controller.session.extendRequestCount, requests)
 
         h.controller.holdsHostedSlicesForTesting = false
         try await h.settle(timeout: 15)
         let model = h.controller.session.scrollModel
         XCTAssertGreaterThan(model.rows.count, before.count + 100)
-        XCTAssertTrue(model.isFollowingTail)
-        XCTAssertEqual(h.clipY, h.maxY, accuracy: 0.5)
+        XCTAssertFalse(model.isFollowingTail)
+        XCTAssertEqual(h.clipY, model.contentOffsetY, accuracy: 0.5)
         XCTAssertEqual(h.controller.session.invariantSnapCount, 0)
         for i in 0..<model.rows.count {
             XCTAssertEqual(h.controller.tableView.rect(ofRow: i + 1).minY, model.rowMinY(at: i), accuracy: 0.5)

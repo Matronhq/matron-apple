@@ -227,9 +227,8 @@ public final class ChatViewModel {
     public private(set) var lastRenderableItemID: TimelineItem.ID?
 
     /// Whether the current tail row is the user's own message. The views
-    /// use this on tail changes: your own outgoing message always returns
-    /// you to the bottom (standard chat behaviour), even if follow-tail
-    /// mode was disarmed at the moment you sent.
+    /// use this on tail changes: your own outgoing message, sent while
+    /// reading further up, keeps your place and shows the "Sent ✓" pill.
     public private(set) var lastRenderableItemIsOwn = false
 
     /// Every scroll-target id in the current snapshot: `item.id` for

@@ -135,6 +135,14 @@ final class ChatTimelineBridge {
         if isFollowingTail != following { isFollowingTail = following }
     }
 
+    /// The replies since an own send from further up: the jump button shows
+    /// the "Sent ✓" pill while this is set.
+    private(set) var sentReplies: Int?
+
+    func setSentReplies(_ replies: Int?) {
+        if sentReplies != replies { sentReplies = replies }
+    }
+
     func setLoadingFirstRows(_ loading: Bool) {
         if isLoadingFirstRows != loading { isLoadingFirstRows = loading }
     }
@@ -643,6 +651,10 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate, 
 
     func followingChanged(_ following: Bool) {
         bridge.setFollowing(following)
+    }
+
+    func sentRepliesChanged(_ replies: Int?) {
+        bridge.setSentReplies(replies)
     }
 
     /// The INVARIANT breadcrumb's real offset (diagnostics only).

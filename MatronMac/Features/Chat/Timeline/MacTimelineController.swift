@@ -1661,6 +1661,10 @@ final class MacTimelineController: NSViewController, TimelineSurface, NSTableVie
         bridge.setFollowing(following)
     }
 
+    func sentRepliesChanged(_ replies: Int?) {
+        bridge.setSentReplies(replies)
+    }
+
     /// The INVARIANT breadcrumb's real offset (diagnostics only).
     var currentOffsetY: CGFloat? { isViewLoaded ? scrollView.contentView.bounds.origin.y : nil }
 

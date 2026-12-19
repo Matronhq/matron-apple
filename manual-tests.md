@@ -292,7 +292,8 @@ Use a long conversation (thousands of events) unless an item says otherwise.
 - [ ] Stay at the bottom while a reply streams: the growing tail stays pinned to the bottom, with no jitter or gap under the last line.
 - [ ] Scroll up, click the jump button: lands at the very bottom, and a new message after that keeps it pinned.
 - [ ] Scroll far up, then use the top-right jump-to-my-message pill (or ⇧⌘U): your last own message lands at the top of the viewport and flashes; the jump-to-bottom button then takes you back down.
-- [ ] Send a message while scrolled up in history: the timeline jumps to your message at the bottom and stays pinned while the reply streams.
+- [ ] Send a message while scrolled up in history: the timeline stays where you are reading, and the jump button becomes a centred "Sent ✓ · Jump to latest ↓" pill that counts the replies as they arrive ("1 new reply"). VoiceOver announces "Sent." Click the pill: you land at the bottom and the pill goes. Scrolling down to the bottom by hand also clears it.
+- [ ] Send a message from the bottom: the timeline follows it and stays pinned while the reply streams; no pill.
 - [ ] Find in Chat (⌘F) → click a Message result, and the TOC → click an entry: the target row lands at the top of the viewport and flashes once. Repeat for a message far back in history (not loaded yet).
 - [ ] While reading history (not at the bottom), resize the window narrower and wider, and drag the sub-chat / items split divider: the message at the top of the viewport stays at the top, no bubble is clipped or overlaps its neighbour, and text rewraps cleanly after the drag ends.
 - [ ] Answer an ask-user card in the timeline: the card's row grows/shrinks to fit the answered state with no overlap or gap, and rows below move with it.

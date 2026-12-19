@@ -12,9 +12,9 @@ import MatronViewModels
 let timelineLogger = Logger(subsystem: "chat.matron", category: "ios-chat-timeline")
 
 /// The platform-neutral rules of the chat timeline (spec 2026-09-26, moved
-/// out of `ChatTimelineController` for the Mac timeline): follow-tail and
-/// own-send pinning, scroll-position restore, jumps, paging at the edges,
-/// suspend/resume and the blank-chat invariant. It owns the
+/// out of `ChatTimelineController` for the Mac timeline): follow-tail, the
+/// own send that keeps a reader's place, scroll-position restore, jumps,
+/// paging at the edges, suspend/resume and the blank-chat invariant. It owns the
 /// `TimelineScrollModel` and is the ONLY writer of the surface's offset —
 /// always the value the model decided, through `performLayoutUpdate`.
 @MainActor
@@ -71,6 +71,12 @@ final class TimelineSession {
     /// The blank-chat tripwire's fire count (spec §2 invariant). A test seam
     /// and a field-diagnostics counter; should stay 0 forever.
     private(set) var invariantSnapCount = 0
+    /// The replies there were when the reader sent from further up (see
+    /// `handleTailChange`); nil once they are back at the tail.
+    private var sentWhileReadingBaseline: Set<String>?
+    /// The jump button's "Sent ✓" pill: the replies since that send, or nil
+    /// when there is no pill.
+    private(set) var sentReplyCount: Int?
 
     init(viewModel: ChatViewModel, surface: any TimelineSurface, metrics: TimelineScrollModel.Metrics = .init()) {
         self.viewModel = viewModel
@@ -86,6 +92,8 @@ final class TimelineSession {
         // Read at mount, not in `init`: a controller can exist before its
         // room's position is stored (`TimelineHarness(attach: false)`).
         pendingRestore = ChatScrollPositionMemory.retrievePosition(roomID: viewModel.roomID)
+        // A bridge outlives its controller: no pill carries over from one.
+        surface?.sentRepliesChanged(nil)
         if pendingRestore != nil {
             // Same as the SwiftUI path: a remembered position opens released.
             scrollModel.stopFollowing()
@@ -254,20 +262,46 @@ final class TimelineSession {
         present()
         surface?.setContentOffset(scrollModel.contentOffsetY)
         surface?.followingChanged(scrollModel.isFollowingTail)
+        refreshSentPill()
     }
 
     // MARK: Position rules
 
-    /// Your own outgoing message always returns you to the bottom.
+    /// Your own outgoing message, sent while reading further up, keeps your
+    /// place: the jump button becomes a "Sent ✓" pill counting the replies
+    /// since. Sent from the tail, the timeline follows it as before.
     private func handleTailChange() {
         let tail = viewModel.lastRenderableItemID
         defer { lastTailID = tail }
         guard let tail, let previous = lastTailID, tail != previous,
               viewModel.lastRenderableItemIsOwn, !scrollModel.isFollowingTail else { return }
-        timelineLogger.breadcrumb("follow-tail ON (own send)")
-        storedSinceLastMove = false
-        if !viewModel.windowContainsTail { viewModel.resetHistoryWindow() }
-        performLayoutUpdate { model in model.followTail() }
+        timelineLogger.breadcrumb("stay (own send while reading)")
+        sentWhileReadingBaseline = Set(replyIDs())
+        refreshSentPill()
+    }
+
+    /// The other side's messages in the room, oldest first.
+    private func replyIDs() -> [String] {
+        viewModel.rows.compactMap { row in
+            guard case .message(let item) = row, !item.isOwn, case .text = item.kind else { return nil }
+            return item.id
+        }
+    }
+
+    /// Recount the pill's replies, or drop the pill once the reader follows
+    /// the tail again (a jump, or scrolling down to it).
+    private func refreshSentPill() {
+        var count: Int?
+        if let baseline = sentWhileReadingBaseline {
+            if scrollModel.isFollowingTail {
+                sentWhileReadingBaseline = nil
+            } else {
+                count = replyIDs().reduce(0) { baseline.contains($1) ? $0 : $0 + 1 }
+            }
+        }
+        guard count != sentReplyCount else { return }
+        sentReplyCount = count
+        surface?.sentRepliesChanged(count)
     }
 
     /// The jump-to-latest button.
@@ -331,6 +365,7 @@ final class TimelineSession {
             storedSinceLastMove = false
             timelineLogger.breadcrumb("follow-tail ON (settled at tail)")
             surface?.followingChanged(true)
+            refreshSentPill()
         }
     }
 

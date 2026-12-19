@@ -242,20 +242,19 @@ final class TimelineRestoreTests: XCTestCase {
         XCTAssertEqual(restored.offsetInRow, 12, accuracy: 0.5)
     }
 
-    /// MUST 4: an explicit store latches "don't overwrite on tearDown"; your
-    /// own send afterwards re-arms follow-tail, so a dismantle must forget
-    /// the stale entry rather than keep it.
-    func test_ownSendAfterAnExplicitStore_tearDownForgetsTheStaleEntry() async throws {
+    /// MUST 4: an explicit store latches "don't overwrite on tearDown". Your
+    /// own send from that place keeps it, so a dismantle keeps the entry.
+    func test_ownSendAfterAnExplicitStore_tearDownKeepsTheEntry() async throws {
         let h = TimelineHarness()
         let items = TimelineFixtures.conversation(60)
         try await h.start(with: items)
         h.drag(to: 1000)
         h.bridge.storeScrollPosition()
-        XCTAssertNotNil(ChatScrollPositionMemory.retrievePosition(roomID: h.viewModel.roomID))
+        let stored = try XCTUnwrap(ChatScrollPositionMemory.retrievePosition(roomID: h.viewModel.roomID))
         try await h.emit(items + [TimelineFixtures.text(61, own: true)])
-        XCTAssertTrue(h.bridge.isFollowingTail, "precondition: own send follows")
+        XCTAssertFalse(h.bridge.isFollowingTail, "precondition: own send keeps the place")
         h.controller.tearDown()
-        XCTAssertNil(ChatScrollPositionMemory.retrievePosition(roomID: h.viewModel.roomID))
+        XCTAssertEqual(ChatScrollPositionMemory.retrievePosition(roomID: h.viewModel.roomID)?.itemID, stored.itemID)
     }
 
     /// MUST 4: a status-bar scroll-to-top after an explicit store moves the
