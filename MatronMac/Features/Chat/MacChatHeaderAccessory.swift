@@ -246,75 +246,39 @@ struct MacCoordinatorPageHeaderCluster: View {
     }
 }
 
-/// Quiet / Everything on the Coordinator page: quiet shows the user's
-/// messages, the replies to them and the cards that need them, and folds
-/// the rest (`ChatViewModel.quietView`). The page starts where the display
-/// mode says (`UserSettingsStore.coordinatorShowsQuiet`); a click only
-/// peeks, until the next launch or display mode change, and is never saved.
-/// Sits in the Your requests capsule.
-struct MacCoordinatorQuietButton: View {
-    let chatVM: ChatViewModel
-    let userSettings: UserSettingsStore?
-    /// The switch where no settings are at hand (tests).
-    @State private var fallbackQuiet = true
-
-    private var quiet: Bool { userSettings?.coordinatorShowsQuiet ?? fallbackQuiet }
-
-    private func setQuiet(_ value: Bool) {
-        if let userSettings {
-            userSettings.peekCoordinator(quiet: value)
-        } else {
-            fallbackQuiet = value
-        }
-    }
-
-    var body: some View {
-        Button { setQuiet(!quiet) } label: {
-            Image(systemName: quiet ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
-        }
-        .help(quiet ? "Quiet view: background events are folded. Click to show everything."
-                    : "Showing everything. Click for the quiet view.")
-        .accessibilityLabel("Quiet view")
-        .accessibilityValue(quiet ? "On" : "Off")
-        // Keyed to the chat: a Coordinator switched while the page is up
-        // gets the same view. A jump that leaves the quiet view (a
-        // milestone) peeks at Everything here too.
-        .task(id: ObjectIdentifier(chatVM)) {
-            chatVM.quietView = quiet
-            chatVM.onLeaveQuietView = { setQuiet(false) }
-        }
-        .onChange(of: quiet) { _, value in chatVM.quietView = value }
-        // The same chat may also be open as an ordinary chat, which shows
-        // everything; the page sets it again when it comes back.
-        .onDisappear {
-            chatVM.quietView = false
-            chatVM.onLeaveQuietView = nil
-        }
-    }
-}
-
-/// Quiet view and Your requests on the Coordinator page, one capsule:
-/// the quiet switch, and the user's own messages in the Coordinator chat,
-/// each with its answers.
+/// Your requests on the Coordinator page: the user's own messages in the
+/// Coordinator chat, each with its answers. The capsule also starts the
+/// page's chat where the display mode says
+/// (`UserSettingsStore.coordinatorStartsQuiet`): the quiet view in Quiet,
+/// which shows the user's messages, the replies to them and the cards that
+/// need them and folds the rest (`ChatViewModel.quietView`); everything in
+/// Standard and Developer.
 struct MacCoordinatorRequestsCapsule: View {
     let chatVM: ChatViewModel
     var userSettings: UserSettingsStore? = nil
     @State private var showingRequests = false
 
+    private var startsQuiet: Bool { userSettings?.coordinatorStartsQuiet ?? true }
+
     var body: some View {
-        HStack(spacing: 14) {
-            MacCoordinatorQuietButton(chatVM: chatVM, userSettings: userSettings)
-            Button { showingRequests = true } label: { Image(systemName: "clock.arrow.circlepath") }
-                .help("Your requests")
-                .accessibilityLabel("Your requests")
-                .popover(isPresented: $showingRequests, arrowEdge: .bottom) {
-                    MacCoordinatorRequestsPopover(chatVM: chatVM) { showingRequests = false }
-                }
-        }
+        Button { showingRequests = true } label: { Image(systemName: "clock.arrow.circlepath") }
+            .help("Your requests")
+            .accessibilityLabel("Your requests")
+            .popover(isPresented: $showingRequests, arrowEdge: .bottom) {
+                MacCoordinatorRequestsPopover(chatVM: chatVM) { showingRequests = false }
+            }
             .modifier(MacChatHeaderInactiveDim(opacity: 0.5))
             .padding(.horizontal, 12)
             .frame(height: MacChatToolbar.clusterHeight)
             .modifier(MacChatHeaderGlass())
+            // Keyed to the chat: a Coordinator switched while the page is
+            // up starts the same way. A jump that needs a folded row shows
+            // everything until the page next appears or the mode changes.
+            .task(id: ObjectIdentifier(chatVM)) { chatVM.quietView = startsQuiet }
+            .onChange(of: startsQuiet) { _, quiet in chatVM.quietView = quiet }
+            // The same chat may also be open as an ordinary chat, which
+            // shows everything; the page sets it again when it comes back.
+            .onDisappear { chatVM.quietView = false }
     }
 }
 

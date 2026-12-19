@@ -438,7 +438,7 @@ public final class ChatViewModel {
     /// mode): the user's messages, the replies to them and the cards that
     /// need them, with every run of other rows folded into one row
     /// (`QuietTimeline`). The view sets it from
-    /// `UserSettingsStore.coordinatorShowsQuiet`; a change rebuilds the rows.
+    /// `UserSettingsStore.coordinatorStartsQuiet`; a change rebuilds the rows.
     public var quietView: Bool = false {
         didSet {
             guard quietView != oldValue else { return }
@@ -450,17 +450,11 @@ public final class ChatViewModel {
     /// switches to Everything first (`focusOrPark`).
     @ObservationIgnored private var quietHiddenIDs: Set<String> = []
 
-    /// Told when a jump leaves the quiet view on its own, so the view that
-    /// set `quietView` can record it as a peek
-    /// (`UserSettingsStore.peekCoordinator`): its switch then shows
-    /// Everything too, and reapplying it later doesn't fold the row the
-    /// user was taken to. Nothing is saved.
-    @ObservationIgnored public var onLeaveQuietView: (@MainActor () -> Void)?
-
-    /// Leaves the quiet view and says so (`onLeaveQuietView`).
+    /// Leaves the quiet view for a jump that needs a folded or unloaded
+    /// row. Nothing is saved: the Coordinator chat starts quiet again the
+    /// next time it appears, if the display mode says so.
     private func showEverything() {
         quietView = false
-        onLeaveQuietView?()
     }
 
     private func applyDerivedRecompute() {

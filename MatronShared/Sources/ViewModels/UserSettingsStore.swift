@@ -17,15 +17,7 @@ public final class UserSettingsStore {
     private static let logger = Logger(subsystem: "chat.matron", category: "user-settings")
 
     /// `nil` until the first `GET /settings` answers.
-    public private(set) var settings: UserSettings? {
-        didSet {
-            // A new display mode, here or from another device, ends a peek:
-            // the Coordinator goes back to the mode's own view.
-            if (settings?.effectiveDisplayMode ?? .quiet) != (oldValue?.effectiveDisplayMode ?? .quiet) {
-                coordinatorPeekQuiet = nil
-            }
-        }
-    }
+    public private(set) var settings: UserSettings?
     /// `nil` until the journal answers; `false` once `GET /settings` 404s —
     /// a journal predating the route, where the settings screens hide the
     /// switch.
@@ -59,23 +51,9 @@ public final class UserSettingsStore {
     /// a journal that reports it.
     public var showsDisplayMode: Bool { isSupported != false && settings?.displayMode != nil }
 
-    /// The Coordinator's Quiet / Everything switch, flipped away from what
-    /// the display mode starts it on; `nil` follows the mode. Kept in memory
-    /// only: the next launch, or a new display mode, starts from the mode
-    /// again.
-    public private(set) var coordinatorPeekQuiet: Bool?
-
-    /// Whether the Coordinator chat shows its quiet view now: the peek if
-    /// there is one, otherwise the display mode's starting view (Quiet in
-    /// Quiet, Everything in Standard and Developer).
-    public var coordinatorShowsQuiet: Bool { coordinatorPeekQuiet ?? displayMode.coordinatorStartsQuiet }
-
-    /// The Coordinator's switch, or a jump that needs everything shown.
-    /// Lasts until the next launch or display mode change, and is never
-    /// saved.
-    public func peekCoordinator(quiet: Bool) {
-        coordinatorPeekQuiet = quiet == displayMode.coordinatorStartsQuiet ? nil : quiet
-    }
+    /// Whether the Coordinator chat starts in its quiet view: only in the
+    /// Quiet display mode. Standard and Developer show every event.
+    public var coordinatorStartsQuiet: Bool { displayMode.coordinatorStartsQuiet }
 
     /// The auto-archive choice's words, shared by the iPhone and the Mac.
     public static let autoArchiveTitle = "Archive idle conversations"
