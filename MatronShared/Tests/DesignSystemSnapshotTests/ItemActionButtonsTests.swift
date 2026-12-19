@@ -80,6 +80,14 @@ final class ItemActionButtonsTests: XCTestCase {
     }
 
     #if os(macOS)
+    /// A filled button's label stays readable on a light accent colour.
+    func testFilledLabelTurnsDarkOnALightAccent() {
+        XCTAssertTrue(ItemActionButtonStyle.accentIsLight(.systemYellow.usingColorSpace(.sRGB)!))
+        XCTAssertFalse(ItemActionButtonStyle.accentIsLight(NSColor(srgbRed: 0, green: 0.48, blue: 1, alpha: 1)))
+    }
+    #endif
+
+    #if os(macOS)
     /// Review (PR #242): stacked, a 40-character label must give way to
     /// the measure — `.fixedSize()` pinned it to one line wider than a
     /// 375pt phone. Measured by laying the real view out, not by reading

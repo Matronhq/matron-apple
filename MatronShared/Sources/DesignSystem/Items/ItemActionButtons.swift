@@ -126,24 +126,57 @@ struct ItemActionButtons: View {
 struct ItemActionButtonStyle: ButtonStyle {
     let filled: Bool
     @Environment(\.isEnabled) private var isEnabled
+    /// Keyboard focus on the Mac: a custom style draws no focus ring of
+    /// its own, so this one draws it.
+    @Environment(\.isFocused) private var isFocused
 
     func makeBody(configuration: Configuration) -> some View {
-        configuration.label
+        let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
+        return configuration.label
             .font(.body.weight(filled ? .semibold : .regular))
-            .foregroundStyle(filled ? Color.white : Color.accentColor)
+            .foregroundStyle(filled ? Self.filledLabel : Color.accentColor)
             .padding(.horizontal, Self.horizontalPadding)
             .padding(.vertical, Self.verticalPadding)
             .background {
-                let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
                 if filled {
                     shape.fill(Color.accentColor)
                 } else {
                     shape.strokeBorder(Color.accentColor, lineWidth: 1.5)
                 }
             }
-            .contentShape(RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous))
+            .contentShape(shape)
+            .overlay {
+                #if os(macOS)
+                if isFocused {
+                    shape.stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3).padding(-2)
+                }
+                #endif
+            }
             .opacity(isEnabled ? (configuration.isPressed ? 0.6 : 1) : 0.4)
     }
+
+    /// The label on a filled button: white, or black on a light accent
+    /// colour (a Mac user may pick yellow), as the system's prominent
+    /// buttons choose.
+    static var filledLabel: Color {
+        #if os(macOS)
+        return accentIsLight(NSColor.controlAccentColor) ? .black : .white
+        #else
+        return .white
+        #endif
+    }
+
+    #if os(macOS)
+    /// Whether `color` is light enough that white text on it is hard to
+    /// read (relative luminance above 0.6).
+    static func accentIsLight(_ color: NSColor) -> Bool {
+        guard let rgb = color.usingColorSpace(.sRGB) else { return false }
+        func linear(_ c: CGFloat) -> CGFloat { c <= 0.03928 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        let luminance = 0.2126 * linear(rgb.redComponent) + 0.7152 * linear(rgb.greenComponent)
+            + 0.0722 * linear(rgb.blueComponent)
+        return luminance > 0.6
+    }
+    #endif
 
     #if os(macOS)
     static let horizontalPadding: CGFloat = 10
