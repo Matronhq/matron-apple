@@ -31,6 +31,9 @@ struct MacCoordinatorPageChrome {
     /// The Coordinator chat while its column is on screen; `nil` hides
     /// Your requests (a jump would land off screen).
     var requestsChatVM: ChatViewModel?
+    /// The user's journal settings, beside `requestsChatVM`: the display
+    /// mode sets where the page's chat starts, Quiet or Everything.
+    var userSettings: UserSettingsStore? = nil
 
     /// What the header draws from this; closures aren't comparable.
     struct DrawnState: Equatable {
@@ -38,12 +41,14 @@ struct MacCoordinatorPageChrome {
         var canGoBack: Bool
         var canGoForward: Bool
         var requestsChat: ObjectIdentifier?
+        var userSettings: ObjectIdentifier?
 
         init(_ chrome: MacCoordinatorPageChrome?) {
             present = chrome != nil
             canGoBack = chrome?.navigation.canGoBack ?? false
             canGoForward = chrome?.navigation.canGoForward ?? false
             requestsChat = chrome?.requestsChatVM.map(ObjectIdentifier.init)
+            userSettings = chrome?.userSettings.map(ObjectIdentifier.init)
         }
     }
 }
@@ -184,7 +189,7 @@ struct MacChatHeaderBar: View {
                     // no view model while Tasks or a sub-chat replace the
                     // column.
                     if let chatVM = page?.requestsChatVM {
-                        MacCoordinatorRequestsCapsule(chatVM: chatVM)
+                        MacCoordinatorRequestsCapsule(chatVM: chatVM, userSettings: page?.userSettings)
                     }
                     toolbar.buttonsItem
                     toolbar.subagentsCapsule
@@ -243,14 +248,28 @@ struct MacCoordinatorPageHeaderCluster: View {
 
 /// Quiet / Everything on the Coordinator page: quiet shows the user's
 /// messages, the replies to them and the cards that need them, and folds
-/// the rest (`ChatViewModel.quietView`). The choice is kept across launches.
+/// the rest (`ChatViewModel.quietView`). The page starts where the display
+/// mode says (`UserSettingsStore.coordinatorShowsQuiet`); a click only
+/// peeks, until the next launch or display mode change, and is never saved.
 /// Sits in the Your requests capsule.
 struct MacCoordinatorQuietButton: View {
     let chatVM: ChatViewModel
-    @AppStorage(ChatViewModel.coordinatorQuietViewKey) private var quiet = true
+    let userSettings: UserSettingsStore?
+    /// The switch where no settings are at hand (tests).
+    @State private var fallbackQuiet = true
+
+    private var quiet: Bool { userSettings?.coordinatorShowsQuiet ?? fallbackQuiet }
+
+    private func setQuiet(_ value: Bool) {
+        if let userSettings {
+            userSettings.peekCoordinator(quiet: value)
+        } else {
+            fallbackQuiet = value
+        }
+    }
 
     var body: some View {
-        Button { quiet.toggle() } label: {
+        Button { setQuiet(!quiet) } label: {
             Image(systemName: quiet ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
         }
         .help(quiet ? "Quiet view: background events are folded. Click to show everything."
@@ -258,12 +277,19 @@ struct MacCoordinatorQuietButton: View {
         .accessibilityLabel("Quiet view")
         .accessibilityValue(quiet ? "On" : "Off")
         // Keyed to the chat: a Coordinator switched while the page is up
-        // gets the same choice.
-        .task(id: ObjectIdentifier(chatVM)) { chatVM.quietView = quiet }
+        // gets the same view. A jump that leaves the quiet view (a
+        // milestone) peeks at Everything here too.
+        .task(id: ObjectIdentifier(chatVM)) {
+            chatVM.quietView = quiet
+            chatVM.onLeaveQuietView = { setQuiet(false) }
+        }
         .onChange(of: quiet) { _, value in chatVM.quietView = value }
         // The same chat may also be open as an ordinary chat, which shows
         // everything; the page sets it again when it comes back.
-        .onDisappear { chatVM.quietView = false }
+        .onDisappear {
+            chatVM.quietView = false
+            chatVM.onLeaveQuietView = nil
+        }
     }
 }
 
@@ -272,11 +298,12 @@ struct MacCoordinatorQuietButton: View {
 /// each with its answers.
 struct MacCoordinatorRequestsCapsule: View {
     let chatVM: ChatViewModel
+    var userSettings: UserSettingsStore? = nil
     @State private var showingRequests = false
 
     var body: some View {
         HStack(spacing: 14) {
-            MacCoordinatorQuietButton(chatVM: chatVM)
+            MacCoordinatorQuietButton(chatVM: chatVM, userSettings: userSettings)
             Button { showingRequests = true } label: { Image(systemName: "clock.arrow.circlepath") }
                 .help("Your requests")
                 .accessibilityLabel("Your requests")

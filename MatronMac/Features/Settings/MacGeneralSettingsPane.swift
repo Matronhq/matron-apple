@@ -45,6 +45,7 @@ struct MacGeneralSettingsPane: View {
                     .foregroundStyle(.secondary)
             }
             MacNewChatDefaultsSection(store: deps.newChatDefaults(for: session))
+            MacDisplayModeSettingsSection(store: deps.userSettings(for: session))
             MacAutoArchiveSettingsSection(store: deps.userSettings(for: session))
         }
         .formStyle(.grouped)
@@ -52,9 +53,10 @@ struct MacGeneralSettingsPane: View {
         // On opening as well as on every connect: a `defaults` frame missed
         // while the socket was down is caught here.
         .task { await deps.newChatDefaults(for: session).refresh() }
-        // Archive stays hidden until the settings store has loaded; the For
-        // you section refreshes it on the Coordinator pane, so this pane
-        // needs its own read to recover a missed connect-time fetch.
+        // Display mode and Archive stay hidden until the settings store has
+        // loaded; the For you section refreshes it on the Coordinator pane,
+        // so this pane needs its own read to recover a missed connect-time
+        // fetch.
         .task { await deps.userSettings(for: session).refresh() }
     }
 }

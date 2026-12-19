@@ -434,14 +434,11 @@ public final class ChatViewModel {
     /// also re-bucket without going through `applySnapshot`. Single
     /// pass — filter + bucket + first/last extraction in one walk so
     /// we don't traverse `items` four times.
-    /// The quiet view (the Coordinator's default): the user's messages, the
-    /// replies to them and the cards that need them, with every run of
-    /// other rows folded into one row (`QuietTimeline`). The view sets it;
-    /// a change rebuilds the rows.
-    /// The `UserDefaults` key both apps keep the Coordinator's quiet-view
-    /// choice under; quiet is the default.
-    public static let coordinatorQuietViewKey = "coordinator.quietView"
-
+    /// The quiet view (where the Coordinator starts in the Quiet display
+    /// mode): the user's messages, the replies to them and the cards that
+    /// need them, with every run of other rows folded into one row
+    /// (`QuietTimeline`). The view sets it from
+    /// `UserSettingsStore.coordinatorShowsQuiet`; a change rebuilds the rows.
     public var quietView: Bool = false {
         didSet {
             guard quietView != oldValue else { return }
@@ -453,12 +450,17 @@ public final class ChatViewModel {
     /// switches to Everything first (`focusOrPark`).
     @ObservationIgnored private var quietHiddenIDs: Set<String> = []
 
-    /// Leaves the quiet view through the saved choice, so the Quiet switch
-    /// on either app shows Everything too and reapplying it later doesn't
-    /// fold the row the user was taken to.
+    /// Told when a jump leaves the quiet view on its own, so the view that
+    /// set `quietView` can record it as a peek
+    /// (`UserSettingsStore.peekCoordinator`): its switch then shows
+    /// Everything too, and reapplying it later doesn't fold the row the
+    /// user was taken to. Nothing is saved.
+    @ObservationIgnored public var onLeaveQuietView: (@MainActor () -> Void)?
+
+    /// Leaves the quiet view and says so (`onLeaveQuietView`).
     private func showEverything() {
-        UserDefaults.standard.set(false, forKey: Self.coordinatorQuietViewKey)
         quietView = false
+        onLeaveQuietView?()
     }
 
     private func applyDerivedRecompute() {

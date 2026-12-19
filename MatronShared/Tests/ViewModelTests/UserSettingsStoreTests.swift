@@ -12,6 +12,7 @@ private final class FakeUserSettingsAPI: UserSettingsProviding, @unchecked Senda
     private var _stored: UserSettings
     private var _patches: [Bool] = []
     private var _autoArchivePatches: [Int] = []
+    private var _displayModePatches: [DisplayMode] = []
     private var _gets = 0
     private var _getError: Error?
     private var _patchError: Error?
@@ -23,6 +24,7 @@ private final class FakeUserSettingsAPI: UserSettingsProviding, @unchecked Senda
     var stored: UserSettings { get { lock.withLock { _stored } } set { lock.withLock { _stored = newValue } } }
     var patches: [Bool] { lock.withLock { _patches } }
     var autoArchivePatches: [Int] { lock.withLock { _autoArchivePatches } }
+    var displayModePatches: [DisplayMode] { lock.withLock { _displayModePatches } }
     var gets: Int { lock.withLock { _gets } }
     var getError: Error? { get { lock.withLock { _getError } } set { lock.withLock { _getError = newValue } } }
     var patchError: Error? { get { lock.withLock { _patchError } } set { lock.withLock { _patchError = newValue } } }
@@ -61,6 +63,15 @@ private final class FakeUserSettingsAPI: UserSettingsProviding, @unchecked Senda
         if let patchError { throw patchError }
         return lock.withLock {
             _stored.autoArchiveDays = autoArchiveDays
+            return _stored
+        }
+    }
+
+    func updateUserSettings(displayMode: DisplayMode) async throws -> UserSettings {
+        lock.withLock { _displayModePatches.append(displayMode) }
+        if let patchError { throw patchError }
+        return lock.withLock {
+            _stored.displayMode = displayMode
             return _stored
         }
     }
@@ -271,5 +282,110 @@ final class UserSettingsStoreTests: XCTestCase {
         await eventually("error cleared") { store.errorMessage == nil }
         XCTAssertEqual(store.settings?.notices, false)
         store.stop()
+    }
+
+    // MARK: Display mode and the Coordinator's starting view
+
+    func testTheCoordinatorStartsQuietBeforeTheJournalAnswers() {
+        let store = makeStore(FakeUserSettingsAPI(stored: UserSettings()))
+        XCTAssertEqual(store.displayMode, .quiet)
+        XCTAssertTrue(store.coordinatorShowsQuiet)
+        XCTAssertFalse(store.showsDisplayMode, "hidden until the journal answers")
+    }
+
+    func testEachModeSetsTheCoordinatorsStartingView() async {
+        let expected: [DisplayMode: Bool] = [.quiet: true, .standard: false, .developer: false]
+        for (mode, quiet) in expected {
+            let store = makeStore(FakeUserSettingsAPI(stored: UserSettings(displayMode: mode)))
+            await store.refresh()
+            XCTAssertEqual(store.displayMode, mode)
+            XCTAssertEqual(store.coordinatorShowsQuiet, quiet, "\(mode)")
+            XCTAssertTrue(store.showsDisplayMode)
+        }
+    }
+
+    /// An older journal sends no display mode: the Coordinator starts
+    /// quiet, as it always did, and Settings offers no choice.
+    func testAJournalWithoutDisplayModeStartsQuietAndHidesTheChoice() async {
+        let store = makeStore(FakeUserSettingsAPI(stored: UserSettings(notices: true)))
+        await store.refresh()
+        XCTAssertEqual(store.displayMode, .quiet)
+        XCTAssertTrue(store.coordinatorShowsQuiet)
+        XCTAssertFalse(store.showsDisplayMode)
+    }
+
+    func testAPeekFlipsTheViewAndFlippingBackFollowsTheModeAgain() async {
+        let store = makeStore(FakeUserSettingsAPI(stored: UserSettings(displayMode: .quiet)))
+        await store.refresh()
+        store.peekCoordinator(quiet: false)
+        XCTAssertFalse(store.coordinatorShowsQuiet)
+        XCTAssertEqual(store.coordinatorPeekQuiet, false)
+        store.peekCoordinator(quiet: true)
+        XCTAssertTrue(store.coordinatorShowsQuiet)
+        XCTAssertNil(store.coordinatorPeekQuiet, "back on the mode's own view: no peek left")
+    }
+
+    /// A peek is never saved: the next launch (a new store) starts from the
+    /// display mode, and nothing is written to `UserDefaults`.
+    func testAPeekIsNotKept() async {
+        // The key the Coordinator's switch was once saved under.
+        let oldKey = "coordinator.quietView"
+        UserDefaults.standard.removeObject(forKey: oldKey)
+        let api = FakeUserSettingsAPI(stored: UserSettings(displayMode: .standard))
+        let first = makeStore(api)
+        await first.refresh()
+        first.peekCoordinator(quiet: true)
+        XCTAssertTrue(first.coordinatorShowsQuiet)
+        XCTAssertEqual(api.displayModePatches, [], "a peek sends nothing to the journal")
+        XCTAssertNil(UserDefaults.standard.object(forKey: oldKey), "a peek writes nothing to disk")
+
+        let next = makeStore(api)
+        await next.refresh()
+        XCTAssertFalse(next.coordinatorShowsQuiet, "the next launch starts from Standard: Everything")
+    }
+
+    func testANewDisplayModeEndsAPeek() async {
+        let store = makeStore(FakeUserSettingsAPI(stored: UserSettings(displayMode: .quiet)))
+        store.start()
+        await store.refresh()
+        store.peekCoordinator(quiet: false)
+        frames.continuation.yield(UserSettings(notices: false, displayMode: .quiet))
+        await eventually("same-mode frame applied") { store.settings?.notices == false }
+        XCTAssertFalse(store.coordinatorShowsQuiet, "a frame that keeps the mode keeps the peek")
+        frames.continuation.yield(UserSettings(displayMode: .developer))
+        await eventually("frame applied") { store.displayMode == .developer }
+        XCTAssertNil(store.coordinatorPeekQuiet)
+        XCTAssertFalse(store.coordinatorShowsQuiet)
+        store.peekCoordinator(quiet: true)
+        frames.continuation.yield(UserSettings(displayMode: .quiet))
+        await eventually("frame applied") { store.displayMode == .quiet }
+        XCTAssertNil(store.coordinatorPeekQuiet)
+        XCTAssertTrue(store.coordinatorShowsQuiet)
+        store.stop()
+    }
+
+    func testSetDisplayModePatchesAndMovesTheCoordinator() async {
+        let api = FakeUserSettingsAPI(stored: UserSettings(displayMode: .quiet))
+        let store = makeStore(api)
+        await store.refresh()
+        await store.setDisplayMode(.standard)
+        XCTAssertEqual(api.displayModePatches, [.standard])
+        XCTAssertEqual(store.displayMode, .standard)
+        XCTAssertFalse(store.coordinatorShowsQuiet)
+        XCTAssertNil(store.displayModeErrorMessage)
+        await store.setDisplayMode(.standard)
+        XCTAssertEqual(api.displayModePatches, [.standard], "no write for the value already shown")
+    }
+
+    func testAFailedDisplayModeWritePutsTheChoiceBack() async {
+        let api = FakeUserSettingsAPI(stored: UserSettings(displayMode: .quiet))
+        let store = makeStore(api)
+        await store.refresh()
+        api.patchError = JournalAPIError.transport("offline")
+        await store.setDisplayMode(.developer)
+        XCTAssertEqual(store.displayMode, .quiet)
+        XCTAssertTrue(store.coordinatorShowsQuiet)
+        XCTAssertNotNil(store.displayModeErrorMessage)
+        XCTAssertNil(store.errorMessage, "the For you switch's message stays clear")
     }
 }

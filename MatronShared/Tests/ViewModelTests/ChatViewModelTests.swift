@@ -3255,6 +3255,25 @@ final class ChatViewModelTests: XCTestCase {
         XCTAssertEqual(fake.paginateCalls, 0, "the target row is already loaded — nothing to page in")
         vm.stop()
     }
+
+    /// A milestone jump in the quiet view switches to Everything and tells
+    /// the view, which records it as a peek. Nothing is saved: the key the
+    /// switch was once kept under stays unwritten.
+    @MainActor
+    func test_jumpToMilestone_inTheQuietView_showsEverythingAndSavesNothing() async throws {
+        let oldKey = "coordinator.quietView"
+        UserDefaults.standard.removeObject(forKey: oldKey)
+        let fake = PagingFakeTimelineService(loaded: [row(120, own: false)], olderPages: [])
+        let vm = ChatViewModel(roomID: "r1", timeline: fake, media: FakeMediaService())
+        vm.quietView = true
+        var told = 0
+        vm.onLeaveQuietView = { told += 1 }
+
+        await vm.jumpToMilestone(seq: 120)
+        XCTAssertFalse(vm.quietView, "the milestone's marker is folded in the quiet view")
+        XCTAssertEqual(told, 1)
+        XCTAssertNil(UserDefaults.standard.object(forKey: oldKey))
+    }
 }
 
 /// A `SearchService` that records the room-scoped queries it is asked.

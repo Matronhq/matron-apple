@@ -48,9 +48,10 @@ struct ChatView: View {
     @Environment(\.openVoiceMode) private var openVoiceMode
     /// The Coordinator tab's root chat: its header reads "Coordinator".
     @Environment(\.isCoordinatorRootChat) private var isCoordinatorRootChat
-    /// The Coordinator's quiet view (`ChatViewModel.quietView`), kept
-    /// across launches. Read only on the Coordinator's root chat.
-    @AppStorage(ChatViewModel.coordinatorQuietViewKey) private var coordinatorQuietView = true
+    /// The Coordinator's Quiet / Everything switch where no session's
+    /// settings are at hand (previews, tests). Otherwise the switch is
+    /// `UserSettingsStore.coordinatorShowsQuiet`.
+    @State private var coordinatorQuietFallback = true
     @State private var showCoordinatorRequests = false
     /// Back to the tab the app jumped to the Coordinator from; set on the
     /// Coordinator's root chat only.
@@ -113,7 +114,10 @@ struct ChatView: View {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
                 if isCoordinatorRootChat {
-                    Picker("Show", selection: $coordinatorQuietView) {
+                    Picker("Show", selection: Binding(
+                        get: { coordinatorShowsQuiet },
+                        set: { showCoordinatorQuiet($0) }
+                    )) {
                         Label("Quiet", systemImage: "text.bubble").tag(true)
                         Label("Everything", systemImage: "list.bullet").tag(false)
                     }
@@ -447,6 +451,31 @@ struct ChatView: View {
         }
     }
 
+    /// The user's journal settings: the display mode sets where the
+    /// Coordinator's root chat starts.
+    private var userSettings: UserSettingsStore? {
+        guard let deps, let session else { return nil }
+        return deps.userSettings(for: session)
+    }
+
+    /// Whether the Coordinator's root chat shows its quiet view: what the
+    /// display mode starts it on, or the ⋯ menu's peek. Read only on the
+    /// Coordinator's root chat.
+    private var coordinatorShowsQuiet: Bool {
+        userSettings?.coordinatorShowsQuiet ?? coordinatorQuietFallback
+    }
+
+    /// The ⋯ menu's Quiet / Everything, and a jump that needs everything
+    /// shown: a peek that lasts until the next launch or display mode
+    /// change, never saved.
+    private func showCoordinatorQuiet(_ quiet: Bool) {
+        if let userSettings {
+            userSettings.peekCoordinator(quiet: quiet)
+        } else {
+            coordinatorQuietFallback = quiet
+        }
+    }
+
     /// This chat's bell-slash and the ⓘ sheet's Notifications menu read it.
     private var notifyStore: NotifySettingsStore? {
         guard let deps, let session else { return nil }
@@ -754,10 +783,16 @@ struct ChatView: View {
                 conversationMissions = missions
             }
         }
-        // The Coordinator's root chat shows the quiet view unless the
-        // user picked Everything; every other chat shows everything.
-        .onAppear { viewModel.quietView = isCoordinatorRootChat && coordinatorQuietView }
-        .onChange(of: coordinatorQuietView) { _, quiet in
+        // The Coordinator's root chat starts where the display mode says
+        // (quiet in Quiet, everything otherwise), or where the user peeked;
+        // every other chat shows everything.
+        .onAppear {
+            viewModel.quietView = isCoordinatorRootChat && coordinatorShowsQuiet
+            if isCoordinatorRootChat {
+                viewModel.onLeaveQuietView = { showCoordinatorQuiet(false) }
+            }
+        }
+        .onChange(of: coordinatorShowsQuiet) { _, quiet in
             viewModel.quietView = isCoordinatorRootChat && quiet
         }
         .toolbar {
