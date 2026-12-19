@@ -280,7 +280,9 @@ final class TimelineSession {
 
     /// A Send tap while reading further up keeps your place: the jump
     /// button becomes the "Sent ✓" pill, counting the replies since. Sent
-    /// from the tail, the timeline follows the message as before.
+    /// from the tail, the timeline follows the message as before. Runs on
+    /// the next sync pass, and before a scroll that leaves the tail, so the
+    /// follow state read is the one the tap was made in.
     private func handleOwnSend() {
         guard let send = viewModel.lastOwnSend, send.generation != seenSendGeneration else { return }
         seenSendGeneration = send.generation
@@ -353,6 +355,7 @@ final class TimelineSession {
     /// still the user leaving the tail, so it releases follow-tail here
     /// (iOS `scrollViewShouldScrollToTop`).
     func userWillScrollToTop() {
+        handleOwnSend()
         landedAnchorHoldsTop = false
         if scrollModel.isFollowingTail {
             scrollModel.stopFollowing()
@@ -370,6 +373,7 @@ final class TimelineSession {
     }
 
     func userDragBegan() {
+        handleOwnSend()
         suppressEdgeTriggersUntilScroll = false
         landedAnchorHoldsTop = false
         storedSinceLastMove = false

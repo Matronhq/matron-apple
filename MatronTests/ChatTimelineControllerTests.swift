@@ -161,6 +161,20 @@ final class ChatTimelineControllerTests: XCTestCase {
         XCTAssertEqual(h.collectionView.contentOffset.y, h.maxOffset, accuracy: 0.5)
     }
 
+    /// A tap at the tail followed by a scroll up before the next sync pass
+    /// is still a send from the tail: no pill.
+    func test_scrollingUpRightAfterATapAtTheTailShowsNoPill() async throws {
+        let h = TimelineHarness()
+        var items = TimelineFixtures.conversation(60)
+        try await h.start(with: items)
+        h.viewModel.noteOwnSend()
+        h.drag(to: 300)
+        items.append(TimelineFixtures.text(61, own: true))
+        try await h.emit(items)
+        XCTAssertFalse(h.bridge.isFollowingTail)
+        XCTAssertNil(h.bridge.sentPill)
+    }
+
     /// Scrolling back down to the tail by hand drops the pill.
     func test_settlingAtTheTailClearsTheSentPill() async throws {
         let h = TimelineHarness()
