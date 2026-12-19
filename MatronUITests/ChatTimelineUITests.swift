@@ -96,18 +96,26 @@ final class ChatTimelineUITests: XCTestCase {
         XCTAssertFalse(app.buttons["chat.jumpToBottom"].exists)
     }
 
-    func test_sendKeepsTheTailVisible() {
+    func test_sendWhileReadingKeepsThePlace() {
         openPerfChat()
         timeline.swipeDown()
-        XCTAssertTrue(app.buttons["chat.jumpToBottom"].waitForExistence(timeout: 5))
+        let jump = app.buttons["chat.jumpToBottom"]
+        XCTAssertTrue(jump.waitForExistence(timeout: 5))
         let field = app.descendants(matching: .any)["composer.field"]
         field.tap()
         let text = "uitest-\(UUID().uuidString.prefix(8))"
         field.typeText(text)
         app.buttons["composer.send"].tap()
+        // The reader stays put; the jump button is now the "Sent ✓" pill.
+        let pill = app.buttons["chat.sentPill"]
+        XCTAssertTrue(pill.waitForExistence(timeout: 10))
+        XCTAssertTrue(pill.label.hasPrefix("Jump to latest"))
+        XCTAssertFalse(app.buttons["chat.jumpToBottom"].exists, "the pill replaces the round button")
         let sent = message(text)
+        XCTAssertFalse(sent.exists && isOnScreen(sent), "your own send keeps your place")
+        pill.tap()
         XCTAssertTrue(sent.waitForExistence(timeout: 10))
-        XCTAssertTrue(isOnScreen(sent), "your own send returns to the tail")
+        XCTAssertTrue(isOnScreen(sent), "the pill returns to the tail")
     }
 
     func test_streamingReplyStaysPinned() throws {

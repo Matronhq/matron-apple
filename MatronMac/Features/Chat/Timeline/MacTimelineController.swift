@@ -494,6 +494,7 @@ final class MacTimelineController: NSViewController, TimelineSurface, NSTableVie
             _ = viewModel.windowTailAnchorID
             _ = viewModel.pendingFocusID
             _ = viewModel.lastRenderableItemID
+            _ = viewModel.lastOwnSend?.generation
             _ = stripViewModel.children
             for case .message(let item) in viewModel.windowedRows {
                 if case .image(let url?, _, _, _) = item.kind { _ = viewModel.imagePixelSize(for: url) }
@@ -1659,6 +1660,10 @@ final class MacTimelineController: NSViewController, TimelineSurface, NSTableVie
 
     func followingChanged(_ following: Bool) {
         bridge.setFollowing(following)
+    }
+
+    func sentPillChanged(_ pill: SentWhileReading?) {
+        bridge.setSentPill(pill)
     }
 
     /// The INVARIANT breadcrumb's real offset (diagnostics only).

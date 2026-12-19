@@ -73,6 +73,14 @@ final class MacTimelineBridge {
         if isFollowingTail != following { isFollowingTail = following }
     }
 
+    /// Set after an own send from further up: the jump button shows the
+    /// "Sent ✓" pill.
+    private(set) var sentPill: SentWhileReading?
+
+    func setSentPill(_ pill: SentWhileReading?) {
+        if sentPill != pill { sentPill = pill }
+    }
+
     func setHasShownRows(_ shown: Bool) {
         if hasShownRows != shown { hasShownRows = shown }
     }
