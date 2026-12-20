@@ -726,7 +726,9 @@ public struct ItemDetailView: View {
                                         onSetAll: multiSelectActions.setAll.map { setAll in { setAll(nil, $0) } })
                 }
             } else if let onAction {
-                ItemActionButtons(actions: model.actions, selected: model.selectedAction, isEnabled: !model.isBusy, onChoose: onAction)
+                ItemActionButtons(actions: model.actions, selected: model.selectedAction,
+                                  recommended: model.item.recommendedAction, reason: model.item.recommendedReason,
+                                  isEnabled: !model.isBusy, onChoose: onAction)
             }
         case .divider: Divider()
         case .comment(let id):
@@ -1391,7 +1393,8 @@ public struct ItemDetailView: View {
                                     onSetAll: multiSelectActions.setAll.map { setAll in { setAll(c.id, $0) } })
             }
         } else if let onCommentAction, !offered.isEmpty {
-            ItemActionButtons(actions: offered, selected: model.selectedCommentActions[c.id], isEnabled: !model.isBusy,
+            ItemActionButtons(actions: offered, selected: model.selectedCommentActions[c.id],
+                              recommended: c.recommendedAction, reason: c.recommendedReason, isEnabled: !model.isBusy,
                               identifierPrefix: "comment-action-\(c.id)", onChoose: { label in onCommentAction(c.id, label) })
         }
     }
