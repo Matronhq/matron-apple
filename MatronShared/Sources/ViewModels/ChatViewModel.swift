@@ -460,12 +460,11 @@ public final class ChatViewModel {
     /// the mode again.
     private func showEverything(marking: Bool = true) {
         quietView = false
-        if marking { markQuietJump() } else { revealedForParkedJump = true }
+        // Unmarked (a parked jump), the background events stay shown until
+        // the Coordinator next starts its quiet view; folding them under
+        // someone reading search results would be the bigger surprise.
+        if marking { markQuietJump() }
     }
-
-    /// The quiet view was turned off for a jump that is parked and hasn't
-    /// landed: cancelling it turns the quiet view back on.
-    private var revealedForParkedJump = false
 
     /// Whether a jump left the quiet view, or landed while it was off and
     /// must not be folded by it coming on: `startQuietView` then keeps
@@ -479,7 +478,6 @@ public final class ChatViewModel {
     /// Before the Coordinator has started its quiet view the revision isn't
     /// known: the jump then belongs to whichever mode it next starts in.
     private func markQuietJump() {
-        revealedForParkedJump = false
         leftQuietForJump = true
         quietJumpRevision = hasStartedQuietView ? quietStartRevision : nil
     }
@@ -1529,10 +1527,6 @@ public final class ChatViewModel {
         chatSearchWantsFieldFocus = false
         // Only search's own jump dies with the bar; see `FocusOwner`.
         guard focusOwner == .search else { return }
-        // A parked search that turned the quiet view off and never landed:
-        // the quiet view comes back, as it was before the search.
-        if pendingChatSearchFocusSeq != nil, revealedForParkedJump, !leftQuietForJump { quietView = true }
-        revealedForParkedJump = false
         pendingChatSearchFocusSeq = nil
         focusTask?.cancel()
         focusOwner = nil
