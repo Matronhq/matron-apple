@@ -343,7 +343,14 @@ struct MacChatView: View {
         if localSubChatID != next.subChatID { localSubChatID = next.subChatID }
         if localRoomID != next.roomID { localRoomID = next.roomID }
         if itemsPaneState.path != next.path { itemsPaneState.path = next.path }
-        if !routeApplied { routeApplied = true }
+        if !routeApplied {
+            routeApplied = true
+            // The chat's first route is in: reopen what it remembers (only
+            // into an empty slot), then hold the rule for what it shows now.
+            restoreSidePanel()
+            if localRoute != nil { markdownPreview?.close() }
+            recordSidePanel(localRoute)
+        }
     }
 
     /// A tapped `matron://item/<n>` link in a message body,
@@ -535,9 +542,13 @@ struct MacChatView: View {
 
     /// Coming back to a chat reopens its Tasks or subagent, unless the way
     /// here already opened something (a Back/Forward restore, a link, a
-    /// pane carried over from the chat before).
+    /// pane carried over from the chat before). Runs once, on the chat's
+    /// first route apply, so the apply can't undo it.
     private func restoreSidePanel() {
-        guard localRoute == nil, let panel = sidePanelMemory?.panel(for: viewModel.roomID) else { return }
+        // Not over an open Markdown preview: one panel at a time, and the
+        // preview was opened more recently.
+        guard localRoute == nil, markdownPreview?.isOpen != true,
+              let panel = sidePanelMemory?.panel(for: viewModel.roomID) else { return }
         switch panel {
         case .tasks:
             showItemsPane = true
@@ -676,6 +687,8 @@ struct MacChatView: View {
         // panel opening closes the pane — and each chat remembers whether
         // it had Tasks or a subagent open.
         .onChange(of: localRoute) { _, route in
+            // Any change of pane settles a subagent still waiting to reopen.
+            pendingSubagentRestore = nil
             if route != nil { markdownPreview?.close() }
             recordSidePanel(route)
         }
@@ -690,13 +703,18 @@ struct MacChatView: View {
                 openSubChatID = pending
             }
         }
-        .task { restoreSidePanel() }
         // Esc closes the open pane, unless another view holds the key (the
         // chat's search bar) or an editable field other than the message
         // bar has the keyboard.
         .background {
             Button("") {
-                guard MacSidePanel.escapeMayClose(firstResponder: NSApp.keyWindow?.firstResponder) else { return }
+                let responder = NSApp.keyWindow?.firstResponder
+                guard MacSidePanel.escapeMayClose(firstResponder: responder) else {
+                    // Another field has the keyboard: it gets its Esc, as
+                    // if this shortcut weren't here.
+                    _ = responder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: nil)
+                    return
+                }
                 closeSidePanel()
             }
             .keyboardShortcut(localRoute != nil && (markdownPreview?.closesOnEscape ?? true) ? .cancelAction : nil)
