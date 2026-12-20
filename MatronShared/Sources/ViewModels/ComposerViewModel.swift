@@ -509,6 +509,7 @@ public final class ComposerViewModel {
         // its chips stay for the next typed message, as does a slash
         // command's.
         let quoted = leading == nil ? quoteStore.send(trimmed, in: roomID) : QuotedSend(text: trimmed, sent: [])
+        let quoteGeneration = quoteStore.generation
         let outgoing = quoted.text
         sendsInFlight += 1
         defer { sendsInFlight -= 1 }
@@ -528,7 +529,7 @@ public final class ComposerViewModel {
             } else {
                 try await sendAttachments(attachments, caption: outgoing)
             }
-            quoteStore.clear(quoted.sent, in: roomID)
+            quoteStore.clear(quoted.sent, in: roomID, generation: quoteGeneration)
             if !quoted.sent.isEmpty { quoteNotice = nil }
             // Record the sent line for Up/Down recall. `record` also ends
             // any in-progress walk. An empty caption isn't a sent line.
@@ -547,7 +548,7 @@ public final class ComposerViewModel {
             // delivered — restoring it would leave the user staring at
             // words they already sent, and re-sending would duplicate them.
             // The quotes rode on the caption: delivered with it, they go.
-            if failure.captionDelivered { quoteStore.clear(quoted.sent, in: roomID) }
+            if failure.captionDelivered { quoteStore.clear(quoted.sent, in: roomID, generation: quoteGeneration) }
             if !handBack(failure.unsent, text: failure.captionDelivered ? "" : pending) {
                 stagedAttachments = failure.unsent + stagedAttachments
                 if !failure.captionDelivered { restoreInput(pending) }

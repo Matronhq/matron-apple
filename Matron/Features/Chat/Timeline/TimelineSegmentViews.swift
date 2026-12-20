@@ -151,7 +151,8 @@ final class CodeBlockSegmentView: UIView, UITextViewDelegate {
         }
         // Reply quotes the selected code, as the prose text view's menu does.
         var reply: [UIMenuElement] = []
-        if let quoteSelection, range.length > 0, NSMaxRange(range) <= (textView.text as NSString).length {
+        if let quoteSelection = quoteSelection?(), range.length > 0,
+           NSMaxRange(range) <= (textView.text as NSString).length {
             let passage = (textView.text as NSString).substring(with: range)
             reply = [UIAction(title: "Reply", image: UIImage(systemName: "arrowshape.turn.up.left")) { _ in
                 quoteSelection(passage)
@@ -161,8 +162,10 @@ final class CodeBlockSegmentView: UIView, UITextViewDelegate {
         return UIMenu(children: reply + suggestedActions + [copyMessage])
     }
 
-    /// Reply with a quote of the selected code; `nil` offers no Reply.
-    var quoteSelection: ((String) -> Void)?
+    /// Reply with a quote of the selected code: asked when the menu opens,
+    /// and `nil` (or answering `nil`) offers no Reply — a message not sent
+    /// yet, or a chat with no message bar.
+    var quoteSelection: (() -> ((String) -> Void)?)?
 
     override func layoutSubviews() {
         super.layoutSubviews()

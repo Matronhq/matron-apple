@@ -63,6 +63,9 @@ struct MacComposerTextEditor: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
+        // A request made before this editor existed (a Reply, then the chat
+        // left and came back) is not a new one.
+        context.coordinator.focusRequestSeen = focusRequest
         let textView = ComposerTextView()
         textView.font = NSFont.preferredFont(forTextStyle: .body)
         textView.textColor = .labelColor

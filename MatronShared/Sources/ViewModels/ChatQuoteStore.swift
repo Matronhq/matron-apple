@@ -11,6 +11,9 @@ public final class ChatQuoteStore {
     public static let shared = ChatQuoteStore()
 
     public private(set) var lists = ChatQuoteLists()
+    /// Bumped by `removeAll` (sign-out): a send that started before it
+    /// must not clear quotes added after it.
+    public private(set) var generation = 0
 
     public init() {}
 
@@ -30,8 +33,16 @@ public final class ChatQuoteStore {
 
     public func send(_ typed: String, in convoID: String) -> QuotedSend { lists.send(typed, in: convoID) }
 
-    public func clear(_ sent: [ChatQuote], in convoID: String) { lists.clear(sent, in: convoID) }
+    /// After a send: drops the quotes it carried, unless the store was
+    /// emptied since it started (`generation`).
+    public func clear(_ sent: [ChatQuote], in convoID: String, generation: Int? = nil) {
+        if let generation, generation != self.generation { return }
+        lists.clear(sent, in: convoID)
+    }
 
     /// Sign-out: another account must not find this one's quotes.
-    public func removeAll() { lists.removeAll() }
+    public func removeAll() {
+        lists.removeAll()
+        generation += 1
+    }
 }

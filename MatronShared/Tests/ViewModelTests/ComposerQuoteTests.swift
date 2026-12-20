@@ -65,6 +65,19 @@ final class ComposerQuoteTests: XCTestCase {
         XCTAssertEqual(store.quotes(in: "c2").count, 1)
     }
 
+    /// A send that started before a sign-out doesn't clear quotes added
+    /// after it.
+    func testALateSendAfterSignOutLeavesNewQuotes() {
+        let store = ChatQuoteStore()
+        let q = quote("One")
+        store.add(q)
+        let generation = store.generation
+        store.removeAll()
+        store.add(q)
+        store.clear([q], in: "c1", generation: generation)
+        XCTAssertEqual(store.quotes(in: "c1"), [q])
+    }
+
     func testRemovingAChip() {
         let (vm, _, store) = make()
         let q = quote("One")
