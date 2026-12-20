@@ -149,8 +149,15 @@ struct ItemActionButtonStyle: ButtonStyle {
                 #if os(macOS)
                 // Inside the button's own edge, so a host sized to the row
                 // never clips it.
+                // On a filled button the label's colour, inset from the edge, so
+                // it stands out from the accent fill; on an outlined one the
+                // system's focus colour.
                 if isFocused {
-                    shape.strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 2.5)
+                    if filled {
+                        shape.inset(by: 2.5).strokeBorder(Self.filledLabel, lineWidth: 2)
+                    } else {
+                        shape.strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 2.5)
+                    }
                 }
                 #endif
             }
