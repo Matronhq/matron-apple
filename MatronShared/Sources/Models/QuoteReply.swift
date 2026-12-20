@@ -140,7 +140,9 @@ public struct ChatQuote: Equatable, Hashable, Sendable, Identifiable {
             }
             var text = Substring(trimmed)
             while text.hasPrefix(">") { text = text.dropFirst().drop(while: { $0 == " " }) }
-            if let heading = text.range(of: "^#{1,6}\\s+", options: .regularExpression) {
+            // A heading: `#`s after at most three spaces, then a space or
+            // the end of the line.
+            if indent <= 3, let heading = text.range(of: "^#{1,6}(\\s+|$)", options: .regularExpression) {
                 text = text[heading.upperBound...]
                 // A heading is one line: indented code may follow it.
                 paragraphOpen = false

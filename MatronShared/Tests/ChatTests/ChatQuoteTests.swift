@@ -180,6 +180,15 @@ final class ChatQuotePlainTextTests: XCTestCase {
                        "Steps\nmake *all*\nmake **test**\nDone.")
     }
 
+    func testABareHeadingMayBeFollowedByCode() {
+        XCTAssertEqual(ChatQuote.plainText(fromMarkdown: "##\n    make *all*"), "\nmake *all*")
+    }
+
+    func testAnIndentedHashInAParagraphIsNotAHeading() {
+        XCTAssertEqual(ChatQuote.plainText(fromMarkdown: "Hello\n    # not a heading\n    **world**"),
+                       "Hello\n# not a heading\nworld")
+    }
+
     func testCodeFencesKeepTheirLines() {
         XCTAssertEqual(ChatQuote.plainText(fromMarkdown: "Run:\n```\nmake *all*\n```"), "Run:\nmake *all*")
     }
