@@ -1015,7 +1015,8 @@ final class JournalTimelineServiceTests: XCTestCase {
     /// the delivered message until the staleness sweep.
     func testAnEchoConfirmedBeforeItsRowWasAttemptedIsNotHeldWhenItLeaves() async throws {
         let overlay = JournalTimelineService.OverlayState(staleness: 30)
-        await overlay.reconcile(with: [agentText(1)], ownSender: "user:alice")   // the chat's first load
+        await overlay.setTail([agentText(1)], epoch: 0)                         // the chat's first load
+        await overlay.reconcile(with: [agentText(1)], ownSender: "user:alice")
         await overlay.setOutbox([outboxRow("sent", body: "hi", attempts: 0)])
         await overlay.reconcile(with: [agentText(1), ownText(2, "hi")], ownSender: "user:alice")
         await overlay.setOutbox([outboxRow("sent", body: "hi", attempts: 1)])
@@ -1030,9 +1031,22 @@ final class JournalTimelineServiceTests: XCTestCase {
     /// row at all.
     func testAnEchoConfirmedBeforeTheOutboxReportedItIsNotHeldWhenItLeaves() async throws {
         let overlay = JournalTimelineService.OverlayState(staleness: 30)
+        await overlay.setTail([agentText(1)], epoch: 0)
         await overlay.reconcile(with: [agentText(1)], ownSender: "user:alice")
         await overlay.reconcile(with: [agentText(1), ownText(2, "hi")], ownSender: "user:alice")
         await overlay.setOutbox([outboxRow("sent", body: "hi", attempts: 0)])
+        await overlay.setOutbox([outboxRow("sent", body: "hi", attempts: 1)])
+        await overlay.setOutbox([])
+        let visible = await overlay.visibleSends
+        XCTAssertTrue(visible.isEmpty)
+    }
+
+    /// A brand-new chat has no history: its first message's confirmation
+    /// counts too.
+    func testInAnEmptyChatTheFirstConfirmationIsRemembered() async throws {
+        let overlay = JournalTimelineService.OverlayState(staleness: 30)
+        await overlay.setTail([], epoch: 0)
+        await overlay.reconcile(with: [ownText(1, "hi")], ownSender: "user:alice")
         await overlay.setOutbox([outboxRow("sent", body: "hi", attempts: 1)])
         await overlay.setOutbox([])
         let visible = await overlay.visibleSends
@@ -1043,6 +1057,7 @@ final class JournalTimelineServiceTests: XCTestCase {
     /// later send with the same words is still held until its own row.
     func testAnOwnRowFromTheFirstLoadDoesNotReleaseALaterEcho() async throws {
         let overlay = JournalTimelineService.OverlayState(staleness: 30)
+        await overlay.setTail([ownText(1, "hi")], epoch: 0)
         await overlay.reconcile(with: [ownText(1, "hi")], ownSender: "user:alice")
         await overlay.setOutbox([outboxRow("sent", body: "hi")])
         await overlay.setOutbox([])
@@ -1054,6 +1069,7 @@ final class JournalTimelineServiceTests: XCTestCase {
     /// confirmation (the store ignores it too).
     func testAFallbackMirrorDoesNotReleaseAnEcho() async throws {
         let overlay = JournalTimelineService.OverlayState(staleness: 30)
+        await overlay.setTail([agentText(1)], epoch: 0)
         await overlay.reconcile(with: [agentText(1)], ownSender: "user:alice")
         await overlay.reconcile(with: [agentText(1), ownText(2, "hi", fallback: true)], ownSender: "user:alice")
         await overlay.setOutbox([outboxRow("sent", body: "hi")])
@@ -1066,6 +1082,7 @@ final class JournalTimelineServiceTests: XCTestCase {
     /// is held for its own row.
     func testARememberedRowReleasesOnlyOneEcho() async throws {
         let overlay = JournalTimelineService.OverlayState(staleness: 30)
+        await overlay.setTail([agentText(1)], epoch: 0)
         await overlay.reconcile(with: [agentText(1)], ownSender: "user:alice")
         await overlay.reconcile(with: [agentText(1), ownText(2, "ok")], ownSender: "user:alice")
         await overlay.setOutbox([outboxRow("first", body: "ok", createdAt: 1), outboxRow("second", body: "ok", createdAt: 2)])

@@ -183,6 +183,9 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         func setTail(_ tail: [JournalEvent], epoch: Int, rewritten: Set<Int64> = []) {
             guard epoch == tailEpoch else { return }
             pendingAnchor = nil
+            // The first delivery is the chat's history; anything above it
+            // arrives live (an empty chat: everything).
+            if historyCeiling == nil { historyCeiling = tail.last?.seq ?? 0 }
             for seq in rewritten {
                 mappedCache[seq] = nil
                 unmappable.remove(seq)
@@ -332,9 +335,12 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         /// again, so a held echo would show "Sending…" beside the delivered
         /// message until the staleness sweep. Only used for rows that have
         /// left, never to hide one still in the outbox. Rows from the first
-        /// pass (history) and the journal's hidden `fallback_for` mirrors
+        /// tail delivery (history) and the journal's hidden `fallback_for` mirrors
         /// are not recorded. Swept with the overlay's staleness.
         private var unclaimedOwnRows: [(body: String, seen: Date)] = []
+        /// The newest seq of the first tail delivery: rows at or below it
+        /// are history. Nil until that delivery lands.
+        private var historyCeiling: Int64?
         /// Last-known engine connection state — drives the queued/sending
         /// glyph on pending sends (see `sendState(for:)`).
         private(set) var syncState: SyncConnectionState = .connecting
@@ -521,7 +527,8 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
                         }
                         if let match = candidates.first(where: { $0.state == .queued }) ?? candidates.first {
                             suppressedSendIDs.insert(match.localID)
-                        } else if newSeqFloor > 0, event.payload["fallback_for"] == nil {
+                        } else if let historyCeiling, event.seq > historyCeiling,
+                                  event.payload["fallback_for"] == nil {
                             unclaimedOwnRows.append((body, Date()))
                         }
                     }
