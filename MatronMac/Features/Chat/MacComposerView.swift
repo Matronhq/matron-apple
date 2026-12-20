@@ -157,9 +157,6 @@ struct MacComposerView: View {
             // 5840): the window's pill takes over its controls.
             voiceNotes.ownerDisappeared(voiceComposerID)
             voiceBus?.release(voiceComposerID)
-            #if DEBUG
-            print("voice-bus diag: composer \(voiceComposerID.uuidString.prefix(8)) disappeared")
-            #endif
         }
         .onAppear { voiceNotes.ownerAppeared(voiceComposerID, kind: voiceTarget.kind) }
         // Claimed once the window is known, and only if that window is key
@@ -170,9 +167,6 @@ struct MacComposerView: View {
         // reports on every update. A caret in another composer of the
         // window keeps its claim on mount.
         .background(WindowAccessor { window in
-            #if DEBUG
-            print("voice-bus diag: composer \(voiceComposerID.uuidString.prefix(8)) window report: \(window == nil ? "nil" : window === hostWindow ? "same" : "new")")
-            #endif
             guard let window, window !== hostWindow else { return }
             hostWindow = window
             let anotherComposerFocused = Self.chatComposerHasCaret(in: window) && !inputFocused
