@@ -576,7 +576,12 @@ struct MacChatListView: View {
                     .environment(\.macChatColumnPresence, mainColumnPresence)
             }
             .modifier(MacVoiceNoteIndicatorBar(session: voiceNotes, onOpen: openVoiceNoteTarget))
-            .modifier(MacMarkdownPreviewInspector(model: markdownPreview))
+            .modifier(MacMarkdownPreviewInspector(
+                model: markdownPreview,
+                // The open chat's own panel width (the side-panel rule);
+                // the Coordinator page and other pages share one entry.
+                widthMemory: session.map { MacSidePanelMemory(account: "\($0.homeserverURL.host ?? "")|\($0.userID)") },
+                widthKey: selectedSummaryID ?? "page:\(String(describing: nav))"))
             .modifier(MacDetailColumnDiagnostics(voiceNotes: voiceNotes, markdownPreview: markdownPreview))
             // Below this the sidebar gives way first; see
             // `MacMarkdownPanelLayout` for the panel's share of it.

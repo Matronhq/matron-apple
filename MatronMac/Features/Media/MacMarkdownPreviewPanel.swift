@@ -20,7 +20,9 @@ struct MacMarkdownPreviewPanel: View {
                 shareURL: model.shareURL,
                 onRetry: { model.retry() },
                 onDownload: model.download,
-                closesOnEscape: model.closesOnEscape,
+                // The inspector binds Esc itself, under the side-panel
+                // rule (`MacSidePanel.escapeMayClose`).
+                closesOnEscape: false,
                 onClose: { model.close() }
             )
             // A new file starts at the top, not at the old one's offset.
@@ -46,9 +48,13 @@ struct MacMarkdownPreviewPanel: View {
 /// (one pane, the content still mounted underneath) when they don't.
 struct MacMarkdownPreviewInspector: ViewModifier {
     let model: MarkdownPreviewModel
-    /// The panel's width while it sits beside the content; dragged with the
-    /// divider and remembered (`widthKey`), reset by a double-click.
-    @State private var panelWidth = MacMarkdownPanelLayout.rememberedWidth()
+    /// Where each chat's panel width is kept (the side-panel rule), and the
+    /// entry for what the column shows now. `nil` signed out.
+    var widthMemory: MacSidePanelMemory? = nil
+    var widthKey: String = ""
+    /// The panel's width while it sits beside the content: the chat's own
+    /// (`widthMemory`), dragged with the divider, reset by a double-click.
+    @State private var panelWidth = MacMarkdownPanelLayout.idealPanelWidth
     @State private var dragStart: CGFloat?
 
     func body(content: Content) -> some View {
@@ -78,6 +84,25 @@ struct MacMarkdownPreviewInspector: ViewModifier {
                 }
             }
         }
+        .onChange(of: widthKey, initial: true) { _, key in
+            panelWidth = widthMemory?.width(for: key) ?? MacMarkdownPanelLayout.idealPanelWidth
+        }
+        // Esc closes the preview, unless another view holds the key (the
+        // chat's search bar) or an editable field other than the message
+        // bar has the keyboard, which then gets its Esc.
+        .background {
+            Button("") {
+                let responder = NSApp.keyWindow?.firstResponder
+                guard MacSidePanel.escapeMayClose(firstResponder: responder) else {
+                    _ = responder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: nil)
+                    return
+                }
+                model.close()
+            }
+            .keyboardShortcut(isOpen && model.closesOnEscape ? .cancelAction : nil)
+            .opacity(0)
+            .accessibilityHidden(true)
+        }
     }
 
     /// A 1 pt line with a wider grab area for resizing the panel.
@@ -101,11 +126,11 @@ struct MacMarkdownPreviewInspector: ViewModifier {
                         }
                         .onEnded { _ in
                             dragStart = nil
-                            UserDefaults.standard.set(Double(panelWidth), forKey: MacMarkdownPanelLayout.widthKey)
+                            widthMemory?.setWidth(panelWidth, for: widthKey)
                         })
                     .onTapGesture(count: 2) {
                         panelWidth = MacMarkdownPanelLayout.idealPanelWidth
-                        UserDefaults.standard.removeObject(forKey: MacMarkdownPanelLayout.widthKey)
+                        widthMemory?.setWidth(nil, for: widthKey)
                     }
             }
     }
@@ -118,15 +143,7 @@ struct MacMarkdownPanelLayout: Equatable {
     static let minPanelWidth: CGFloat = MacSidePanel.minWidth
     static let idealPanelWidth: CGFloat = MacSidePanel.defaultWidth
     static let maxPanelWidth: CGFloat = MacSidePanel.maxWidth
-    /// Where the panel's dragged width is kept.
-    static let widthKey = "macMarkdownPanelWidth"
 
-    /// The width the panel opens at: the one it was last dragged to, held
-    /// to the range, else the default.
-    static func rememberedWidth(_ defaults: UserDefaults = .standard) -> CGFloat {
-        guard let stored = defaults.object(forKey: widthKey) as? Double, stored.isFinite else { return idealPanelWidth }
-        return MacSidePanel.clamp(CGFloat(stored))
-    }
     /// The narrowest the conversation or item keeps beside the panel;
     /// below that the panel covers it instead of squeezing it.
     static let minContentWidth: CGFloat = 360

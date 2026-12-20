@@ -225,15 +225,6 @@ final class MacMarkdownPanelLayoutTests: XCTestCase {
         XCTAssertEqual(MacMarkdownPanelLayout.maxPanelWidth, 520)
     }
 
-    func test_theRememberedWidthIsHeldToTheRange() throws {
-        let defaults = try XCTUnwrap(UserDefaults(suiteName: "markdown-width-\(UUID())"))
-        XCTAssertEqual(MacMarkdownPanelLayout.rememberedWidth(defaults), 380)
-        defaults.set(450.0, forKey: MacMarkdownPanelLayout.widthKey)
-        XCTAssertEqual(MacMarkdownPanelLayout.rememberedWidth(defaults), 450)
-        defaults.set(900.0, forKey: MacMarkdownPanelLayout.widthKey)
-        XCTAssertEqual(MacMarkdownPanelLayout.rememberedWidth(defaults), 520)
-    }
-
     func test_dragClampsToThePanelRangeAndTheContentMinimum() {
         XCTAssertEqual(MacMarkdownPanelLayout.clampedPanelWidth(100, total: 1_500), MacMarkdownPanelLayout.minPanelWidth)
         XCTAssertEqual(MacMarkdownPanelLayout.clampedPanelWidth(2_000, total: 2_000), MacMarkdownPanelLayout.maxPanelWidth)
