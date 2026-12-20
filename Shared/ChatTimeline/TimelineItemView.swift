@@ -302,6 +302,10 @@ struct TimelineItemView: View {
                         onDownload: url.flatMap { url in onSaveFile.map { save in { save(url, filename, contentType) } } },
                         dragItem: url.flatMap { url in dragFile.map { drag in { drag(url, filename, contentType) } } }
                     )
+                    // One width for every file bubble, as for pictures: the
+                    // card's spacer would otherwise stretch it across the
+                    // whole column.
+                    .frame(maxWidth: AttachmentFile.cardWidth, alignment: .leading)
                     // A voice note's words sit under its player, above
                     // anything typed with it.
                     if let voiceNote = item.voiceNote {
