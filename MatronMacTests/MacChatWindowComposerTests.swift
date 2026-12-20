@@ -123,6 +123,10 @@ final class MacChatWindowComposerTests: XCTestCase {
         XCTAssertTrue(ownerPresent, "a composer holds the voice hotkey (waited \(ownerAfter) s; \(state))")
         await Self.spin(seconds: 0.3)
         XCTAssertEqual(Self.composerTextViews(in: window).count, 1, "the sub-chat pane adds no composer")
+        // A remount releases the hotkey a moment before the new composer
+        // claims it, so wait for an owner rather than reading it once.
+        let ownerAfterSettle = await Self.poll(seconds: 2) { bus.activeComposerID != nil }
+        XCTAssertTrue(ownerAfterSettle, "a composer holds the voice hotkey once the pane has settled")
         let claimant = bus.activeComposerID
 
         window.makeFirstResponder(nil)
