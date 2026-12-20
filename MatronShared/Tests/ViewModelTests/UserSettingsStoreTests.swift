@@ -333,6 +333,17 @@ final class UserSettingsStoreTests: XCTestCase {
         store.stop()
     }
 
+    /// The first answer saying Quiet is no change of mode: the apps acted on
+    /// Quiet already.
+    func testTheRevisionCountsOnlyRealModeChanges() async {
+        let api = FakeUserSettingsAPI(stored: UserSettings(displayMode: .quiet))
+        let store = makeStore(api)
+        await store.refresh()
+        XCTAssertEqual(store.displayModeRevision, 0)
+        await store.setDisplayMode(.standard)
+        XCTAssertEqual(store.displayModeRevision, 1)
+    }
+
     func testSetDisplayModePatchesAndMovesTheCoordinator() async {
         let api = FakeUserSettingsAPI(stored: UserSettings(displayMode: .quiet))
         let store = makeStore(api)

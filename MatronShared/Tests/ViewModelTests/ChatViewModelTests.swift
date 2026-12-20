@@ -3290,7 +3290,7 @@ final class ChatViewModelTests: XCTestCase {
         let fake = PagingFakeTimelineService(loaded: [row(120, own: false)], olderPages: [])
         let vm = ChatViewModel(roomID: "r1", timeline: fake, media: FakeMediaService())
         await vm.jumpToMilestone(seq: 120)
-        XCTAssertTrue(vm.leftQuietForJump, "landing with the quiet view off: it must not fold the target later")
+        XCTAssertFalse(vm.leftQuietForJump, "parked, not landed: nothing marked yet")
         vm.quietView = true
         await vm.start()
         for _ in 0..<200 where vm.quietView { try await Task.sleep(for: .milliseconds(5)) }

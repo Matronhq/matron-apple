@@ -19,7 +19,11 @@ public final class UserSettingsStore {
     /// `nil` until the first `GET /settings` answers.
     public private(set) var settings: UserSettings? {
         didSet {
-            if settings?.effectiveDisplayMode != oldValue?.effectiveDisplayMode { displayModeRevision += 1 }
+            // Only a real change: the first answer saying Quiet changes
+            // nothing (the apps act on Quiet until the journal answers).
+            if (settings?.effectiveDisplayMode ?? .quiet) != (oldValue?.effectiveDisplayMode ?? .quiet) {
+                displayModeRevision += 1
+            }
         }
     }
     /// Bumped each time the display mode changes, here or from another
