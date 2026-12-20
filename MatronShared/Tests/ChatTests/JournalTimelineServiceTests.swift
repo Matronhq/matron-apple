@@ -997,71 +997,81 @@ final class JournalTimelineServiceTests: XCTestCase {
         XCTAssertTrue(visible.isEmpty, "the row has landed: the echo goes")
     }
 
-    /// The confirmation can reach the overlay before the outbox observation
-    /// has even reported the row: the events and the outbox are observed
-    /// separately. No later pass brings that journal row again, so the echo
-    /// must go when its row turns up attempted, and never be held when the
-    /// row leaves, or it shows "Sending…" under the delivered message until
-    /// the staleness sweep.
-    func testAnEchoWhoseRowWasConfirmedBeforeTheOutboxReportedItGoes() async throws {
-        let overlay = JournalTimelineService.OverlayState(staleness: 30)
-        let ownEvent = JournalEvent(
-            seq: 5, convoID: "c1", ts: Date(timeIntervalSince1970: 2), sender: "user:alice", type: "text",
-            payloadData: Data(#"{"body":"hi"}"#.utf8))
-        await overlay.reconcile(with: [ownEvent], ownSender: "user:alice")
-        await overlay.setOutbox([outboxRow("sent", body: "hi", createdAt: 1_000, attempts: 0)])
-        await overlay.setOutbox([outboxRow("sent", body: "hi", createdAt: 1_000, attempts: 1)])
-        var visible = await overlay.visibleSends
-        XCTAssertTrue(visible.isEmpty, "the row is attempted and its journal row is already on screen")
-        await overlay.setOutbox([])
-        await overlay.reconcile(with: [ownEvent], ownSender: "user:alice")
-        visible = await overlay.visibleSends
-        XCTAssertTrue(visible.isEmpty, "the delete must not hold an echo whose row was already seen")
+    private func ownText(_ seq: Int64, _ body: String, fallback: Bool = false) -> JournalEvent {
+        let payload = fallback ? #"{"body":"\#(body)","fallback_for":"it_1"}"# : #"{"body":"\#(body)"}"#
+        return JournalEvent(seq: seq, convoID: "c1", ts: Date(), sender: "user:alice", type: "text",
+                            payloadData: Data(payload.utf8))
     }
 
-    /// Same order, but the delete is the first outbox report the overlay
-    /// gets after the row went out.
-    func testAnEchoConfirmedEarlyIsNotHeldWhenItsRowLeaves() async throws {
+    private func agentText(_ seq: Int64) -> JournalEvent {
+        JournalEvent(seq: seq, convoID: "c1", ts: Date(), sender: "agent:box-a", type: "text",
+                     payloadData: Data(#"{"body":"earlier"}"#.utf8))
+    }
+
+    /// The confirmation can reach the overlay before the outbox observation
+    /// reports the send as attempted: the two are observed separately. No
+    /// later pass brings that journal row again, so when the row leaves
+    /// the outbox its echo must not be held, or it shows "Sending…" under
+    /// the delivered message until the staleness sweep.
+    func testAnEchoConfirmedBeforeItsRowWasAttemptedIsNotHeldWhenItLeaves() async throws {
         let overlay = JournalTimelineService.OverlayState(staleness: 30)
-        await overlay.setOutbox([outboxRow("sent", body: "hi", createdAt: 1_000, attempts: 0)])
-        let ownEvent = JournalEvent(
-            seq: 5, convoID: "c1", ts: Date(timeIntervalSince1970: 2), sender: "user:alice", type: "text",
-            payloadData: Data(#"{"body":"hi"}"#.utf8))
-        await overlay.reconcile(with: [ownEvent], ownSender: "user:alice")
+        await overlay.reconcile(with: [agentText(1)], ownSender: "user:alice")   // the chat's first load
+        await overlay.setOutbox([outboxRow("sent", body: "hi", attempts: 0)])
+        await overlay.reconcile(with: [agentText(1), ownText(2, "hi")], ownSender: "user:alice")
+        await overlay.setOutbox([outboxRow("sent", body: "hi", attempts: 1)])
+        var visible = await overlay.visibleSends
+        XCTAssertEqual(visible.map(\.localID), ["sent"], "a row still in the outbox is never hidden by a remembered row")
+        await overlay.setOutbox([])
+        visible = await overlay.visibleSends
+        XCTAssertTrue(visible.isEmpty, "its journal row was already seen: nothing to hold the echo for")
+    }
+
+    /// Same, with the confirmation arriving before the outbox reports the
+    /// row at all.
+    func testAnEchoConfirmedBeforeTheOutboxReportedItIsNotHeldWhenItLeaves() async throws {
+        let overlay = JournalTimelineService.OverlayState(staleness: 30)
+        await overlay.reconcile(with: [agentText(1)], ownSender: "user:alice")
+        await overlay.reconcile(with: [agentText(1), ownText(2, "hi")], ownSender: "user:alice")
+        await overlay.setOutbox([outboxRow("sent", body: "hi", attempts: 0)])
+        await overlay.setOutbox([outboxRow("sent", body: "hi", attempts: 1)])
         await overlay.setOutbox([])
         let visible = await overlay.visibleSends
         XCTAssertTrue(visible.isEmpty)
     }
 
-    /// An own row from before the send (history, or the same words sent
-    /// earlier from another device) is not the send's confirmation, so the
-    /// echo is still held until its own row arrives.
-    func testAnOlderOwnRowDoesNotReleaseANewerEcho() async throws {
+    /// Own rows in the chat's first load are history, not confirmations: a
+    /// later send with the same words is still held until its own row.
+    func testAnOwnRowFromTheFirstLoadDoesNotReleaseALaterEcho() async throws {
         let overlay = JournalTimelineService.OverlayState(staleness: 30)
-        let older = JournalEvent(
-            seq: 5, convoID: "c1", ts: Date(timeIntervalSince1970: 1), sender: "user:alice", type: "text",
-            payloadData: Data(#"{"body":"hi"}"#.utf8))
-        await overlay.reconcile(with: [older], ownSender: "user:alice")
-        await overlay.setOutbox([outboxRow("sent", body: "hi", createdAt: 2_000, attempts: 1)])
-        var visible = await overlay.visibleSends
-        XCTAssertEqual(visible.map(\.localID), ["sent"], "the older row does not hide a newer send")
+        await overlay.reconcile(with: [ownText(1, "hi")], ownSender: "user:alice")
+        await overlay.setOutbox([outboxRow("sent", body: "hi")])
         await overlay.setOutbox([])
-        visible = await overlay.visibleSends
+        let visible = await overlay.visibleSends
         XCTAssertEqual(visible.map(\.localID), ["sent"], "held until its own row lands")
     }
 
-    /// A row never attempted can't be what an own row confirms (the same
-    /// words sent from another device while this one queued offline), so
-    /// it stays on screen.
-    func testANeverAttemptedEchoStaysBesideAnUnclaimedOwnRow() async throws {
+    /// The journal's hidden mirror of an item card is never a send's
+    /// confirmation (the store ignores it too).
+    func testAFallbackMirrorDoesNotReleaseAnEcho() async throws {
         let overlay = JournalTimelineService.OverlayState(staleness: 30)
-        let ownEvent = JournalEvent(
-            seq: 5, convoID: "c1", ts: Date(timeIntervalSince1970: 2), sender: "user:alice", type: "text",
-            payloadData: Data(#"{"body":"hi"}"#.utf8))
-        await overlay.reconcile(with: [ownEvent], ownSender: "user:alice")
-        await overlay.setOutbox([outboxRow("offline", body: "hi", createdAt: 1_000, attempts: 0)])
+        await overlay.reconcile(with: [agentText(1)], ownSender: "user:alice")
+        await overlay.reconcile(with: [agentText(1), ownText(2, "hi", fallback: true)], ownSender: "user:alice")
+        await overlay.setOutbox([outboxRow("sent", body: "hi")])
+        await overlay.setOutbox([])
         let visible = await overlay.visibleSends
-        XCTAssertEqual(visible.map(\.localID), ["offline"])
+        XCTAssertEqual(visible.map(\.localID), ["sent"])
+    }
+
+    /// A remembered row is used once: a second send with the same words
+    /// is held for its own row.
+    func testARememberedRowReleasesOnlyOneEcho() async throws {
+        let overlay = JournalTimelineService.OverlayState(staleness: 30)
+        await overlay.reconcile(with: [agentText(1)], ownSender: "user:alice")
+        await overlay.reconcile(with: [agentText(1), ownText(2, "ok")], ownSender: "user:alice")
+        await overlay.setOutbox([outboxRow("first", body: "ok", createdAt: 1), outboxRow("second", body: "ok", createdAt: 2)])
+        await overlay.setOutbox([])
+        let visible = await overlay.visibleSends
+        XCTAssertEqual(visible.count, 1, "one row confirmed one send; the other waits for its own")
     }
 
     /// Two held echoes with the same text, a failed one and a newer queued
@@ -1136,13 +1146,12 @@ final class JournalTimelineServiceTests: XCTestCase {
         // message with the same body (seen in a prior reconcile) must not
         // hide a fresh pending send — only rows ARRIVING may (bugbot
         // "History clears failed echo").
-        // The fresh send is queued after the old row was journaled.
         let overlay = JournalTimelineService.OverlayState(staleness: 30)
         let oldOwnRow = JournalEvent(
-            seq: 5, convoID: "c1", ts: Date(timeIntervalSince1970: 1), sender: "user:alice", type: "text",
+            seq: 5, convoID: "c1", ts: Date(), sender: "user:alice", type: "text",
             payloadData: Data(#"{"body":"dup"}"#.utf8))
         await overlay.reconcile(with: [oldOwnRow], ownSender: "user:alice") // row is now history
-        await overlay.setOutbox([outboxRow("fresh", body: "dup", createdAt: 2_000)])
+        await overlay.setOutbox([outboxRow("fresh", body: "dup")])
         await overlay.reconcile(with: [oldOwnRow], ownSender: "user:alice") // same list re-walked
         let visible = await overlay.visibleSends
         XCTAssertEqual(visible.map(\.localID), ["fresh"],
