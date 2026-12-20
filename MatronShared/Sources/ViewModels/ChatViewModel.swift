@@ -458,9 +458,9 @@ public final class ChatViewModel {
     /// (from the milestone it opened, say) does not fold that row again.
     /// Nothing is saved: a new display mode, or a new launch, starts from
     /// the mode again.
-    private func showEverything() {
+    private func showEverything(marking: Bool = true) {
         quietView = false
-        markQuietJump()
+        if marking { markQuietJump() }
     }
 
     /// Whether a jump left the quiet view, or landed while it was off and
@@ -1487,7 +1487,7 @@ public final class ChatViewModel {
         let id = String(seq)
         let notLoaded = !hasReceivedFirstSnapshot || !items.contains { $0.id == id }
         if owner == .milestone || quietHiddenIDs.contains(id) || (owner == .search && notLoaded) {
-            showEverything()
+            showEverything(marking: landing)
         }
     }
 

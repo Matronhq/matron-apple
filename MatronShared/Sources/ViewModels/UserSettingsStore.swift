@@ -255,7 +255,12 @@ public final class UserSettingsStore {
             isSupported = true
             // The journal's word, unless a read or live frame has given a
             // newer one since this write started.
-            if journalWords == wordsAtStart { confirmed = answer }
+            // Answers can arrive out of order: an older write's answer never
+            // replaces a newer one's.
+            if journalWords == wordsAtStart, writeEpoch > lastConfirmedWrite {
+                confirmed = answer
+                lastConfirmedWrite = writeEpoch
+            }
             self[keyPath: errorKey] = nil
             // A newer write or frame landed meanwhile: it is the user's or
             // the journal's latest word, so this answer does not override it.
@@ -273,6 +278,8 @@ public final class UserSettingsStore {
     private var journalWords = 0
     /// A write in the current batch (writes overlapping in time) failed.
     private var batchFailed = false
+    /// The newest write whose answer is in `confirmed`.
+    private var lastConfirmedWrite = 0
 
     private func isCurrent(since start: (epoch: Int, writesLanded: Int)) -> Bool {
         epoch == start.epoch && writesLanded == start.writesLanded && writesInFlight == 0

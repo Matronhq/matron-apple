@@ -3267,6 +3267,9 @@ final class ChatViewModelTests: XCTestCase {
         let vm = ChatViewModel(roomID: "r1", timeline: fake, media: FakeMediaService())
         vm.startQuietView(true, revision: 0)
         XCTAssertTrue(vm.quietView)
+        // Live, so the jump lands now rather than parking.
+        await vm.start()
+        for _ in 0..<200 where vm.items.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
 
         await vm.jumpToMilestone(seq: 120)
         XCTAssertFalse(vm.quietView, "the milestone's marker is folded in the quiet view")
@@ -3279,6 +3282,7 @@ final class ChatViewModelTests: XCTestCase {
         vm.startQuietView(true, revision: 2)
         XCTAssertTrue(vm.quietView)
         XCTAssertFalse(vm.leftQuietForJump)
+        vm.stop()
     }
 
     /// A jump parked before the first snapshot, with the quiet view turned
@@ -3298,6 +3302,22 @@ final class ChatViewModelTests: XCTestCase {
         vm.startQuietView(true, revision: 0)
         XCTAssertFalse(vm.quietView, "the Coordinator starting again under the same mode keeps it")
         vm.stop()
+    }
+
+    /// A jump parked before the first snapshot with the quiet view on, then
+    /// dropped before it lands (a dismissed search, the chat left): the
+    /// quiet view was revealed for it but nothing was marked, so the
+    /// Coordinator starts quiet again.
+    @MainActor
+    func test_aParkedJumpThatNeverLands_leavesNoMark() async throws {
+        let fake = PagingFakeTimelineService(loaded: [row(120, own: false)], olderPages: [])
+        let vm = ChatViewModel(roomID: "r1", timeline: fake, media: FakeMediaService())
+        vm.startQuietView(true, revision: 0)
+        await vm.jumpToMilestone(seq: 120)
+        XCTAssertFalse(vm.quietView, "revealed for the parked jump")
+        XCTAssertFalse(vm.leftQuietForJump, "not landed: nothing marked")
+        vm.startQuietView(true, revision: 0)
+        XCTAssertTrue(vm.quietView)
     }
 }
 
