@@ -102,38 +102,50 @@ public struct ChatQuote: Equatable, Hashable, Sendable, Identifiable {
         // The open fence's character and length: only a run of the same
         // character, at least as long and with nothing after it, closes it.
         var fence: (char: Character, count: Int)?
-        // Whether the line before was blank (or there was none): only then
-        // does a four-space indent start code rather than continue a
-        // paragraph.
-        var afterBlank = true
+        // Whether a paragraph is open (a four-space indent then continues it
+        // rather than starting code), and whether indented code is running
+        // (its later lines, and blank lines inside it, stay code).
+        var paragraphOpen = false
+        var inIndentedCode = false
         for line in kept {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
             let indent = line.prefix(while: { $0 == " " }).count
-            defer { afterBlank = trimmed.isEmpty }
             if let open = fence {
                 // A closing fence: the same character, at least as long,
                 // indented three spaces at most, with nothing after it.
                 let run = trimmed.prefix(while: { $0 == open.char }).count
                 if indent <= 3, run >= open.count, trimmed.dropFirst(run).allSatisfy(\.isWhitespace) {
                     fence = nil
+                    paragraphOpen = false
                 } else {
                     out.append(line)
                 }
                 continue
             }
             // Indented code reads as written, markers and all.
-            if indent >= 4, afterBlank {
+            if indent >= 4, !paragraphOpen || inIndentedCode {
+                inIndentedCode = true
                 out.append(String(line.dropFirst(4)))
                 continue
             }
+            if trimmed.isEmpty {
+                paragraphOpen = false
+                if inIndentedCode { out.append(""); continue }
+            } else {
+                inIndentedCode = false
+            }
             if indent <= 3, let first = trimmed.first, first == "`" || first == "~" {
                 let run = trimmed.prefix(while: { $0 == first }).count
-                if run >= 3 { fence = (first, run); continue }
+                if run >= 3 { fence = (first, run); paragraphOpen = false; continue }
             }
             var text = Substring(trimmed)
             while text.hasPrefix(">") { text = text.dropFirst().drop(while: { $0 == " " }) }
             if let heading = text.range(of: "^#{1,6}\\s+", options: .regularExpression) {
                 text = text[heading.upperBound...]
+                // A heading is one line: indented code may follow it.
+                paragraphOpen = false
+            } else {
+                paragraphOpen = !trimmed.isEmpty
             }
             out.append(inlinePlain(String(text)))
         }

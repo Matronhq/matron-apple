@@ -175,6 +175,11 @@ final class ChatQuotePlainTextTests: XCTestCase {
         XCTAssertEqual(ChatQuote.plainText(fromMarkdown: "Hello\n    **world**"), "Hello\nworld")
     }
 
+    func testIndentedCodeRunsOnAndMayFollowAHeading() {
+        XCTAssertEqual(ChatQuote.plainText(fromMarkdown: "## Steps\n    make *all*\n    make **test**\nDone."),
+                       "Steps\nmake *all*\nmake **test**\nDone.")
+    }
+
     func testCodeFencesKeepTheirLines() {
         XCTAssertEqual(ChatQuote.plainText(fromMarkdown: "Run:\n```\nmake *all*\n```"), "Run:\nmake *all*")
     }
