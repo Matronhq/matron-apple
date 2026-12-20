@@ -135,6 +135,14 @@ final class ChatTimelineBridge {
         if isFollowingTail != following { isFollowingTail = following }
     }
 
+    /// Set after an own send from further up: the jump button shows the
+    /// "Sent ✓" pill.
+    private(set) var sentPill: SentWhileReading?
+
+    func setSentPill(_ pill: SentWhileReading?) {
+        if sentPill != pill { sentPill = pill }
+    }
+
     func setLoadingFirstRows(_ loading: Bool) {
         if isLoadingFirstRows != loading { isLoadingFirstRows = loading }
     }
@@ -496,6 +504,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate, 
             _ = viewModel.windowTailAnchorID
             _ = viewModel.pendingFocusID
             _ = viewModel.lastRenderableItemID
+            _ = viewModel.lastOwnSend?.generation
             _ = stripViewModel.children
             for case .message(let item) in viewModel.windowedRows {
                 if case .image(let url?, _, _, _) = item.kind { _ = viewModel.imagePixelSize(for: url) }
@@ -643,6 +652,10 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate, 
 
     func followingChanged(_ following: Bool) {
         bridge.setFollowing(following)
+    }
+
+    func sentPillChanged(_ pill: SentWhileReading?) {
+        bridge.setSentPill(pill)
     }
 
     /// The INVARIANT breadcrumb's real offset (diagnostics only).

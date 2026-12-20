@@ -474,6 +474,7 @@ public final class ComposerViewModel {
         // rare, because it needs a slow enough send).
         let pending = input
         clearComposerAfterSend()
+        onSend?()
 
         do {
             if attachments.isEmpty {
@@ -775,6 +776,11 @@ public final class ComposerViewModel {
         stagedAttachments.forEach { $0.deleteStagedCopy() }
         stagedAttachments = []
     }
+
+    /// Called at the tap on Send, before anything goes out: the chat's
+    /// timeline keeps a reader's place for a send made from further up.
+    @ObservationIgnored
+    public var onSend: (() -> Void)?
 
     /// What a voice note travels as, whatever the recorder named its file.
     static let voiceNoteFilename = "voice-note.m4a"

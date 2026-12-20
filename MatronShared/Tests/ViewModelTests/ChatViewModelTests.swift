@@ -250,6 +250,25 @@ final class ChatViewModelTests: XCTestCase {
         XCTAssertEqual(vm.items.first?.id, "1")
     }
 
+    /// A Send tap records the message rows already there, for the
+    /// timeline's "Sent ✓" pill.
+    @MainActor
+    func test_noteOwnSend_recordsTheRowsThereAtTheTap() async throws {
+        let fake = FakeTimelineService()
+        let item = TimelineItem(id: "1", sender: "@a:s", timestamp: .now,
+                                kind: .text(body: "hi", formattedHTML: nil), isOwn: false)
+        fake.snapshotsToEmit = [[item]]
+        let vm = ChatViewModel(roomID: "!r:s", timeline: fake, media: FakeMediaService())
+        let task = await vm.start()
+        await task.value
+        XCTAssertNil(vm.lastOwnSend)
+        vm.noteOwnSend()
+        XCTAssertEqual(vm.lastOwnSend?.generation, 1)
+        XCTAssertEqual(vm.lastOwnSend?.rowIDsBefore, ["1"])
+        vm.noteOwnSend()
+        XCTAssertEqual(vm.lastOwnSend?.generation, 2)
+    }
+
     /// A global-search row previews one message; opening the chat from it
     /// must land on that message, not on the newest match.
     @MainActor

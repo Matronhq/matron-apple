@@ -2,10 +2,11 @@ import XCTest
 import UIKit
 import MatronChat
 import MatronViewModels
+import MatronDesignSystem
 @testable import Matron
 
 /// Spec §2: opens at the bottom; stays pinned through streaming; content
-/// never moves under a reader; own send returns to the tail; the activity
+/// never moves under a reader; own send keeps a reader's place; the activity
 /// indicator is a footer outside the anchor space.
 @MainActor
 final class ChatTimelineControllerTests: XCTestCase {
@@ -45,15 +46,169 @@ final class ChatTimelineControllerTests: XCTestCase {
         XCTAssertFalse(h.bridge.isFollowingTail)
     }
 
-    func test_ownSendReturnsToTheTail() async throws {
+    /// Sending while reading further up keeps the reader's place; the jump
+    /// button becomes the "Sent ✓" pill, counting only replies since.
+    func test_ownSendWhileReadingKeepsThePlace() async throws {
         let h = TimelineHarness()
         var items = TimelineFixtures.conversation(60)
         try await h.start(with: items)
         h.drag(to: 300)
+        let anchor = h.controller.scrollModel.topAnchor()
+        h.viewModel.noteOwnSend()
+        items.append(TimelineFixtures.text(61, own: true))
+        try await h.emit(items)
+        XCTAssertFalse(h.bridge.isFollowingTail)
+        XCTAssertEqual(h.collectionView.contentOffset.y, 300, accuracy: 0.5)
+        XCTAssertEqual(h.controller.scrollModel.topAnchor(), anchor)
+        XCTAssertEqual(h.bridge.sentPill, SentWhileReading(sendID: "61", replies: 0, delivered: true))
+
+        items.append(TimelineFixtures.text(62))
+        try await h.emit(items)
+        XCTAssertEqual(h.collectionView.contentOffset.y, 300, accuracy: 0.5)
+        XCTAssertEqual(h.bridge.sentPill?.replies, 1)
+        // A second send from further up starts a new count.
+        h.viewModel.noteOwnSend()
+        items.append(TimelineFixtures.text(63, own: true))
+        try await h.emit(items)
+        XCTAssertEqual(h.bridge.sentPill, SentWhileReading(sendID: "63", replies: 0, delivered: true))
+        items.append(TimelineFixtures.text(64))
+        items.append(TimelineFixtures.text(65))
+        try await h.emit(items)
+        XCTAssertEqual(h.bridge.sentPill?.replies, 2)
+
+        h.bridge.jumpToBottom()
+        XCTAssertTrue(h.bridge.isFollowingTail)
+        XCTAssertNil(h.bridge.sentPill)
+        XCTAssertEqual(h.collectionView.contentOffset.y, h.maxOffset, accuracy: 0.5)
+    }
+
+    /// The send and a fast reply can land in one snapshot: the send is
+    /// still seen, and the reply counted.
+    func test_ownSendAndAReplyInOneSnapshotStillShowThePill() async throws {
+        let h = TimelineHarness()
+        var items = TimelineFixtures.conversation(60)
+        try await h.start(with: items)
+        h.drag(to: 300)
+        h.viewModel.noteOwnSend()
+        items += [TimelineFixtures.text(61, own: true), TimelineFixtures.text(62)]
+        try await h.emit(items)
+        XCTAssertFalse(h.bridge.isFollowingTail)
+        XCTAssertEqual(h.collectionView.contentOffset.y, 300, accuracy: 0.5)
+        XCTAssertEqual(h.bridge.sentPill, SentWhileReading(sendID: "61", replies: 1, delivered: true))
+    }
+
+    /// Older history paging in above the reader is not a reply, and
+    /// without a Send tap it makes no pill.
+    func test_olderHistoryDoesNotCountAsReplies() async throws {
+        let h = TimelineHarness()
+        let items = Array(TimelineFixtures.conversation(80).suffix(40))
+        try await h.start(with: items)
+        h.drag(to: 300)
+        try await h.emit(Array(TimelineFixtures.conversation(80).suffix(60)))
+        XCTAssertNil(h.bridge.sentPill)
+        h.viewModel.noteOwnSend()
+        try await h.emit(Array(TimelineFixtures.conversation(80).suffix(60)) + [TimelineFixtures.text(81, own: true)])
+        XCTAssertEqual(h.bridge.sentPill?.replies, 0)
+        try await h.emit(TimelineFixtures.conversation(80) + [TimelineFixtures.text(81, own: true)])
+        XCTAssertEqual(h.bridge.sentPill, SentWhileReading(sendID: "81", replies: 0, delivered: true))
+    }
+
+    /// A message still on its way gets no "Sent ✓"; a failed one left from
+    /// before the tap is not the send.
+    func test_undeliveredSendShowsThePillWithoutSent() async throws {
+        let h = TimelineHarness()
+        let sent = TimelineFixtures.text(61, own: true)
+        let echo = { (id: String, state: TimelineItem.SendState) in
+            TimelineItem(id: id, sender: sent.sender, timestamp: sent.timestamp, kind: sent.kind,
+                         isOwn: true, sendState: state)
+        }
+        let history = TimelineFixtures.conversation(60)
+        let failed = echo("echo:old", .failed(reason: "offline"))
+        try await h.start(with: history + [failed])
+        h.drag(to: 300)
+        h.viewModel.noteOwnSend()
+        try await h.emit(history + [failed, echo("echo:new", .queued)])
+        XCTAssertEqual(h.bridge.sentPill, SentWhileReading(sendID: "echo:new", replies: 0, delivered: false))
+        // Delivered: the echo becomes the journal row, above the failed echo.
+        try await h.emit(history + [sent, failed])
+        XCTAssertEqual(h.bridge.sentPill, SentWhileReading(sendID: "61", replies: 0, delivered: true))
+    }
+
+    /// Any incoming message counts: text, a picture, a file.
+    func test_sentPillCountsEveryIncomingMessageAfterTheSend() {
+        let before = TimelineFixtures.conversation(3)
+        let own = TimelineFixtures.text(4, own: true)
+        let picture = TimelineItem(id: "5", sender: "matron", timestamp: own.timestamp,
+                                   kind: .image(url: nil, caption: nil, sizeBytes: nil, expired: false), isOwn: false)
+        let file = TimelineItem(id: "6", sender: "matron", timestamp: own.timestamp,
+                                kind: .file(url: nil, filename: "notes.md", caption: nil, sizeBytes: nil, expired: false),
+                                isOwn: false)
+        let rows = (before + [own, picture, file, TimelineFixtures.text(7)]).map(TimelineRow.message)
+        let pill = TimelineSession.sentPill(rows: rows, rowIDsBefore: Set(before.map(\.id)))
+        XCTAssertEqual(pill, SentWhileReading(sendID: "4", replies: 3, delivered: true))
+    }
+
+    /// Sending from the tail follows it, with no pill.
+    func test_ownSendAtTheTailFollows() async throws {
+        let h = TimelineHarness()
+        var items = TimelineFixtures.conversation(60)
+        try await h.start(with: items)
+        h.viewModel.noteOwnSend()
         items.append(TimelineFixtures.text(61, own: true))
         try await h.emit(items)
         XCTAssertTrue(h.bridge.isFollowingTail)
+        XCTAssertNil(h.bridge.sentPill)
         XCTAssertEqual(h.collectionView.contentOffset.y, h.maxOffset, accuracy: 0.5)
+    }
+
+    /// A tap at the tail followed by a scroll up before the next sync pass
+    /// is still a send from the tail: no pill.
+    func test_scrollingUpRightAfterATapAtTheTailShowsNoPill() async throws {
+        let h = TimelineHarness()
+        var items = TimelineFixtures.conversation(60)
+        try await h.start(with: items)
+        h.viewModel.noteOwnSend()
+        h.drag(to: 300)
+        items.append(TimelineFixtures.text(61, own: true))
+        try await h.emit(items)
+        XCTAssertFalse(h.bridge.isFollowingTail)
+        XCTAssertNil(h.bridge.sentPill)
+    }
+
+    /// Scrolling back down to the tail by hand drops the pill.
+    func test_settlingAtTheTailClearsTheSentPill() async throws {
+        let h = TimelineHarness()
+        var items = TimelineFixtures.conversation(60)
+        try await h.start(with: items)
+        h.drag(to: 300)
+        h.viewModel.noteOwnSend()
+        items.append(TimelineFixtures.text(61, own: true))
+        try await h.emit(items)
+        XCTAssertNotNil(h.bridge.sentPill)
+        h.drag(to: h.maxOffset)
+        XCTAssertTrue(h.bridge.isFollowingTail)
+        XCTAssertNil(h.bridge.sentPill)
+        // Leaving the tail again shows the plain button.
+        h.drag(to: 300)
+        XCTAssertFalse(h.bridge.isFollowingTail)
+        XCTAssertNil(h.bridge.sentPill)
+    }
+
+    func test_sentPillWording() {
+        let pill = { (replies: Int, delivered: Bool) in
+            SentWhileReading(sendID: "1", replies: replies, delivered: delivered)
+        }
+        XCTAssertEqual(pill(0, true).label, "Sent ✓ · Jump to latest ↓")
+        XCTAssertEqual(pill(1, true).label, "Sent ✓ · 1 new reply · Jump to latest ↓")
+        XCTAssertEqual(pill(2, true).label, "Sent ✓ · 2 new replies · Jump to latest ↓")
+        XCTAssertEqual(pill(0, false).label, "Jump to latest ↓")
+        XCTAssertEqual(pill(1, false).label, "1 new reply · Jump to latest ↓")
+        XCTAssertEqual(pill(0, true).accessibilityLabel, "Jump to latest")
+        XCTAssertEqual(pill(3, false).accessibilityLabel, "Jump to latest, 3 new replies")
+        XCTAssertEqual(pill(0, true).announcement, "Sent.")
+        XCTAssertEqual(pill(1, true).announcement, "Sent. 1 new reply.")
+        XCTAssertEqual(pill(2, false).announcement, "2 new replies.")
+        XCTAssertNil(pill(0, false).announcement)
     }
 
     func test_activityFooterPinsWhileFollowing_andIsNotARow() async throws {
