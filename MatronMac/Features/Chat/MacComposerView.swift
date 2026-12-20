@@ -153,6 +153,10 @@ struct MacComposerView: View {
             // persists the real one.
             viewModel.exitHistoryNavigation()
             ComposerDraftMemory.store(roomID: viewModel.roomID, text: viewModel.input)
+            // Leaving the chat drops a Reply's wish for the caret (made
+            // while a voice note had the field, say): it must not land on
+            // a later visit.
+            viewModel.fieldFocusTaken()
             // A recording carries on without this composer (mission
             // 5840): the window's pill takes over its controls.
             voiceNotes.ownerDisappeared(voiceComposerID)
@@ -349,9 +353,6 @@ struct MacComposerView: View {
                 .onChange(of: viewModel.input) { _, _ in
                     viewModel.handleInputChange()
                 }
-                // Leaving the chat drops a Reply's wish for the caret: it
-                // must not land on a later visit.
-                .onDisappear { viewModel.fieldFocusTaken() }
 
             // The mic stays beside a draft: a voice note
             // takes the typed text and the tray with it, as one message.
