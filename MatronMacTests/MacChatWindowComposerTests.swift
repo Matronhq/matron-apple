@@ -137,15 +137,57 @@ final class MacChatWindowComposerTests: XCTestCase {
         XCTAssertEqual(bus.activeComposerID, claimant, "the voice hotkey stays with the only composer")
     }
 
+    /// A composer can leave the screen and come back in the same window
+    /// with its state intact (a split view does this). It lets go of the
+    /// voice hotkey when it leaves, so it must take it back when it
+    /// returns: otherwise the hotkey does nothing until the window is
+    /// keyed again.
+    func test_composerBackInTheSameWindow_takesTheVoiceHotkeyBack() async throws {
+        let bus = VoiceNoteCommandBus()
+        let (main, _) = chat("main")
+        let host = NSHostingView(rootView: main.frame(width: 800, height: 500).environment(bus))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
+        host.frame = container.bounds
+        container.addSubview(host)
+        let window = mountKey(container)
+        let claimed = await Self.poll(seconds: 5) { bus.activeComposerID != nil }
+        XCTAssertTrue(claimed, "the composer takes the hotkey on mount")
+        let owner = try XCTUnwrap(bus.activeComposerID)
+
+        host.removeFromSuperview()
+        let released = await Self.poll(seconds: 5) { bus.activeComposerID == nil }
+        XCTAssertTrue(released, "off screen, the composer lets go of the hotkey")
+
+        container.addSubview(host)
+        let back = await Self.poll(seconds: 5) { bus.activeComposerID == owner }
+        XCTAssertTrue(back, "back in the same window, the same composer holds the hotkey again")
+        XCTAssertTrue(window.isKeyWindow, "the window stayed key, so no re-key claimed it")
+    }
+
     /// A window made key, so focus and key equivalents behave as in the app.
     private func mountKey<V: View>(_ view: V) -> NSWindow {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 500),
-                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
+        let window = keyWindow()
         window.contentViewController = NSHostingController(rootView: view)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         self.window = window
+        return window
+    }
+
+    /// The same, for AppKit content the test takes apart itself.
+    private func mountKey(_ view: NSView) -> NSWindow {
+        let window = keyWindow()
+        window.contentView = view
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        self.window = window
+        return window
+    }
+
+    private func keyWindow() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 500),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
         return window
     }
 
