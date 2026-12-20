@@ -358,12 +358,30 @@ final class UserSettingsStoreTests: XCTestCase {
         let first = Task { await store.setDisplayMode(.standard) }
         await eventually("first write sent") { api.displayModePatches.count == 1 }
         await store.setDisplayMode(.developer)
-        XCTAssertEqual(store.displayMode, .quiet, "the second failure goes back to the journal's Quiet")
         release.yield()
         release.finish()
         await first.value
-        XCTAssertEqual(store.displayMode, .quiet)
+        XCTAssertEqual(store.displayMode, .quiet, "both failed: the journal's Quiet comes back")
         XCTAssertTrue(store.coordinatorStartsQuiet)
+    }
+
+    /// A later write fails while an earlier one is still saving, and the
+    /// earlier one then succeeds: the screen shows what the journal saved.
+    func testAFailureDoesNotHideAnEarlierWriteThatSaved() async {
+        let api = FakeUserSettingsAPI(stored: UserSettings(displayMode: .quiet))
+        let store = makeStore(api)
+        await store.refresh()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        api.patchGate = gate
+        let first = Task { await store.setDisplayMode(.standard) }
+        await eventually("first write sent") { api.displayModePatches.count == 1 }
+        api.patchError = JournalAPIError.transport("offline")
+        await store.setDisplayMode(.developer)
+        api.patchError = nil
+        release.yield()
+        release.finish()
+        await first.value
+        XCTAssertEqual(store.displayMode, .standard, "the journal saved Standard")
     }
 
     func testAFailedDisplayModeWritePutsTheChoiceBack() async {

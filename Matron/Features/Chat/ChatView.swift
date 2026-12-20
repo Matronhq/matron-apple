@@ -452,6 +452,16 @@ struct ChatView: View {
         userSettings?.coordinatorStartsQuiet ?? true
     }
 
+    /// Starts the Coordinator's root chat where the display mode says;
+    /// every other chat shows everything.
+    private func startQuietView() {
+        guard isCoordinatorRootChat else {
+            viewModel.quietView = false
+            return
+        }
+        viewModel.startQuietView(coordinatorStartsQuiet, revision: userSettings?.displayModeRevision ?? 0)
+    }
+
     /// This chat's bell-slash and the ⓘ sheet's Notifications menu read it.
     private var notifyStore: NotifySettingsStore? {
         guard let deps, let session else { return nil }
@@ -763,13 +773,8 @@ struct ChatView: View {
         // quiet in Quiet, everything otherwise. A jump that needs a folded
         // row shows everything until the display mode changes. Every other
         // chat shows everything.
-        .onAppear {
-            viewModel.quietView = isCoordinatorRootChat && coordinatorStartsQuiet && !viewModel.leftQuietForJump
-        }
-        .onChange(of: coordinatorStartsQuiet) { _, quiet in
-            viewModel.forgetQuietJump()
-            viewModel.quietView = isCoordinatorRootChat && quiet
-        }
+        .onAppear { startQuietView() }
+        .onChange(of: userSettings?.displayModeRevision ?? 0) { _, _ in startQuietView() }
         .toolbar {
             // The tasks page's own way back: to the conversation it
             // belongs to, in the corner every iOS back button lives in.

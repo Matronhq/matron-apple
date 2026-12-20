@@ -17,7 +17,15 @@ public final class UserSettingsStore {
     private static let logger = Logger(subsystem: "chat.matron", category: "user-settings")
 
     /// `nil` until the first `GET /settings` answers.
-    public private(set) var settings: UserSettings?
+    public private(set) var settings: UserSettings? {
+        didSet {
+            if settings?.effectiveDisplayMode != oldValue?.effectiveDisplayMode { displayModeRevision += 1 }
+        }
+    }
+    /// Bumped each time the display mode changes, here or from another
+    /// device: a chat that showed everything for a jump starts from the
+    /// new mode (`ChatViewModel.startQuietView`).
+    public private(set) var displayModeRevision = 0
     /// The journal's latest word (a read, a live frame or a write's
     /// answer), as opposed to `settings`, which also shows writes still on
     /// their way. A failed write goes back to this, not to what the screen
@@ -170,6 +178,7 @@ public final class UserSettingsStore {
             errorMessage = nil
             settings = answer
             confirmed = answer
+            journalWords += 1
         } catch JournalAPIError.notFound {
             guard isCurrent(since: start) else {
                 Self.logger.debug("dropping a GET /settings 404 superseded by a newer answer")
@@ -216,24 +225,33 @@ public final class UserSettingsStore {
         }
     }
 
-    /// Shows `shown` at once, then sends it; a failure puts back the
-    /// journal's latest word (`confirmed`, else `before`) and says why in
-    /// `error`, unless a newer word has landed meanwhile.
+    /// Shows `shown` at once, then sends it. A failure says why in `error`;
+    /// once the last write in flight has finished, a batch with a failure
+    /// in it shows the journal's latest word (`confirmed`, else `before`),
+    /// so neither a failed write nor a rollback in the middle of the batch
+    /// hides a write the journal did save.
     private func write(_ shown: UserSettings, before: UserSettings,
                        error errorKey: ReferenceWritableKeyPath<UserSettingsStore, String?>,
                        _ send: (any UserSettingsProviding) async throws -> UserSettings) async {
         settings = shown
         epoch += 1
         let writeEpoch = epoch
+        let wordsAtStart = journalWords
         writesInFlight += 1
         defer {
             writesInFlight -= 1
             writesLanded += 1
+            if writesInFlight == 0, batchFailed {
+                batchFailed = false
+                settings = confirmed ?? before
+            }
         }
         do {
             let answer = try await send(api)
             isSupported = true
-            confirmed = answer
+            // The journal's word, unless a read or live frame has given a
+            // newer one since this write started.
+            if journalWords == wordsAtStart { confirmed = answer }
             self[keyPath: errorKey] = nil
             // A newer write or frame landed meanwhile: it is the user's or
             // the journal's latest word, so this answer does not override it.
@@ -242,10 +260,15 @@ public final class UserSettingsStore {
         } catch {
             self[keyPath: errorKey] = "Couldn't save the setting — \(error.localizedDescription)"
             Self.logger.warning("PATCH /settings failed: \(error.localizedDescription, privacy: .public)")
-            guard epoch == writeEpoch else { return }
-            settings = confirmed ?? before
+            batchFailed = true
         }
     }
+
+    /// Reads and live frames so far: a write's answer is the journal's
+    /// latest word only if none came in while it was on its way.
+    private var journalWords = 0
+    /// A write in the current batch (writes overlapping in time) failed.
+    private var batchFailed = false
 
     private func isCurrent(since start: (epoch: Int, writesLanded: Int)) -> Bool {
         epoch == start.epoch && writesLanded == start.writesLanded && writesInFlight == 0
@@ -254,6 +277,7 @@ public final class UserSettingsStore {
     private func applyLive(_ settings: UserSettings) {
         self.settings = settings
         confirmed = settings
+        journalWords += 1
         epoch += 1
         isSupported = true
         // The journal's word is in: a failed write's message is stale now.

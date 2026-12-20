@@ -3265,31 +3265,38 @@ final class ChatViewModelTests: XCTestCase {
         UserDefaults.standard.removeObject(forKey: oldKey)
         let fake = PagingFakeTimelineService(loaded: [row(120, own: false)], olderPages: [])
         let vm = ChatViewModel(roomID: "r1", timeline: fake, media: FakeMediaService())
-        vm.quietView = true
+        vm.startQuietView(true, revision: 0)
+        XCTAssertTrue(vm.quietView)
 
         await vm.jumpToMilestone(seq: 120)
         XCTAssertFalse(vm.quietView, "the milestone's marker is folded in the quiet view")
         XCTAssertNil(UserDefaults.standard.object(forKey: oldKey))
-        // The views keep the quiet view off when the chat comes back, until
-        // a new display mode.
+        // The chat coming back under the same display mode keeps everything
+        // shown; a new mode (here or from another device) starts from it.
+        vm.startQuietView(true, revision: 0)
+        XCTAssertFalse(vm.quietView)
         XCTAssertTrue(vm.leftQuietForJump)
-        vm.forgetQuietJump()
+        vm.startQuietView(true, revision: 2)
+        XCTAssertTrue(vm.quietView)
         XCTAssertFalse(vm.leftQuietForJump)
     }
 
     /// A jump parked before the first snapshot, with the quiet view turned
     /// on after it was parked (the Coordinator starting quiet): the fold is
-    /// checked again when the jump fires.
+    /// checked again when the jump fires, and starting the quiet view again
+    /// under the same mode keeps the target shown.
     @MainActor
     func test_parkedMilestoneJump_revealsTheRowTheQuietViewFoldedAfterwards() async throws {
         let fake = PagingFakeTimelineService(loaded: [row(120, own: false)], olderPages: [])
         let vm = ChatViewModel(roomID: "r1", timeline: fake, media: FakeMediaService())
         await vm.jumpToMilestone(seq: 120)
-        XCTAssertFalse(vm.leftQuietForJump, "parked with the quiet view off: nothing to reveal yet")
+        XCTAssertTrue(vm.leftQuietForJump, "landing with the quiet view off: it must not fold the target later")
         vm.quietView = true
         await vm.start()
         for _ in 0..<200 where vm.quietView { try await Task.sleep(for: .milliseconds(5)) }
         XCTAssertFalse(vm.quietView, "the parked jump reveals its folded target")
+        vm.startQuietView(true, revision: 0)
+        XCTAssertFalse(vm.quietView, "the Coordinator starting again under the same mode keeps it")
         vm.stop()
     }
 }

@@ -460,15 +460,37 @@ public final class ChatViewModel {
     /// the mode again.
     private func showEverything() {
         quietView = false
-        leftQuietForJump = true
+        markQuietJump()
     }
 
-    /// Whether a jump left the quiet view (`showEverything`). The views
-    /// that set `quietView` leave it off while this holds.
+    /// Whether a jump left the quiet view, or landed while it was off and
+    /// must not be folded by it coming on: `startQuietView` then keeps
+    /// everything shown until the display mode changes.
     public private(set) var leftQuietForJump = false
+    /// The display mode revision (`UserSettingsStore.displayModeRevision`)
+    /// the jump happened under, and the one the view last started from.
+    private var quietJumpRevision: Int?
+    private var quietStartRevision = 0
 
-    /// A new display mode: the next view starts from the mode again.
-    public func forgetQuietJump() { leftQuietForJump = false }
+    private func markQuietJump() {
+        leftQuietForJump = true
+        quietJumpRevision = quietStartRevision
+    }
+
+    /// Where the Coordinator chat starts: the quiet view when the display
+    /// mode says so (`startsQuiet`), unless a jump showed everything under
+    /// this same mode (`revision`); a new mode, here or from another
+    /// device, starts from the mode again.
+    public func startQuietView(_ startsQuiet: Bool, revision: Int) {
+        quietStartRevision = revision
+        if leftQuietForJump, quietJumpRevision == revision {
+            quietView = false
+            return
+        }
+        leftQuietForJump = false
+        quietJumpRevision = nil
+        quietView = startsQuiet
+    }
 
     private func applyDerivedRecompute() {
         // Single pass over items so a 1000-item room doesn't walk
@@ -1447,7 +1469,12 @@ public final class ChatViewModel {
     /// Leaves the quiet view when `seq` is folded away in it (or may be, not
     /// loaded yet), so a jump lands on it.
     private func revealIfFolded(seq: Int64, owner: FocusOwner) {
-        guard quietView else { return }
+        guard quietView else {
+            // Landing while the quiet view is off (before the Coordinator
+            // started it): it must not fold the target when it comes on.
+            if owner == .milestone || owner == .search { markQuietJump() }
+            return
+        }
         let id = String(seq)
         let notLoaded = !hasReceivedFirstSnapshot || !items.contains { $0.id == id }
         if owner == .milestone || quietHiddenIDs.contains(id) || (owner == .search && notLoaded) {
