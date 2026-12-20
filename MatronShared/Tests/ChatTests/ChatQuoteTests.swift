@@ -189,6 +189,10 @@ final class ChatQuotePlainTextTests: XCTestCase {
                        "Hello\n# not a heading\nworld")
     }
 
+    func testATabIndentsLikeFourSpaces() {
+        XCTAssertEqual(ChatQuote.plainText(fromMarkdown: "Hi\n\n\t##\n\t**b**"), "Hi\n\n##\n**b**")
+    }
+
     func testCodeFencesKeepTheirLines() {
         XCTAssertEqual(ChatQuote.plainText(fromMarkdown: "Run:\n```\nmake *all*\n```"), "Run:\nmake *all*")
     }

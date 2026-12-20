@@ -92,8 +92,7 @@ public struct ChatQuote: Equatable, Hashable, Sendable, Identifiable {
         let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
         // A quote marker after at most three spaces: four make indented code.
         let isQuoteLine = { (line: String) -> Bool in
-            let spaces = line.prefix(while: { $0 == " " }).count
-            return spaces <= 3 && line.dropFirst(spaces).hasPrefix(">")
+            Self.indentWidth(line) <= 3 && line.drop(while: { $0 == " " || $0 == "\t" }).hasPrefix(">")
         }
         let opening = lines.prefix(while: { isQuoteLine($0) || $0.trimmingCharacters(in: .whitespaces).isEmpty })
         let rest = Array(lines.dropFirst(opening.count))
@@ -109,7 +108,7 @@ public struct ChatQuote: Equatable, Hashable, Sendable, Identifiable {
         var inIndentedCode = false
         for line in kept {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            let indent = line.prefix(while: { $0 == " " }).count
+            let indent = Self.indentWidth(line)
             if let open = fence {
                 // A closing fence: the same character, at least as long,
                 // indented three spaces at most, with nothing after it.
@@ -125,7 +124,7 @@ public struct ChatQuote: Equatable, Hashable, Sendable, Identifiable {
             // Indented code reads as written, markers and all.
             if indent >= 4, !paragraphOpen || inIndentedCode {
                 inIndentedCode = true
-                out.append(String(line.dropFirst(4)))
+                out.append(Self.droppingIndent(line, columns: 4))
                 continue
             }
             if trimmed.isEmpty {
@@ -152,6 +151,27 @@ public struct ChatQuote: Equatable, Hashable, Sendable, Identifiable {
             out.append(inlinePlain(String(text)))
         }
         return out.joined(separator: "\n")
+    }
+
+    /// `line` without its first `columns` columns of indentation.
+    static func droppingIndent(_ line: String, columns: Int) -> String {
+        var width = 0
+        var rest = Substring(line)
+        while width < columns, let char = rest.first, char == " " || char == "\t" {
+            width += char == " " ? 1 : 4 - width % 4
+            rest = rest.dropFirst()
+        }
+        return String(rest)
+    }
+
+    /// A line's leading whitespace in columns, a tab reaching the next stop
+    /// of four, as CommonMark counts it.
+    static func indentWidth(_ line: String) -> Int {
+        var width = 0
+        for char in line {
+            if char == " " { width += 1 } else if char == "\t" { width += 4 - width % 4 } else { break }
+        }
+        return width
     }
 
     /// One line's inline markdown (emphasis, code, links) as the words it
