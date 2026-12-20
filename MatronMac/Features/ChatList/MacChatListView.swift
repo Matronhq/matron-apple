@@ -425,12 +425,12 @@ struct MacChatListView: View {
     /// else one shared entry per page.
     static func markdownWidthKey(nav: MacNav, coordinatorConvoID: String?, selectedSummaryID: String?,
                                  searchPageShown: Bool) -> String {
+        // The Search page covers the column from any entry.
+        if searchPageShown { return "page:search" }
         switch nav {
         case .coordinator: return coordinatorConvoID.flatMap { $0.isEmpty ? nil : $0 } ?? "page:coordinator"
         case .desk(let id): return id
-        case .conversations:
-            if searchPageShown { return "page:search" }
-            return selectedSummaryID ?? "page:conversations"
+        case .conversations: return selectedSummaryID ?? "page:conversations"
         default: return "page:\(nav)"
         }
     }

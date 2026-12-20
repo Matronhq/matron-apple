@@ -93,6 +93,7 @@ final class MacSidePanelRuleTests: XCTestCase {
         XCTAssertEqual(key(.desk("d1")), "d1")
         XCTAssertEqual(key(.conversations, search: true), "page:search")
         XCTAssertEqual(key(.missions), "page:missions")
+        XCTAssertEqual(key(.coordinator, search: true), "page:search", "Search covers any page")
     }
 
     func testEscapeClosesUnlessAnotherFieldHasTheKeyboard() {

@@ -125,17 +125,22 @@ struct MacMarkdownPreviewInspector: ViewModifier {
                     .pointerStyle(.columnResize)
                     .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .onChanged { value in
-                            let start = dragStart ?? panelWidth
+                            // From where the divider is drawn, which a narrow
+                            // column may hold short of the chat's width.
+                            let start = dragStart ?? MacMarkdownPanelLayout.clampedPanelWidth(panelWidth, total: total)
                             if dragStart == nil { dragStart = start }
-                            // What the drag asks for, in the panel's range;
-                            // a narrow column may show less of it.
-                            draggedWidth = MacSidePanel.clamp(start - value.translation.width)
-                            panelWidth = MacMarkdownPanelLayout.clampedPanelWidth(draggedWidth ?? start, total: total)
+                            let asked = MacSidePanel.clamp(start - value.translation.width)
+                            // The divider moves only as far as the column
+                            // allows; nothing is asked for until it does.
+                            guard abs(MacMarkdownPanelLayout.clampedPanelWidth(asked, total: total) - start) >= 1
+                                    || draggedWidth != nil else { return }
+                            draggedWidth = asked
+                            // The preferred width: the layout caps it to the
+                            // column, and a wider window shows all of it.
+                            panelWidth = asked
                         }
                         .onEnded { _ in
                             dragStart = nil
-                            // The width asked for, not the column's cap on it:
-                            // a narrow window must not shrink the chat's width.
                             if let draggedWidth { widthMemory?.setWidth(draggedWidth, for: widthKey) }
                             draggedWidth = nil
                         })
