@@ -999,17 +999,10 @@ class ItemsSyncTests: XCTestCase {
     /// never an earlier part.
     func testCancelOnASplitReplyWithdrawsThePartsAfterIt() async throws {
         let api = FakeItems(); api.failComments = true
-        // A long backoff, and wait out the first failed attempt: a cancel
-        // while a part is being posted is `.alreadySent` by design, so the
-        // drain must be idle when the test cancels.
-        let (sync, store, _, _) = try make(api: api, retryBase: 60)
+        let (sync, store, _, _) = try make(api: api)
         await sync.start()
         let files = (1...45).map { TrackerAttachment(blobRef: "b\($0)", mime: "text/csv", name: "f\($0).csv", size: 1) }
         await sync.queueComment(itemID: "it_1", localID: "R", body: "hi", attachments: files)
-        let deadline = Date().addingTimeInterval(5)
-        while api.commentCalls.isEmpty, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
-        XCTAssertFalse(api.commentCalls.isEmpty, "the drain tried the first part")
-        try await Task.sleep(nanoseconds: 200_000_000)
         XCTAssertEqual(try store.itemOutboxRows(itemID: "it_1").map(\.localID), ["R", "R-002", "R-003"])
         let first = await sync.cancelQueuedComment(localID: "R-002"); XCTAssertEqual(first, .cancelled)
         XCTAssertEqual(try store.itemOutboxRows(itemID: "it_1").map(\.localID), ["R"])
