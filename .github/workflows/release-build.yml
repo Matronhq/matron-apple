@@ -12,12 +12,16 @@ name: Release build
 #   - on a PR when someone with write access adds the `release-check` label,
 #     against the PR's head at that moment. That is the pre-merge check.
 #
-# On every other PR event (opened, a new push, reopened, ready for review)
-# the required `release-build` check still reports, and it FAILS in a few
+# On every other PR event that can change the head (opened, a new push,
+# reopened) the required `release-build` check still reports, and it FAILS in a few
 # seconds on a Linux runner, saying the Release build has not run on this
 # head. It never reports skipped, so a stale or missing Release build can't
 # pass as green. A push after the label goes on fails the check again: take
 # the label off and put it back to rebuild the new head.
+#
+# Not on `ready_for_review`: it never changes the head, so the result already
+# on that commit stands. Running the gate there replaced a passing Release
+# build with a failure every time a draft PR was marked ready.
 #
 # To trigger the pre-merge build on a PR's final head:
 #   gh pr edit <N> --remove-label release-check   # only if already labelled
@@ -32,7 +36,7 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
-    types: [opened, synchronize, reopened, ready_for_review, labeled]
+    types: [opened, synchronize, reopened, labeled]
 
 # A newer event on the same PR cancels a release-build still in progress:
 # its head is stale or a newer run replaces it. Runs on main each get their
