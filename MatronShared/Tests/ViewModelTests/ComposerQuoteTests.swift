@@ -90,6 +90,7 @@ final class ComposerQuoteTests: XCTestCase {
         XCTAssertTrue(ComposerViewModel.isVoiceNote(note))
         vm.restoreStagedForTesting([note])
         await vm.send()
+        XCTAssertEqual(fake.sentFiles.count, 1, "the note was sent")
         XCTAssertEqual(fake.sentFiles.first?.caption ?? "", "", "the note goes without the quotes")
         XCTAssertEqual(vm.quotes.count, 1, "the quotes wait for the next message")
     }

@@ -102,11 +102,19 @@ public struct ChatQuote: Equatable, Hashable, Sendable, Identifiable {
         // The open fence's character and length: only a run of the same
         // character, at least as long and with nothing after it, closes it.
         var fence: (char: Character, count: Int)?
+        // Whether the line before was blank (or there was none): only then
+        // does a four-space indent start code rather than continue a
+        // paragraph.
+        var afterBlank = true
         for line in kept {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
+            let indent = line.prefix(while: { $0 == " " }).count
+            defer { afterBlank = trimmed.isEmpty }
             if let open = fence {
+                // A closing fence: the same character, at least as long,
+                // indented three spaces at most, with nothing after it.
                 let run = trimmed.prefix(while: { $0 == open.char }).count
-                if run >= open.count, trimmed.dropFirst(run).allSatisfy(\.isWhitespace) {
+                if indent <= 3, run >= open.count, trimmed.dropFirst(run).allSatisfy(\.isWhitespace) {
                     fence = nil
                 } else {
                     out.append(line)
@@ -114,11 +122,11 @@ public struct ChatQuote: Equatable, Hashable, Sendable, Identifiable {
                 continue
             }
             // Indented code reads as written, markers and all.
-            if line.prefix(while: { $0 == " " }).count >= 4 {
+            if indent >= 4, afterBlank {
                 out.append(String(line.dropFirst(4)))
                 continue
             }
-            if let first = trimmed.first, first == "`" || first == "~" {
+            if indent <= 3, let first = trimmed.first, first == "`" || first == "~" {
                 let run = trimmed.prefix(while: { $0 == first }).count
                 if run >= 3 { fence = (first, run); continue }
             }

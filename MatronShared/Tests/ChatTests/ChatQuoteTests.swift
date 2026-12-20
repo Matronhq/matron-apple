@@ -166,6 +166,15 @@ final class ChatQuotePlainTextTests: XCTestCase {
         XCTAssertEqual(ChatQuote.plainText(fromMarkdown: "Run:\n```\n~~~example\n```\nDone."), "Run:\n~~~example\nDone.")
     }
 
+    func testAnIndentedDelimiterDoesNotCloseTheFence() {
+        XCTAssertEqual(ChatQuote.plainText(fromMarkdown: "Run:\n```\nfoo\n    ```\n> # x\n```\nDone."),
+                       "Run:\nfoo\n    ```\n> # x\nDone.")
+    }
+
+    func testAFourSpaceLineContinuingAParagraphIsNotCode() {
+        XCTAssertEqual(ChatQuote.plainText(fromMarkdown: "Hello\n    **world**"), "Hello\nworld")
+    }
+
     func testCodeFencesKeepTheirLines() {
         XCTAssertEqual(ChatQuote.plainText(fromMarkdown: "Run:\n```\nmake *all*\n```"), "Run:\nmake *all*")
     }
