@@ -158,19 +158,7 @@ struct MacComposerView: View {
             voiceNotes.ownerDisappeared(voiceComposerID)
             voiceBus?.release(voiceComposerID)
         }
-        .onAppear {
-            voiceNotes.ownerAppeared(voiceComposerID, kind: voiceTarget.kind)
-            // Back on screen with its state intact (the sub-chat pane's
-            // HSplitView can take this view out and put it back): its
-            // `onDisappear` released the hotkey, and the window accessor
-            // below won't claim again for a window it already knows. Claim
-            // here, on the same terms as a first mount.
-            if let hostWindow {
-                let anotherComposerFocused = Self.chatComposerHasCaret(in: hostWindow) && !inputFocused
-                voiceBus?.claimIfKey(voiceComposerID, isKey: hostWindow.isKeyWindow && !anotherComposerFocused,
-                                     window: ObjectIdentifier(hostWindow))
-            }
-        }
+        .onAppear { voiceNotes.ownerAppeared(voiceComposerID, kind: voiceTarget.kind) }
         // Claimed once the window is known, and only if that window is key
         // (or nothing holds the bus): a composer remounting in a background
         // window must not steal the key window's claim.
