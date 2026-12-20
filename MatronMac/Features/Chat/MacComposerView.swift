@@ -349,6 +349,9 @@ struct MacComposerView: View {
                 .onChange(of: viewModel.input) { _, _ in
                     viewModel.handleInputChange()
                 }
+                // Leaving the chat drops a Reply's wish for the caret: it
+                // must not land on a later visit.
+                .onDisappear { viewModel.fieldFocusTaken() }
 
             // The mic stays beside a draft: a voice note
             // takes the typed text and the tray with it, as one message.

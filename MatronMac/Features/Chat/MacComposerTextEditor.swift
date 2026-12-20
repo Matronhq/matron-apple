@@ -148,6 +148,8 @@ struct MacComposerTextEditor: NSViewRepresentable {
                 coordinator?.focusPending = false
                 guard let window = textView.window else { return }
                 window.makeFirstResponder(textView)
+                // At the end of any draft, ready to type the answer.
+                textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
                 taken()
             }
         }
