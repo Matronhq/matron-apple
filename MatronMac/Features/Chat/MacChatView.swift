@@ -349,7 +349,9 @@ struct MacChatView: View {
             // into an empty slot), then hold the rule for what it shows now.
             restoreSidePanel()
             if localRoute != nil { markdownPreview?.close() }
-            recordSidePanel(localRoute)
+            // A subagent still waiting for the strip to list it stays
+            // remembered: recording the empty slot now would forget it.
+            if pendingSubagentRestore == nil { recordSidePanel(localRoute) }
         }
     }
 
