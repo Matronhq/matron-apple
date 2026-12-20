@@ -56,6 +56,7 @@ struct MacMarkdownPreviewInspector: ViewModifier {
     /// (`widthMemory`), dragged with the divider, reset by a double-click.
     @State private var panelWidth = MacMarkdownPanelLayout.idealPanelWidth
     @State private var dragStart: CGFloat?
+    @State private var draggedWidth: CGFloat?
 
     func body(content: Content) -> some View {
         // Read here, in `body`, so Observation re-runs this modifier when a
@@ -84,8 +85,13 @@ struct MacMarkdownPreviewInspector: ViewModifier {
                 }
             }
         }
+        // The chat's width, read again whenever the chat changes or the panel
+        // opens (another panel may have set it meanwhile).
         .onChange(of: widthKey, initial: true) { _, key in
             panelWidth = widthMemory?.width(for: key) ?? MacMarkdownPanelLayout.idealPanelWidth
+        }
+        .onChange(of: isOpen) { _, open in
+            if open { panelWidth = widthMemory?.width(for: widthKey) ?? MacMarkdownPanelLayout.idealPanelWidth }
         }
         // Esc closes the preview, unless another view holds the key (the
         // chat's search bar) or an editable field other than the message
@@ -121,12 +127,17 @@ struct MacMarkdownPreviewInspector: ViewModifier {
                         .onChanged { value in
                             let start = dragStart ?? panelWidth
                             if dragStart == nil { dragStart = start }
-                            panelWidth = MacMarkdownPanelLayout.clampedPanelWidth(
-                                start - value.translation.width, total: total)
+                            // What the drag asks for, in the panel's range;
+                            // a narrow column may show less of it.
+                            draggedWidth = MacSidePanel.clamp(start - value.translation.width)
+                            panelWidth = MacMarkdownPanelLayout.clampedPanelWidth(draggedWidth ?? start, total: total)
                         }
                         .onEnded { _ in
                             dragStart = nil
-                            widthMemory?.setWidth(panelWidth, for: widthKey)
+                            // The width asked for, not the column's cap on it:
+                            // a narrow window must not shrink the chat's width.
+                            if let draggedWidth { widthMemory?.setWidth(draggedWidth, for: widthKey) }
+                            draggedWidth = nil
                         })
                     .onTapGesture(count: 2) {
                         panelWidth = MacMarkdownPanelLayout.idealPanelWidth

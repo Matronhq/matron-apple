@@ -420,6 +420,21 @@ struct MacChatListView: View {
         return Self.presentedPlace(live: live, staleCoordinatorPlace: staleCoordinatorPlace, routeOwner: paneRoute.owner)
     }
 
+    /// Whose width the Markdown panel keeps (the side-panel rule): the chat
+    /// beside it (the Coordinator's, a desk's, the selected conversation),
+    /// else one shared entry per page.
+    static func markdownWidthKey(nav: MacNav, coordinatorConvoID: String?, selectedSummaryID: String?,
+                                 searchPageShown: Bool) -> String {
+        switch nav {
+        case .coordinator: return coordinatorConvoID.flatMap { $0.isEmpty ? nil : $0 } ?? "page:coordinator"
+        case .desk(let id): return id
+        case .conversations:
+            if searchPageShown { return "page:search" }
+            return selectedSummaryID ?? "page:conversations"
+        default: return "page:\(nav)"
+        }
+    }
+
     /// The conversation whose pane route the place carries: the page's own
     /// on the Coordinator's and a desk's, else the Conversations selection.
     static func routeConvoID(nav: MacNav, coordinatorConvoID: String?, selectedSummaryID: String?) -> String? {
@@ -581,7 +596,9 @@ struct MacChatListView: View {
                 // The open chat's own panel width (the side-panel rule);
                 // the Coordinator page and other pages share one entry.
                 widthMemory: session.map { MacSidePanelMemory(account: "\($0.homeserverURL.host ?? "")|\($0.userID)") },
-                widthKey: selectedSummaryID ?? "page:\(String(describing: nav))"))
+                widthKey: Self.markdownWidthKey(nav: nav, coordinatorConvoID: coordinatorConvoID,
+                                                selectedSummaryID: selectedSummaryID,
+                                                searchPageShown: searchPageShown)))
             .modifier(MacDetailColumnDiagnostics(voiceNotes: voiceNotes, markdownPreview: markdownPreview))
             // Below this the sidebar gives way first; see
             // `MacMarkdownPanelLayout` for the panel's share of it.

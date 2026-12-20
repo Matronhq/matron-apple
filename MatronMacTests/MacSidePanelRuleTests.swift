@@ -82,6 +82,19 @@ final class MacSidePanelRuleTests: XCTestCase {
         XCTAssertNil(memory(defaults).panel(for: "c1"), "the least recent goes instead")
     }
 
+    /// The Markdown panel keeps the width of the chat beside it.
+    func testTheMarkdownWidthFollowsTheChatBesideIt() {
+        func key(_ nav: MacNav, search: Bool = false) -> String {
+            MacChatListView.markdownWidthKey(nav: nav, coordinatorConvoID: "coord", selectedSummaryID: "c1",
+                                             searchPageShown: search)
+        }
+        XCTAssertEqual(key(.conversations), "c1")
+        XCTAssertEqual(key(.coordinator), "coord")
+        XCTAssertEqual(key(.desk("d1")), "d1")
+        XCTAssertEqual(key(.conversations, search: true), "page:search")
+        XCTAssertEqual(key(.missions), "page:missions")
+    }
+
     func testEscapeClosesUnlessAnotherFieldHasTheKeyboard() {
         XCTAssertTrue(MacSidePanel.escapeMayClose(firstResponder: nil))
         let composer = ComposerTextView()
