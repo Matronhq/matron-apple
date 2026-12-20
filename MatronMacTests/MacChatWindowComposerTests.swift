@@ -108,10 +108,25 @@ final class MacChatWindowComposerTests: XCTestCase {
                                paneRoute: .constant(.subChat(id: "child")), chatTitle: "main")
         // Wider than `sideBySideMinWidth`: parent and child side by side.
         let window = mountKey(view.frame(width: 1000, height: 500).environment(bus))
-        let paneMounted = await Self.poll(seconds: 5) { childTimeline.subscribed && bus.activeComposerID != nil }
-        XCTAssertTrue(paneMounted, "the sub-chat pane is on screen, its timeline started")
+        // Two separate checks, each timed from the mount, so a failure
+        // says which half never happened.
+        let mountedAt = Date()
+        let childSubscribed = await Self.poll(seconds: 5) { childTimeline.subscribed }
+        let subscribedAfter = Date().timeIntervalSince(mountedAt)
+        let ownerPresent = await Self.poll(seconds: 5) { bus.activeComposerID != nil }
+        let ownerAfter = Date().timeIntervalSince(mountedAt)
+        let state = "window key: \(window.isKeyWindow), app active: \(NSApp.isActive), "
+            + "composers: \(Self.composerTextViews(in: window).count)"
+        print("subChatPaneOpen timing: subscribed=\(childSubscribed) after \(subscribedAfter) s; "
+              + "hotkey owner=\(ownerPresent) after \(ownerAfter) s; \(state)")
+        XCTAssertTrue(childSubscribed, "the sub-chat pane's timeline started (waited \(subscribedAfter) s)")
+        XCTAssertTrue(ownerPresent, "a composer holds the voice hotkey (waited \(ownerAfter) s; \(state))")
         await Self.spin(seconds: 0.3)
         XCTAssertEqual(Self.composerTextViews(in: window).count, 1, "the sub-chat pane adds no composer")
+        // A remount releases the hotkey a moment before the new composer
+        // claims it, so wait for an owner rather than reading it once.
+        let ownerAfterSettle = await Self.poll(seconds: 2) { bus.activeComposerID != nil }
+        XCTAssertTrue(ownerAfterSettle, "a composer holds the voice hotkey once the pane has settled")
         let claimant = bus.activeComposerID
 
         window.makeFirstResponder(nil)
