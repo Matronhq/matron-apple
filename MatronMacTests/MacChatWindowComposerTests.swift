@@ -108,15 +108,22 @@ final class MacChatWindowComposerTests: XCTestCase {
                                paneRoute: .constant(.subChat(id: "child")), chatTitle: "main")
         // Wider than `sideBySideMinWidth`: parent and child side by side.
         let window = mountKey(view.frame(width: 1000, height: 500).environment(bus))
-        let paneMounted = await Self.poll(seconds: 5) { childTimeline.subscribed && bus.activeComposerID != nil }
-        XCTAssertTrue(paneMounted, "the sub-chat pane is on screen, its timeline started")
-        // Opening the pane side by side mounts the main composer again (a
-        // new composer id): the old one releases the hotkey before the new
-        // one claims it. Read the claimant once that has settled, not in
-        // the gap between the two.
-        let claimant = await Self.settledClaimant(of: bus)
-        XCTAssertNotNil(claimant, "the main composer holds the voice hotkey")
+        // Two separate checks, each timed from the mount, so a failure
+        // says which half never happened.
+        let mountedAt = Date()
+        let childSubscribed = await Self.poll(seconds: 5) { childTimeline.subscribed }
+        let subscribedAfter = Date().timeIntervalSince(mountedAt)
+        let ownerPresent = await Self.poll(seconds: 5) { bus.activeComposerID != nil }
+        let ownerAfter = Date().timeIntervalSince(mountedAt)
+        let state = "window key: \(window.isKeyWindow), app active: \(NSApp.isActive), "
+            + "composers: \(Self.composerTextViews(in: window).count)"
+        print("subChatPaneOpen timing: subscribed=\(childSubscribed) after \(subscribedAfter) s; "
+              + "hotkey owner=\(ownerPresent) after \(ownerAfter) s; \(state)")
+        XCTAssertTrue(childSubscribed, "the sub-chat pane's timeline started (waited \(subscribedAfter) s)")
+        XCTAssertTrue(ownerPresent, "a composer holds the voice hotkey (waited \(ownerAfter) s; \(state))")
+        await Self.spin(seconds: 0.3)
         XCTAssertEqual(Self.composerTextViews(in: window).count, 1, "the sub-chat pane adds no composer")
+        let claimant = bus.activeComposerID
 
         window.makeFirstResponder(nil)
         await Self.spin(seconds: 0.3)
@@ -164,26 +171,6 @@ final class MacChatWindowComposerTests: XCTestCase {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
         return done()
-    }
-
-    /// The hotkey's claimant once it has stayed the same, and not nil, for
-    /// `quiet` seconds; nil if it never settles within `seconds`.
-    private static func settledClaimant(of bus: VoiceNoteCommandBus, seconds: TimeInterval = 5,
-                                        quiet: TimeInterval = 0.5) async -> UUID? {
-        let end = Date().addingTimeInterval(seconds)
-        var last = bus.activeComposerID
-        var since = Date()
-        while Date() < end {
-            try? await Task.sleep(nanoseconds: 20_000_000)
-            let now = bus.activeComposerID
-            if now != last {
-                last = now
-                since = Date()
-            } else if now != nil, Date().timeIntervalSince(since) >= quiet {
-                return now
-            }
-        }
-        return nil
     }
 
     private static func spin(seconds: TimeInterval) async {
