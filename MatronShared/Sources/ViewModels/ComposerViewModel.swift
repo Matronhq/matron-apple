@@ -106,6 +106,14 @@ public final class ComposerViewModel {
     /// message field, ready to type the answer.
     public private(set) var quoteFocusRequest = 0
 
+    /// Set by every Reply until the Mac's message field takes the caret
+    /// (`fieldFocusTaken`): a Reply made while the field is away (a voice
+    /// note recording) still lands the caret when it comes back.
+    public private(set) var wantsFieldFocus = false
+
+    /// The message field has the caret a Reply asked for.
+    public func fieldFocusTaken() { wantsFieldFocus = false }
+
     /// Reply with a quote: adds a chip above the message bar, unless the
     /// chat already holds the most a message carries.
     public func addQuote(_ quote: ChatQuote) {
@@ -114,6 +122,7 @@ public final class ComposerViewModel {
         case .full: quoteNotice = "\(ChatQuote.maxPerMessage) quotes at most. Remove one first."
         }
         quoteFocusRequest += 1
+        wantsFieldFocus = true
     }
 
     /// Esc in the message field: the newest chip goes. False when there is

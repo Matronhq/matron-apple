@@ -52,8 +52,10 @@ struct MacComposerTextEditor: NSViewRepresentable {
     /// Esc: `true` when the caller used the key (the chat composer drops its
     /// newest quote chip); `false` lets AppKit have it.
     var onCancel: () -> Bool = { false }
-    /// Bumped to put the caret in the field (a Reply just added a quote).
-    var focusRequest = 0
+    /// `true` while something asks for the caret here (a Reply just added a
+    /// quote); `onFocusTaken` says it has been placed.
+    var wantsFocus = false
+    var onFocusTaken: () -> Void = {}
 
     /// Matches the `.padding(8)` the SwiftUI field carried, so the swap
     /// doesn't move the text. `MacComposerField.singleLineHeight`
@@ -63,9 +65,6 @@ struct MacComposerTextEditor: NSViewRepresentable {
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        // A request made before this editor existed (a Reply, then the chat
-        // left and came back) is not a new one.
-        context.coordinator.focusRequestSeen = focusRequest
         let textView = ComposerTextView()
         textView.font = NSFont.preferredFont(forTextStyle: .body)
         textView.textColor = .labelColor
@@ -142,9 +141,15 @@ struct MacComposerTextEditor: NSViewRepresentable {
         textView.attachablePasteboardTypes = onAttachablePasteboardTypes
         textView.focusChanged = onFocusChange
         textView.isChatComposer = isChatComposer
-        if focusRequest != context.coordinator.focusRequestSeen {
-            context.coordinator.focusRequestSeen = focusRequest
-            DispatchQueue.main.async { textView.window?.makeFirstResponder(textView) }
+        if wantsFocus, !context.coordinator.focusPending {
+            context.coordinator.focusPending = true
+            let taken = onFocusTaken
+            DispatchQueue.main.async { [weak coordinator = context.coordinator] in
+                coordinator?.focusPending = false
+                guard let window = textView.window else { return }
+                window.makeFirstResponder(textView)
+                taken()
+            }
         }
         if textView.string != text {
             // An external write (post-send clear, draft restore, history
@@ -165,8 +170,8 @@ struct MacComposerTextEditor: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: MacComposerTextEditor
-        /// The last `focusRequest` acted on.
-        var focusRequestSeen = 0
+        /// A caret placement is on its way (`wantsFocus`).
+        var focusPending = false
         var frameObserver: (any NSObjectProtocol)?
         private var lastReportedHeight: CGFloat = -1
 

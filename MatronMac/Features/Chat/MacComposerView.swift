@@ -341,7 +341,8 @@ struct MacComposerView: View {
                 // Esc drops the newest quote chip, when there is one.
                 onCancel: { viewModel.removeLastQuote() },
                 // A Reply puts the caret here, ready for the answer.
-                focusRequest: viewModel.quoteFocusRequest
+                wantsFocus: viewModel.wantsFieldFocus,
+                onFocusTaken: { viewModel.fieldFocusTaken() }
             )
                 // Any user edit exits history navigation. The VM guards
                 // its own recall writes so this doesn't fire falsely.
