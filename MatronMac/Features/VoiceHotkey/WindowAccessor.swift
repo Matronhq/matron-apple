@@ -14,13 +14,13 @@ struct WindowAccessor: NSViewRepresentable {
     func makeNSView(context: Context) -> WindowReportingView {
         let view = WindowReportingView(frame: .zero)
         view.onWindow = onWindow
-        view.report()
+        view.report(from: "make")
         return view
     }
 
     func updateNSView(_ nsView: WindowReportingView, context: Context) {
         nsView.onWindow = onWindow
-        nsView.report()
+        nsView.report(from: "update")
     }
 }
 
@@ -29,14 +29,17 @@ final class WindowReportingView: NSView {
 
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        report()
+        report(from: "moved")
     }
 
     /// On the next main-queue turn, as before: the callers set SwiftUI
     /// state, which must not change during a view update.
-    func report() {
+    func report(from source: String) {
         DispatchQueue.main.async { [weak self] in
             guard let self else { return }
+            #if DEBUG
+            print("voice-bus diag: accessor report from \(source): window=\(self.window != nil)")
+            #endif
             self.onWindow?(self.window)
         }
     }
