@@ -118,6 +118,9 @@ final class VoiceNoteCommandBus {
     private var claims: [(id: UUID, window: ObjectIdentifier?)] = []
 
     func claim(_ id: UUID, window: ObjectIdentifier? = nil) {
+        #if DEBUG
+        print("voice-bus diag: claim \(id.uuidString.prefix(8)) window=\(window != nil) was=\(activeComposerID?.uuidString.prefix(8) ?? "nil")")
+        #endif
         let known = windowOf(id)
         claims.removeAll { $0.id == id }
         claims.append((id, window ?? known))
@@ -129,6 +132,9 @@ final class VoiceNoteCommandBus {
     /// only take an unclaimed bus. Either way it is recorded as a claimant
     /// of its window (the oldest), so a release there can hand it the bus.
     func claimIfKey(_ id: UUID, isKey: Bool, window: ObjectIdentifier? = nil) {
+        #if DEBUG
+        print("voice-bus diag: claimIfKey \(id.uuidString.prefix(8)) isKey=\(isKey) window=\(window != nil) active=\(activeComposerID?.uuidString.prefix(8) ?? "nil")")
+        #endif
         if isKey || activeComposerID == nil {
             claim(id, window: window)
         } else if claims.contains(where: { $0.id == id }) {
@@ -149,6 +155,9 @@ final class VoiceNoteCommandBus {
     /// entry whose window was never reported matches no window, so
     /// it neither inherits nor hands the hotkey on.
     func release(_ id: UUID) {
+        #if DEBUG
+        defer { print("voice-bus diag: release \(id.uuidString.prefix(8)) now=\(activeComposerID?.uuidString.prefix(8) ?? "nil")") }
+        #endif
         guard let index = claims.lastIndex(where: { $0.id == id }) else {
             if activeComposerID == id { activeComposerID = nil }
             return
