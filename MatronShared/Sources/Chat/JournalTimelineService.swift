@@ -324,6 +324,13 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         /// Rows the user discarded: no journal row is coming for them, so
         /// their echo leaves with the row instead of being held.
         private var discardedSendIDs: Set<String> = []
+        /// Own text rows a reconcile pass saw that matched no echo yet: the
+        /// confirmation got here before the outbox observation reported its
+        /// row (or reported it attempted). The row it confirms is hidden
+        /// when it turns up attempted, and not held when it leaves, since
+        /// no later pass will bring this journal row again. Swept with the
+        /// overlay's staleness.
+        private var unclaimedOwnRows: [(body: String, ts: Date, seen: Date)] = []
         /// Last-known engine connection state — drives the queued/sending
         /// glyph on pending sends (see `sendState(for:)`).
         private(set) var syncState: SyncConnectionState = .connecting
@@ -510,6 +517,8 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
                         }
                         if let match = candidates.first(where: { $0.state == .queued }) ?? candidates.first {
                             suppressedSendIDs.insert(match.localID)
+                        } else {
+                            unclaimedOwnRows.append((body, event.ts, Date()))
                         }
                     }
                 }
@@ -524,6 +533,7 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
             // discard, or sign-out. A held echo is no longer one: its row
             // was confirmed and committed, so the sweep may drop it.
             heldSends = heldSends.filter { $0.value.since > cutoff }
+            unclaimedOwnRows.removeAll { $0.seen <= cutoff }
             if let current = activity, current.updated <= cutoff { activity = nil }
             // Tool streams are exempt from the short text-overlay cutoff —
             // a quiet build step legitimately produces nothing for minutes.
@@ -550,12 +560,35 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
             let now = Date()
             for row in outboxRows where !remaining.contains(row.localID) && row.attempts > 0
                 && !suppressedSendIDs.contains(row.localID) && !discardedSendIDs.contains(row.localID) {
+                // Its journal row was already reconciled: nothing to wait for.
+                if claimUnclaimedOwnRow(for: row) { continue }
                 heldSends[row.localID] = (row, now)
             }
             for id in remaining { heldSends.removeValue(forKey: id) }
+            // An attempted row whose confirmation was already reconciled is
+            // the delivered message: hide it now, as `reconcile` would have.
+            // Oldest queued copy first, then the oldest, as the engine picks.
+            let open = rows.filter {
+                $0.attempts > 0 && !suppressedSendIDs.contains($0.localID) && !discardedSendIDs.contains($0.localID)
+            }
+            for row in open.filter({ $0.state == .queued }) + open.filter({ $0.state != .queued })
+            where claimUnclaimedOwnRow(for: row) {
+                suppressedSendIDs.insert(row.localID)
+            }
             outboxRows = rows
             suppressedSendIDs.formIntersection(remaining)
             discardedSendIDs.formIntersection(remaining)
+        }
+
+        /// Takes the oldest unclaimed own row that can confirm `row`: the
+        /// same text, journaled no earlier than the row was queued (as
+        /// `outboxDeleteFirstMatching` rules out history older than a send).
+        private func claimUnclaimedOwnRow(for row: OutboxRecord) -> Bool {
+            guard let index = unclaimedOwnRows.firstIndex(where: {
+                row.matches(journalBody: $0.body) && Int64($0.ts.timeIntervalSince1970 * 1000) >= row.createdAt
+            }) else { return false }
+            unclaimedOwnRows.remove(at: index)
+            return true
         }
 
         /// Marks a send the user is discarding, before its row is deleted.
