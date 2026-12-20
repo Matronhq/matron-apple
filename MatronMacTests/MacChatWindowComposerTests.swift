@@ -110,9 +110,13 @@ final class MacChatWindowComposerTests: XCTestCase {
         let window = mountKey(view.frame(width: 1000, height: 500).environment(bus))
         let paneMounted = await Self.poll(seconds: 5) { childTimeline.subscribed && bus.activeComposerID != nil }
         XCTAssertTrue(paneMounted, "the sub-chat pane is on screen, its timeline started")
-        await Self.spin(seconds: 0.3)
+        // Opening the pane side by side mounts the main composer again (a
+        // new composer id): the old one releases the hotkey before the new
+        // one claims it. Read the claimant once that has settled, not in
+        // the gap between the two.
+        let claimant = await Self.settledClaimant(of: bus)
+        XCTAssertNotNil(claimant, "the main composer holds the voice hotkey")
         XCTAssertEqual(Self.composerTextViews(in: window).count, 1, "the sub-chat pane adds no composer")
-        let claimant = bus.activeComposerID
 
         window.makeFirstResponder(nil)
         await Self.spin(seconds: 0.3)
@@ -160,6 +164,26 @@ final class MacChatWindowComposerTests: XCTestCase {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
         return done()
+    }
+
+    /// The hotkey's claimant once it has stayed the same, and not nil, for
+    /// `quiet` seconds; nil if it never settles within `seconds`.
+    private static func settledClaimant(of bus: VoiceNoteCommandBus, seconds: TimeInterval = 5,
+                                        quiet: TimeInterval = 0.5) async -> UUID? {
+        let end = Date().addingTimeInterval(seconds)
+        var last = bus.activeComposerID
+        var since = Date()
+        while Date() < end {
+            try? await Task.sleep(nanoseconds: 20_000_000)
+            let now = bus.activeComposerID
+            if now != last {
+                last = now
+                since = Date()
+            } else if now != nil, Date().timeIntervalSince(since) >= quiet {
+                return now
+            }
+        }
+        return nil
     }
 
     private static func spin(seconds: TimeInterval) async {
