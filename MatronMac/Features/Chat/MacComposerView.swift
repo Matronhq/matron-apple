@@ -158,7 +158,14 @@ struct MacComposerView: View {
             voiceNotes.ownerDisappeared(voiceComposerID)
             voiceBus?.release(voiceComposerID)
         }
-        .onAppear { voiceNotes.ownerAppeared(voiceComposerID, kind: voiceTarget.kind) }
+        .onAppear {
+            voiceNotes.ownerAppeared(voiceComposerID, kind: voiceTarget.kind)
+            // Back on screen in a window it already knows, with its state
+            // intact (a split view can take it out and put it back): its
+            // `onDisappear` let go of the hotkey, and the window accessor
+            // below only claims for a new window. Claim again here.
+            if let hostWindow { claimOnMount(in: hostWindow) }
+        }
         // Claimed once the window is known, and only if that window is key
         // (or nothing holds the bus): a composer remounting in a background
         // window must not steal the key window's claim.
@@ -169,9 +176,7 @@ struct MacComposerView: View {
         .background(WindowAccessor { window in
             guard let window, window !== hostWindow else { return }
             hostWindow = window
-            let anotherComposerFocused = Self.chatComposerHasCaret(in: window) && !inputFocused
-            voiceBus?.claimIfKey(voiceComposerID, isKey: window.isKeyWindow && !anotherComposerFocused,
-                                 window: ObjectIdentifier(window))
+            claimOnMount(in: window)
         })
         // With File → New Window, several composers share the bus; the
         // one whose window is key is the one a press should land in.
@@ -207,6 +212,16 @@ struct MacComposerView: View {
                 VoiceNoteCommandBus.playRefuseSound()
             }
         }
+    }
+
+    /// Takes the voice hotkey when this composer arrives in `window`, if
+    /// that window is key and no other composer in it has the caret, or
+    /// if nobody holds the hotkey. A composer arriving in a background
+    /// window never takes the key window's claim.
+    private func claimOnMount(in window: NSWindow) {
+        let anotherComposerFocused = Self.chatComposerHasCaret(in: window) && !inputFocused
+        voiceBus?.claimIfKey(voiceComposerID, isKey: window.isKeyWindow && !anotherComposerFocused,
+                             window: ObjectIdentifier(window))
     }
 
     /// Whether a CHAT composer's text view has the caret in `window`. The
