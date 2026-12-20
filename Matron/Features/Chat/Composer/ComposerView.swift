@@ -183,6 +183,9 @@ struct ComposerView: View {
         // composer doesn't ghost text into the next visit.
         .onDisappear {
             ComposerDraftMemory.store(roomID: viewModel.roomID, text: viewModel.input)
+            // Leaving the chat drops a Reply's wish for the caret (made while
+            // a voice note had the field): it must not land on a later visit.
+            viewModel.fieldFocusTaken()
             // A recording carries on without this composer:
             // the app-wide indicator takes over its controls.
             voiceNotes.ownerDisappeared(voiceSurfaceID)
