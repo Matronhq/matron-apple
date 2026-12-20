@@ -147,8 +147,10 @@ struct ItemActionButtonStyle: ButtonStyle {
             .contentShape(shape)
             .overlay {
                 #if os(macOS)
+                // Inside the button's own edge, so a host sized to the row
+                // never clips it.
                 if isFocused {
-                    shape.stroke(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 3).padding(-2)
+                    shape.strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 2.5)
                 }
                 #endif
             }
