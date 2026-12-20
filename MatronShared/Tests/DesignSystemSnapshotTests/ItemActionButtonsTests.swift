@@ -39,12 +39,14 @@ final class ItemActionButtonsTests: XCTestCase {
 
     // MARK: Recommended action
 
-    /// Before any answer, the agent's pick is the one filled button.
+    /// Before any answer, the agent's pick is the one marked button, and
+    /// it is tinted, not filled: filled means answered.
     func testTheRecommendedActionIsMarkedBeforeAnyAnswer() {
         let states = ItemActionButtons.states(actions: ["Merge", "Wait", "Close"], selected: nil,
                                               recommended: "Merge", isEnabled: true)
         XCTAssertEqual(states.map(\.isRecommended), [true, false, false])
         XCTAssertEqual(states.map(\.isChosen), [false, false, false])
+        XCTAssertEqual(states.map(\.styleKind), [.recommended, .plain, .plain])
     }
 
     func testNothingIsMarkedWithoutARecommendation() {
@@ -61,6 +63,7 @@ final class ItemActionButtonsTests: XCTestCase {
                                               recommended: "Merge", isEnabled: true)
         XCTAssertEqual(states.map(\.isRecommended), [false, false])
         XCTAssertEqual(states.map(\.isChosen), [false, true])
+        XCTAssertEqual(states.map(\.styleKind), [.plain, .chosen])
         XCTAssertNil(ItemActionButtons.shownReason(actions: ["Merge", "Wait"], selected: "Wait",
                                                    recommended: "Merge", reason: "All green."))
     }

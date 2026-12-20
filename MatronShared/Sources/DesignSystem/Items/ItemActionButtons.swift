@@ -7,9 +7,10 @@ import SwiftUI
 /// answers exactly as typing its label would. The chosen one is filled
 /// and checked and does nothing when tapped again; the others stay
 /// tappable so the user can change their mind. Before any answer, the
-/// action the agent recommends (`recommended_action`) is filled and the
-/// others are outlined, with the agent's reason muted underneath; with no
-/// recommendation every button is outlined. Every button is disabled
+/// action the agent recommends (`recommended_action`) is tinted with a
+/// heavier outline, never filled, so an unanswered question can't look
+/// answered; the others are outlined, with the agent's reason muted
+/// underneath. With no recommendation every button is outlined. Every button is disabled
 /// while the item has a write in flight (`isEnabled` false — a close,
 /// say): a tap racing a close would reopen the item it closes.
 ///
@@ -35,9 +36,16 @@ struct ItemActionButtons: View {
     struct ButtonState: Equatable {
         let label: String
         let isChosen: Bool
-        /// Filled as the agent's pick: only before any answer.
+        /// Marked as the agent's pick: only before any answer.
         var isRecommended = false
         let isEnabled: Bool
+
+        /// How it is drawn. Only the user's answer is filled: a
+        /// recommendation is tinted, so an unanswered question never looks
+        /// answered.
+        var styleKind: ItemActionButtonStyle.Kind {
+            isChosen ? .chosen : isRecommended ? .recommended : .plain
+        }
     }
 
     static func states(actions: [String], selected: String?, recommended: String? = nil,
@@ -95,13 +103,13 @@ struct ItemActionButtons: View {
     private func button(_ state: ButtonState, stacked: Bool) -> some View {
         if state.isChosen {
             Button {} label: { labelText(Label(state.label, systemImage: "checkmark"), stacked: stacked) }
-                .buttonStyle(ItemActionButtonStyle(filled: true))
+                .buttonStyle(ItemActionButtonStyle(kind: state.styleKind))
                 .disabled(!state.isEnabled)
                 .accessibilityAddTraits(.isSelected)
                 .accessibilityIdentifier("\(identifierPrefix)-\(state.label)")
         } else {
             Button { onChoose(state.label) } label: { labelText(Text(state.label), stacked: stacked) }
-                .buttonStyle(ItemActionButtonStyle(filled: state.isRecommended))
+                .buttonStyle(ItemActionButtonStyle(kind: state.styleKind))
                 .disabled(!state.isEnabled)
                 .accessibilityHint(state.isRecommended ? "Recommended" : "")
                 .accessibilityIdentifier("\(identifierPrefix)-\(state.label)")
@@ -120,11 +128,14 @@ struct ItemActionButtons: View {
     }
 }
 
-/// An item answer button: filled with the accent colour (the agent's pick,
-/// or the user's answer), or outlined in it (every other choice). One shape
-/// and size for both, so a row of mixed buttons lines up.
+/// An item answer button: filled with the accent colour (the user's
+/// answer), tinted with a heavier accent outline (the agent's pick, still
+/// unanswered), or outlined in it (every other choice). One shape and size
+/// for all three, so a row of mixed buttons lines up.
 struct ItemActionButtonStyle: ButtonStyle {
-    let filled: Bool
+    enum Kind { case plain, recommended, chosen }
+    let kind: Kind
+    private var filled: Bool { kind == .chosen }
     @Environment(\.isEnabled) private var isEnabled
     /// Keyboard focus on the Mac: a custom style draws no focus ring of
     /// its own, so this one draws it.
@@ -133,14 +144,18 @@ struct ItemActionButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         let shape = RoundedRectangle(cornerRadius: Self.cornerRadius, style: .continuous)
         return configuration.label
-            .font(.body.weight(filled ? .semibold : .regular))
+            .font(.body.weight(kind == .plain ? .regular : .semibold))
             .foregroundStyle(filled ? Self.filledLabel : Color.accentColor)
             .padding(.horizontal, Self.horizontalPadding)
             .padding(.vertical, Self.verticalPadding)
             .background {
-                if filled {
+                switch kind {
+                case .chosen:
                     shape.fill(Color.accentColor)
-                } else {
+                case .recommended:
+                    shape.fill(Color.accentColor.opacity(Self.recommendedTint))
+                        .overlay { shape.strokeBorder(Color.accentColor, lineWidth: 2.5) }
+                case .plain:
                     shape.strokeBorder(Color.accentColor, lineWidth: 1.5)
                 }
             }
@@ -152,10 +167,15 @@ struct ItemActionButtonStyle: ButtonStyle {
                 // On a filled button the label's colour, inset from the edge, so
                 // it stands out from the accent fill; on an outlined one the
                 // system's focus colour.
+                // A recommended button's own heavy outline is on its edge,
+                // so its ring goes just inside that.
                 if isFocused {
-                    if filled {
+                    switch kind {
+                    case .chosen:
                         shape.inset(by: 2.5).strokeBorder(Self.filledLabel, lineWidth: 2)
-                    } else {
+                    case .recommended:
+                        shape.inset(by: 3.5).strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 2)
+                    case .plain:
                         shape.strokeBorder(Color(nsColor: .keyboardFocusIndicatorColor), lineWidth: 2.5)
                     }
                 }
@@ -186,6 +206,10 @@ struct ItemActionButtonStyle: ButtonStyle {
         return luminance > 0.6
     }
     #endif
+
+    /// The accent's share of a recommended button's fill: a light wash,
+    /// clearly not the chosen button's solid fill.
+    static let recommendedTint = 0.14
 
     #if os(macOS)
     static let horizontalPadding: CGFloat = 10
