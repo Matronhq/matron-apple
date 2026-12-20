@@ -181,7 +181,7 @@ final class MacChatWindowComposerTests: XCTestCase {
         let background = mountKey(container)
         let firstClaimed = await Self.poll(seconds: 5) { bus.activeComposerID != nil }
         XCTAssertTrue(firstClaimed, "the first window's composer takes the hotkey on mount")
-        let firstOwner = bus.activeComposerID
+        let firstOwner = try XCTUnwrap(bus.activeComposerID)
         earlierWindows.append(background)
 
         let (second, _) = chat("second")
@@ -194,9 +194,14 @@ final class MacChatWindowComposerTests: XCTestCase {
         XCTAssertFalse(background.isKeyWindow)
 
         host.removeFromSuperview()
-        await Self.spin(seconds: 0.3)
+        let dropped = await Self.poll(seconds: 2) { bus.windowOf(firstOwner) == nil }
+        XCTAssertTrue(dropped, "off screen, the first composer is no longer a claimant")
         container.addSubview(host)
-        await Self.spin(seconds: 0.5)
+        // The reappear ran: the composer is a claimant of its window again,
+        // without the hotkey.
+        let recorded = await Self.poll(seconds: 2) { bus.windowOf(firstOwner) != nil }
+        XCTAssertTrue(recorded, "back on screen, the first composer is recorded as a claimant of its window")
+        await Self.spin(seconds: 0.3)
         XCTAssertTrue(keyWindow.isKeyWindow, "the key window stayed key")
         XCTAssertEqual(bus.activeComposerID, keyOwner,
                        "the composer back in the background window leaves the hotkey with the key window")
