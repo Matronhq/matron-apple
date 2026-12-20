@@ -695,7 +695,11 @@ struct MacChatView: View {
             recordSidePanel(route)
         }
         .onChange(of: markdownPreview?.isOpen ?? false) { _, open in
-            if open { closeSidePanel() }
+            guard open else { return }
+            // The newer panel wins, over a subagent still waiting to reopen
+            // too.
+            pendingSubagentRestore = nil
+            closeSidePanel()
         }
         .onChange(of: stripViewModel.children.map(\.id)) { _, ids in
             guard let pending = pendingSubagentRestore else { return }

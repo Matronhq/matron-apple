@@ -101,10 +101,11 @@ final class MacSidePanelMemory {
     /// reopened.
     func panel(for chat: String) -> Panel? { load().chats[chat]?.panel }
 
+    /// Also marks `chat` as just seen, so it stays among the `limit` kept.
     func setPanel(_ panel: Panel?, for chat: String) {
         var stored = load()
         var record = stored.chats[chat] ?? Record(touched: 0)
-        guard record.panel != panel || stored.chats[chat] == nil else { return }
+        // Saved even when unchanged: a visit keeps the chat among the newest.
         record.panel = panel
         record.touched = now().timeIntervalSince1970
         stored.chats[chat] = record

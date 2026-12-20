@@ -69,6 +69,19 @@ final class MacSidePanelRuleTests: XCTestCase {
         XCTAssertEqual(store.panel(for: "c\(MacSidePanelMemory.limit + 4)"), .tasks)
     }
 
+    /// A visit counts as recent even when the panel didn't change.
+    func testARevisitedChatStaysAmongTheNewest() throws {
+        let defaults = try freshDefaults()
+        memory(defaults, at: 0).setPanel(.tasks, for: "old")
+        for n in 1..<MacSidePanelMemory.limit {
+            memory(defaults, at: TimeInterval(n)).setPanel(.tasks, for: "c\(n)")
+        }
+        memory(defaults, at: 1_000).setPanel(.tasks, for: "old")
+        memory(defaults, at: 1_001).setPanel(.tasks, for: "new")
+        XCTAssertEqual(memory(defaults).panel(for: "old"), .tasks)
+        XCTAssertNil(memory(defaults).panel(for: "c1"), "the least recent goes instead")
+    }
+
     func testEscapeClosesUnlessAnotherFieldHasTheKeyboard() {
         XCTAssertTrue(MacSidePanel.escapeMayClose(firstResponder: nil))
         let composer = ComposerTextView()
