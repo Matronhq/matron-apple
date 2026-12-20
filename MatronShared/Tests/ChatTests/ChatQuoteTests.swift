@@ -123,6 +123,20 @@ final class ChatQuoteTests: XCTestCase {
         XCTAssertEqual(lists.send("!compact", in: "c1").sent, [])
     }
 
+    /// A send clears the chips it carried, not a chip quoting the same text
+    /// added again while it was on its way.
+    func testClearingLeavesAChipAddedAgainMeanwhile() {
+        var lists = ChatQuoteLists()
+        let first = quote("one", seq: 1)
+        _ = lists.add(first)
+        let send = lists.send("Yes", in: "c1")
+        lists.remove(first)
+        let again = quote("one", seq: 1)
+        _ = lists.add(again)
+        lists.clear(send.sent, in: "c1")
+        XCTAssertEqual(lists.quotes(in: "c1"), [again])
+    }
+
     func testWithoutQuotesASendIsTheTypedText() {
         XCTAssertEqual(ChatQuoteLists().send("Hello", in: "c1"), QuotedSend(text: "Hello", sent: []))
     }
@@ -142,6 +156,14 @@ final class ChatQuotePlainTextTests: XCTestCase {
 
     func testAMessageThatIsOnlyAQuoteIsQuotedInFull() {
         XCTAssertEqual(ChatQuote.plainText(fromMarkdown: "> Only this"), "Only this")
+    }
+
+    func testIndentedCodeIsNotAnOpeningQuote() {
+        XCTAssertEqual(ChatQuote.plainText(fromMarkdown: "    > output.txt\n\nExplanation"), "> output.txt\n\nExplanation")
+    }
+
+    func testOnlyAMatchingFenceCloses() {
+        XCTAssertEqual(ChatQuote.plainText(fromMarkdown: "Run:\n```\n~~~example\n```\nDone."), "Run:\n~~~example\nDone.")
     }
 
     func testCodeFencesKeepTheirLines() {

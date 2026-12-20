@@ -78,6 +78,30 @@ final class ComposerQuoteTests: XCTestCase {
         XCTAssertEqual(store.quotes(in: "c1"), [q])
     }
 
+    /// A voice note back in the tray after a failed send is retried
+    /// without the quotes, as it was first sent; the quotes wait.
+    func testARetriedVoiceNoteCarriesNoQuotes() async throws {
+        let (vm, fake, store) = make()
+        store.add(quote("One"))
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID()).m4a")
+        try Data([0, 1, 2]).write(to: file)
+        let note = try StagedAttachment.stage(moving: file, filename: ComposerViewModel.voiceNoteFilename,
+                                              mimeType: ComposerViewModel.voiceNoteMimeType)
+        XCTAssertTrue(ComposerViewModel.isVoiceNote(note))
+        vm.restoreStagedForTesting([note])
+        await vm.send()
+        XCTAssertEqual(fake.sentFiles.first?.caption ?? "", "", "the note goes without the quotes")
+        XCTAssertEqual(vm.quotes.count, 1, "the quotes wait for the next message")
+    }
+
+    func testAReplyAsksForTheCaretUntilTheFieldTakesIt() {
+        let (vm, _, _) = make()
+        vm.addQuote(quote("One"))
+        XCTAssertTrue(vm.wantsFieldFocus)
+        vm.fieldFocusTaken()
+        XCTAssertFalse(vm.wantsFieldFocus)
+    }
+
     func testRemovingAChip() {
         let (vm, _, store) = make()
         let q = quote("One")

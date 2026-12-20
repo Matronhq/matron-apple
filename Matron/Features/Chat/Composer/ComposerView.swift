@@ -233,7 +233,11 @@ struct ComposerView: View {
                 .lineLimit(1...8)
                 .focused($fieldFocused)
                 // A Reply puts the caret here, ready for the answer.
-                .onChange(of: viewModel.quoteFocusRequest) { _, _ in fieldFocused = true }
+                .onChange(of: viewModel.wantsFieldFocus, initial: true) { _, wants in
+                    guard wants else { return }
+                    fieldFocused = true
+                    viewModel.fieldFocusTaken()
+                }
                 .accessibilityIdentifier("composer.field")
                 .padding(Self.inputPadding)
                 .background(.regularMaterial)

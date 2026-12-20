@@ -32,6 +32,9 @@ public struct ChatQuote: Equatable, Hashable, Sendable, Identifiable {
     public let text: String
     /// Whether this quotes a selected passage rather than a whole message.
     public let passage: Bool
+    /// This chip, as opposed to another chip quoting the same text: a send
+    /// clears the chips it carried, not one added again since.
+    public let occurrence = UUID()
 
     /// Two quotes of the same text from the same message are one.
     public var id: String { "\(seq):\(text)" }
@@ -87,16 +90,38 @@ public struct ChatQuote: Equatable, Hashable, Sendable, Identifiable {
     /// is quoted in full.
     public static func plainText(fromMarkdown markdown: String) -> String {
         let lines = markdown.replacingOccurrences(of: "\r\n", with: "\n").components(separatedBy: "\n")
-        let isQuoteLine = { (line: String) in line.drop(while: { $0 == " " }).hasPrefix(">") }
+        // A quote marker after at most three spaces: four make indented code.
+        let isQuoteLine = { (line: String) -> Bool in
+            let spaces = line.prefix(while: { $0 == " " }).count
+            return spaces <= 3 && line.dropFirst(spaces).hasPrefix(">")
+        }
         let opening = lines.prefix(while: { isQuoteLine($0) || $0.trimmingCharacters(in: .whitespaces).isEmpty })
         let rest = Array(lines.dropFirst(opening.count))
         let kept = rest.contains(where: { !$0.trimmingCharacters(in: .whitespaces).isEmpty }) ? rest : lines
         var out: [String] = []
-        var inFence = false
+        // The open fence's character and length: only a run of the same
+        // character, at least as long and with nothing after it, closes it.
+        var fence: (char: Character, count: Int)?
         for line in kept {
             let trimmed = line.trimmingCharacters(in: .whitespaces)
-            if trimmed.hasPrefix("```") || trimmed.hasPrefix("~~~") { inFence.toggle(); continue }
-            if inFence { out.append(line); continue }
+            if let open = fence {
+                let run = trimmed.prefix(while: { $0 == open.char }).count
+                if run >= open.count, trimmed.dropFirst(run).allSatisfy(\.isWhitespace) {
+                    fence = nil
+                } else {
+                    out.append(line)
+                }
+                continue
+            }
+            // Indented code reads as written, markers and all.
+            if line.prefix(while: { $0 == " " }).count >= 4 {
+                out.append(String(line.dropFirst(4)))
+                continue
+            }
+            if let first = trimmed.first, first == "`" || first == "~" {
+                let run = trimmed.prefix(while: { $0 == first }).count
+                if run >= 3 { fence = (first, run); continue }
+            }
             var text = Substring(trimmed)
             while text.hasPrefix(">") { text = text.dropFirst().drop(while: { $0 == " " }) }
             if let heading = text.range(of: "^#{1,6}\\s+", options: .regularExpression) {
@@ -249,7 +274,7 @@ public struct ChatQuoteLists: Equatable, Sendable {
     /// was on its way.
     public mutating func clear(_ sent: [ChatQuote], in convoID: String) {
         guard !sent.isEmpty, var list = lists[convoID] else { return }
-        list.removeAll { quote in sent.contains(where: { $0.id == quote.id }) }
+        list.removeAll { quote in sent.contains(where: { $0.occurrence == quote.occurrence }) }
         lists[convoID] = list.isEmpty ? nil : list
     }
 

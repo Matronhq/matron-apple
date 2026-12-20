@@ -102,13 +102,9 @@ public final class ComposerViewModel {
     /// the chips until the next change to them.
     public private(set) var quoteNotice: String?
 
-    /// Bumped by every Reply, added or not: the view puts the caret in the
-    /// message field, ready to type the answer.
-    public private(set) var quoteFocusRequest = 0
-
-    /// Set by every Reply until the Mac's message field takes the caret
-    /// (`fieldFocusTaken`): a Reply made while the field is away (a voice
-    /// note recording) still lands the caret when it comes back.
+    /// Set by every Reply, added or not, until the message field takes the
+    /// caret (`fieldFocusTaken`): a Reply made while the field is away (a
+    /// voice note recording) still lands the caret when it comes back.
     public private(set) var wantsFieldFocus = false
 
     /// The message field has the caret a Reply asked for.
@@ -121,7 +117,6 @@ public final class ComposerViewModel {
         case .added, .duplicate: quoteNotice = nil
         case .full: quoteNotice = "\(ChatQuote.maxPerMessage) quotes at most. Remove one first."
         }
-        quoteFocusRequest += 1
         wantsFieldFocus = true
     }
 
@@ -517,7 +512,8 @@ public final class ComposerViewModel {
         // caption when files go with it. A voice note never carries them:
         // its chips stay for the next typed message, as does a slash
         // command's.
-        let quoted = leading == nil ? quoteStore.send(trimmed, in: roomID) : QuotedSend(text: trimmed, sent: [])
+        let carriesVoiceNote = leading != nil || attachments.contains(where: Self.isVoiceNote)
+        let quoted = carriesVoiceNote ? QuotedSend(text: trimmed, sent: []) : quoteStore.send(trimmed, in: roomID)
         let quoteGeneration = quoteStore.generation
         let outgoing = quoted.text
         sendsInFlight += 1
@@ -839,6 +835,15 @@ public final class ComposerViewModel {
 
     /// What a voice note travels as, whatever the recorder named its file.
     static let voiceNoteFilename = "voice-note.m4a"
+
+    /// Puts attachments in the tray as a failed send leaves them, for tests.
+    func restoreStagedForTesting(_ attachments: [StagedAttachment]) { stagedAttachments = attachments }
+
+    /// A voice note back in the tray after a failed send: its retry, like
+    /// the note itself, carries no quotes.
+    static func isVoiceNote(_ attachment: StagedAttachment) -> Bool {
+        attachment.filename == voiceNoteFilename && attachment.mimeType == voiceNoteMimeType
+    }
     static let voiceNoteMimeType = "audio/mp4"
 
     /// Moves a finished recording into the staging directory as a voice
