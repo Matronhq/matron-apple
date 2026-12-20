@@ -454,9 +454,9 @@ struct MacChatView: View {
     }
 
     static let chatColumnMinWidth: CGFloat = 380
-    /// The side pane's (Tasks, a sub-chat, a room) minimum, which its
-    /// frame also gives as its ideal.
-    static let sidePaneMinWidth: CGFloat = 340
+    /// The side pane's (Tasks, a sub-chat, a room) minimum: the side-panel
+    /// rule's (`MacSidePanel`).
+    static let sidePaneMinWidth: CGFloat = MacSidePanel.minWidth
     /// The chat column prefers whatever the side pane's minimum leaves over.
     static func chatColumnIdealWidth(in containerWidth: CGFloat) -> CGFloat {
         max(chatColumnMinWidth, containerWidth - sidePaneMinWidth)
@@ -489,6 +489,67 @@ struct MacChatView: View {
         return Double(paneWidth / containerWidth)
     }
 
+    // MARK: Side-panel rule
+
+    /// Where this account's chats remember their side panels; `nil` signed
+    /// out (previews, tests).
+    private var sidePanelMemory: MacSidePanelMemory? {
+        session.map { MacSidePanelMemory(account: "\($0.homeserverURL.host ?? "")|\($0.userID)") }
+    }
+
+    /// Keeps the subagent or room pane at this chat's remembered width
+    /// (320–520, 380 to start); a drag saves it, a double-click resets it.
+    private var sidePanelWidthKeeper: MacPaneDividerKeeper {
+        let memory = sidePanelMemory
+        let chat = viewModel.roomID
+        return MacPaneDividerKeeper(
+            load: { memory.map { Double($0.width(for: chat)) } },
+            store: { value in memory?.setWidth(value.map { CGFloat($0) }, for: chat) },
+            paneWidth: { total, remembered in
+                let width = MacSidePanel.clamp(remembered.map { CGFloat($0) } ?? MacSidePanel.defaultWidth)
+                return min(width, max(MacSidePanel.minWidth, total - Self.chatColumnMinWidth))
+            },
+            share: { pane, _ in Double(MacSidePanel.clamp(pane)) })
+    }
+
+    /// A subagent this chat had open, waiting for the strip to list it
+    /// before it opens again (it may have gone since).
+    @State private var pendingSubagentRestore: String?
+
+    /// Closes whichever pane is open.
+    private func closeSidePanel() {
+        if showItemsPane { showItemsPane = false }
+        if openSubChatID != nil { openSubChatID = nil }
+        if openRoomID != nil { openRoomID = nil }
+    }
+
+    private func recordSidePanel(_ route: MacChatPaneRoute?) {
+        let panel: MacSidePanelMemory.Panel?
+        switch route {
+        case .items: panel = .tasks
+        case .subChat(let id): panel = .subagent(id)
+        case .room, nil: panel = nil
+        }
+        sidePanelMemory?.setPanel(panel, for: viewModel.roomID)
+    }
+
+    /// Coming back to a chat reopens its Tasks or subagent, unless the way
+    /// here already opened something (a Back/Forward restore, a link, a
+    /// pane carried over from the chat before).
+    private func restoreSidePanel() {
+        guard localRoute == nil, let panel = sidePanelMemory?.panel(for: viewModel.roomID) else { return }
+        switch panel {
+        case .tasks:
+            showItemsPane = true
+        case .subagent(let id):
+            if stripViewModel.children.contains(where: { $0.id == id }) {
+                openSubChatID = id
+            } else {
+                pendingSubagentRestore = id
+            }
+        }
+    }
+
     var body: some View {
         GeometryReader { geo in
             if let childID = openSubChatID {
@@ -514,7 +575,9 @@ struct MacChatView: View {
                         // (same pattern as MacChatListView's `.id(id)` on
                         // MacChatView).
                         .id(childID)
-                        .splitPaneFrame(minWidth: Self.sidePaneMinWidth, idealWidth: Self.sidePaneMinWidth, height: geo.size.height)
+                        .splitPaneFrame(minWidth: MacSidePanel.minWidth, idealWidth: MacSidePanel.defaultWidth,
+                                        maxWidth: MacSidePanel.maxWidth, height: geo.size.height)
+                        .background(sidePanelWidthKeeper)
                     }
                 } else {
                     // Narrow: child takes over the detail area; a back
@@ -540,7 +603,9 @@ struct MacChatView: View {
                             .splitPaneFrame(minWidth: Self.chatColumnMinWidth,
                                             idealWidth: Self.chatColumnIdealWidth(in: geo.size.width), height: geo.size.height)
                         roomPane(roomID, viewModel: roomVM, strip: roomStrip, showsBackChevron: false)
-                            .splitPaneFrame(minWidth: Self.sidePaneMinWidth, idealWidth: Self.sidePaneMinWidth, height: geo.size.height)
+                            .splitPaneFrame(minWidth: MacSidePanel.minWidth, idealWidth: MacSidePanel.defaultWidth,
+                                            maxWidth: MacSidePanel.maxWidth, height: geo.size.height)
+                            .background(sidePanelWidthKeeper)
                     }
                 } else {
                     roomPane(roomID, viewModel: roomVM, strip: roomStrip, showsBackChevron: true)
@@ -605,6 +670,38 @@ struct MacChatView: View {
         // local write is a no-op.
         .onChange(of: localRoute) { _, route in
             if paneRoute.wrappedValue != route { paneRoute.wrappedValue = route }
+        }
+        // The side-panel rule (`MacSidePanel`): one panel at a time — a pane
+        // opening here closes the window's Markdown panel, and the Markdown
+        // panel opening closes the pane — and each chat remembers whether
+        // it had Tasks or a subagent open.
+        .onChange(of: localRoute) { _, route in
+            if route != nil { markdownPreview?.close() }
+            recordSidePanel(route)
+        }
+        .onChange(of: markdownPreview?.isOpen ?? false) { _, open in
+            if open { closeSidePanel() }
+        }
+        .onChange(of: stripViewModel.children.map(\.id)) { _, ids in
+            guard let pending = pendingSubagentRestore else { return }
+            if localRoute != nil { pendingSubagentRestore = nil; return }
+            if ids.contains(pending) {
+                pendingSubagentRestore = nil
+                openSubChatID = pending
+            }
+        }
+        .task { restoreSidePanel() }
+        // Esc closes the open pane, unless another view holds the key (the
+        // chat's search bar) or an editable field other than the message
+        // bar has the keyboard.
+        .background {
+            Button("") {
+                guard MacSidePanel.escapeMayClose(firstResponder: NSApp.keyWindow?.firstResponder) else { return }
+                closeSidePanel()
+            }
+            .keyboardShortcut(localRoute != nil && (markdownPreview?.closesOnEscape ?? true) ? .cancelAction : nil)
+            .opacity(0)
+            .accessibilityHidden(true)
         }
         .onChange(of: paneRoute.wrappedValue, initial: true) { _, route in
             applyPaneRoute(route)
@@ -1585,11 +1682,14 @@ struct MacSubChatMiniHeader: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Button(action: onClose) {
-                Image(systemName: showsBackChevron ? "chevron.backward" : "xmark")
+            // Narrow, the pane covers the chat: a back chevron returns to
+            // it. Beside the chat, the round ✕ at the top right closes it,
+            // as on every side panel.
+            if showsBackChevron {
+                Button(action: onClose) { Image(systemName: "chevron.backward") }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Back to chat")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(showsBackChevron ? "Back to chat" : "Close \(noun)")
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -1636,6 +1736,9 @@ struct MacSubChatMiniHeader: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .accessibilityLabel("Switch \(noun)")
+            }
+            if !showsBackChevron {
+                MacPanelCloseButton(label: "Close \(noun)", action: onClose)
             }
         }
         .padding(.horizontal, 12)

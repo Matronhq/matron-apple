@@ -47,8 +47,8 @@ struct MacMarkdownPreviewPanel: View {
 struct MacMarkdownPreviewInspector: ViewModifier {
     let model: MarkdownPreviewModel
     /// The panel's width while it sits beside the content; dragged with the
-    /// divider, kept for the window's lifetime.
-    @State private var panelWidth = MacMarkdownPanelLayout.idealPanelWidth
+    /// divider and remembered (`widthKey`), reset by a double-click.
+    @State private var panelWidth = MacMarkdownPanelLayout.rememberedWidth()
     @State private var dragStart: CGFloat?
 
     func body(content: Content) -> some View {
@@ -99,7 +99,14 @@ struct MacMarkdownPreviewInspector: ViewModifier {
                             panelWidth = MacMarkdownPanelLayout.clampedPanelWidth(
                                 start - value.translation.width, total: total)
                         }
-                        .onEnded { _ in dragStart = nil })
+                        .onEnded { _ in
+                            dragStart = nil
+                            UserDefaults.standard.set(Double(panelWidth), forKey: MacMarkdownPanelLayout.widthKey)
+                        })
+                    .onTapGesture(count: 2) {
+                        panelWidth = MacMarkdownPanelLayout.idealPanelWidth
+                        UserDefaults.standard.removeObject(forKey: MacMarkdownPanelLayout.widthKey)
+                    }
             }
     }
 }
@@ -107,9 +114,19 @@ struct MacMarkdownPreviewInspector: ViewModifier {
 /// Where the markdown panel goes in a detail column `total` points wide.
 /// Pure, so the narrow-window rules are pinned by unit tests.
 struct MacMarkdownPanelLayout: Equatable {
-    static let minPanelWidth: CGFloat = 320
-    static let idealPanelWidth: CGFloat = 480
-    static let maxPanelWidth: CGFloat = 900
+    /// The side-panel rule's range (`MacSidePanel`): 320–520, 380 to start.
+    static let minPanelWidth: CGFloat = MacSidePanel.minWidth
+    static let idealPanelWidth: CGFloat = MacSidePanel.defaultWidth
+    static let maxPanelWidth: CGFloat = MacSidePanel.maxWidth
+    /// Where the panel's dragged width is kept.
+    static let widthKey = "macMarkdownPanelWidth"
+
+    /// The width the panel opens at: the one it was last dragged to, held
+    /// to the range, else the default.
+    static func rememberedWidth(_ defaults: UserDefaults = .standard) -> CGFloat {
+        guard let stored = defaults.object(forKey: widthKey) as? Double, stored.isFinite else { return idealPanelWidth }
+        return MacSidePanel.clamp(CGFloat(stored))
+    }
     /// The narrowest the conversation or item keeps beside the panel;
     /// below that the panel covers it instead of squeezing it.
     static let minContentWidth: CGFloat = 360

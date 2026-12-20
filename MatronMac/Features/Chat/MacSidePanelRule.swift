@@ -1,0 +1,134 @@
+import SwiftUI
+import AppKit
+
+/// One rule for the panels beside a chat (Tasks, a subagent, a room, the
+/// Markdown preview): one at a time, 320–520 pt wide and 380 to start, the
+/// same round ✕ at the top right, Esc to close, and each chat remembers its
+/// panel. The Tasks pane keeps its own wider range (`MacChatView`).
+enum MacSidePanel {
+    static let minWidth: CGFloat = 320
+    static let maxWidth: CGFloat = 520
+    static let defaultWidth: CGFloat = 380
+
+    /// `width` held to the panel's range.
+    static func clamp(_ width: CGFloat) -> CGFloat { min(max(width, minWidth), maxWidth) }
+
+    /// Whether Esc should close the open panel: not while an editable field
+    /// other than the chat's own message bar has the keyboard (it may want
+    /// the key, and closing under someone typing would lose their place).
+    @MainActor
+    static func escapeMayClose(firstResponder: NSResponder?) -> Bool {
+        guard let textView = firstResponder as? NSTextView, textView.isEditable else { return true }
+        return (textView as? ComposerTextView)?.isChatComposer == true
+    }
+}
+
+/// What a chat had open beside it, and how wide, kept per account in
+/// `UserDefaults` for the last `limit` chats: coming back to a chat reopens
+/// its Tasks or subagent at the width it was left at.
+@MainActor
+final class MacSidePanelMemory {
+    enum Panel: Codable, Equatable {
+        case tasks
+        case subagent(String)
+    }
+
+    private struct Record: Codable {
+        var width: Double?
+        var panel: Panel?
+        /// When the record last changed, for keeping only the newest.
+        var touched: Double
+    }
+
+    private struct Stored: Codable {
+        var chats: [String: Record] = [:]
+        /// The width last set anywhere: a chat with none of its own opens
+        /// a panel at this.
+        var lastWidth: Double?
+    }
+
+    static let limit = 50
+
+    private let defaults: UserDefaults
+    private let key: String
+    private let now: () -> Date
+
+    init(account: String, defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
+        self.defaults = defaults
+        key = "macSidePanel.\(account)"
+        self.now = now
+    }
+
+    private func load() -> Stored {
+        guard let data = defaults.data(forKey: key),
+              let stored = try? JSONDecoder().decode(Stored.self, from: data) else { return Stored() }
+        return stored
+    }
+
+    private func save(_ stored: Stored) {
+        var stored = stored
+        if stored.chats.count > Self.limit {
+            let keep = stored.chats.sorted { $0.value.touched > $1.value.touched }.prefix(Self.limit)
+            stored.chats = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
+        }
+        guard let data = try? JSONEncoder().encode(stored) else { return }
+        defaults.set(data, forKey: key)
+    }
+
+    /// The width a panel opens at in `chat`: its own, else the last one
+    /// set, else the default; always within the panel's range.
+    func width(for chat: String) -> CGFloat {
+        let stored = load()
+        let width = stored.chats[chat]?.width ?? stored.lastWidth
+        return MacSidePanel.clamp(width.map { CGFloat($0) } ?? MacSidePanel.defaultWidth)
+    }
+
+    /// `nil` (a double-click on the divider) puts `chat` back to the
+    /// default width.
+    func setWidth(_ width: CGFloat?, for chat: String) {
+        var stored = load()
+        var record = stored.chats[chat] ?? Record(touched: 0)
+        let value = width.map { Double(MacSidePanel.clamp($0)) } ?? Double(MacSidePanel.defaultWidth)
+        record.width = value
+        record.touched = now().timeIntervalSince1970
+        stored.chats[chat] = record
+        stored.lastWidth = value
+        save(stored)
+    }
+
+    /// The panel `chat` had open when last seen: Tasks or a subagent; `nil`
+    /// when it had none or another kind (a room, a preview), which isn't
+    /// reopened.
+    func panel(for chat: String) -> Panel? { load().chats[chat]?.panel }
+
+    func setPanel(_ panel: Panel?, for chat: String) {
+        var stored = load()
+        var record = stored.chats[chat] ?? Record(touched: 0)
+        guard record.panel != panel || stored.chats[chat] == nil else { return }
+        record.panel = panel
+        record.touched = now().timeIntervalSince1970
+        stored.chats[chat] = record
+        save(stored)
+    }
+}
+
+/// The round ✕ every side panel closes with, at its top right.
+struct MacPanelCloseButton: View {
+    var label = "Close"
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "xmark")
+                .font(.system(size: 11, weight: .semibold))
+                .foregroundStyle(.secondary)
+                .frame(width: 24, height: 24)
+                .background(Circle().fill(Color.secondary.opacity(0.15)))
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help("\(label) (Esc)")
+        .accessibilityLabel(label)
+        .accessibilityIdentifier("sidePanel.close")
+    }
+}

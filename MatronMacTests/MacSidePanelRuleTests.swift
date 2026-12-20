@@ -1,0 +1,84 @@
+import AppKit
+import XCTest
+@testable import MatronMac
+
+/// The side-panel rule: the width range, what each chat remembers, and
+/// when Esc may close a panel.
+@MainActor
+final class MacSidePanelRuleTests: XCTestCase {
+    private func memory(_ defaults: UserDefaults, at time: TimeInterval = 1_000) -> MacSidePanelMemory {
+        MacSidePanelMemory(account: "alice", defaults: defaults, now: { Date(timeIntervalSince1970: time) })
+    }
+
+    private func freshDefaults() throws -> UserDefaults {
+        try XCTUnwrap(UserDefaults(suiteName: "side-panel-\(UUID())"))
+    }
+
+    func testTheRange() {
+        XCTAssertEqual(MacSidePanel.clamp(100), 320)
+        XCTAssertEqual(MacSidePanel.clamp(400), 400)
+        XCTAssertEqual(MacSidePanel.clamp(900), 520)
+        XCTAssertEqual(MacSidePanel.defaultWidth, 380)
+    }
+
+    func testAChatOpensAtItsOwnWidthElseTheLastElseTheDefault() throws {
+        let store = memory(try freshDefaults())
+        XCTAssertEqual(store.width(for: "c1"), 380)
+        store.setWidth(450, for: "c1")
+        XCTAssertEqual(store.width(for: "c1"), 450)
+        XCTAssertEqual(store.width(for: "c2"), 450, "a chat with none of its own takes the last width set")
+        store.setWidth(330, for: "c2")
+        XCTAssertEqual(store.width(for: "c1"), 450, "each chat keeps its own")
+        store.setWidth(900, for: "c1")
+        XCTAssertEqual(store.width(for: "c1"), 520)
+    }
+
+    func testADoubleClickResetsToTheDefault() throws {
+        let store = memory(try freshDefaults())
+        store.setWidth(500, for: "c1")
+        store.setWidth(nil, for: "c1")
+        XCTAssertEqual(store.width(for: "c1"), 380)
+    }
+
+    func testEachChatRemembersItsPanel() throws {
+        let defaults = try freshDefaults()
+        let store = memory(defaults)
+        store.setPanel(.tasks, for: "c1")
+        store.setPanel(.subagent("sub-1"), for: "c2")
+        // A relaunch reads it back.
+        let again = memory(defaults)
+        XCTAssertEqual(again.panel(for: "c1"), .tasks)
+        XCTAssertEqual(again.panel(for: "c2"), .subagent("sub-1"))
+        again.setPanel(nil, for: "c1")
+        XCTAssertNil(again.panel(for: "c1"))
+    }
+
+    func testAccountsKeepTheirOwn() throws {
+        let defaults = try freshDefaults()
+        memory(defaults).setPanel(.tasks, for: "c1")
+        XCTAssertNil(MacSidePanelMemory(account: "bob", defaults: defaults).panel(for: "c1"))
+    }
+
+    func testOnlyTheNewestChatsAreKept() throws {
+        let defaults = try freshDefaults()
+        for n in 0..<(MacSidePanelMemory.limit + 5) {
+            memory(defaults, at: TimeInterval(n)).setPanel(.tasks, for: "c\(n)")
+        }
+        let store = memory(defaults)
+        XCTAssertNil(store.panel(for: "c0"), "the oldest is dropped")
+        XCTAssertEqual(store.panel(for: "c\(MacSidePanelMemory.limit + 4)"), .tasks)
+    }
+
+    func testEscapeClosesUnlessAnotherFieldHasTheKeyboard() {
+        XCTAssertTrue(MacSidePanel.escapeMayClose(firstResponder: nil))
+        let composer = ComposerTextView()
+        composer.isChatComposer = true
+        XCTAssertTrue(MacSidePanel.escapeMayClose(firstResponder: composer), "the message bar lets Esc close the panel")
+        let field = NSTextView()
+        field.isEditable = true
+        XCTAssertFalse(MacSidePanel.escapeMayClose(firstResponder: field))
+        let readOnly = NSTextView()
+        readOnly.isEditable = false
+        XCTAssertTrue(MacSidePanel.escapeMayClose(firstResponder: readOnly), "a selected message is not a field")
+    }
+}

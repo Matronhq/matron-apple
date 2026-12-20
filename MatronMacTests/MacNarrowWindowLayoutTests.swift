@@ -218,10 +218,26 @@ final class MacMarkdownPanelLayoutTests: XCTestCase {
         }
     }
 
+    /// The side-panel rule: 320–520, 380 to start.
+    func test_theRangeIsTheSidePanelRules() {
+        XCTAssertEqual(MacMarkdownPanelLayout.minPanelWidth, 320)
+        XCTAssertEqual(MacMarkdownPanelLayout.idealPanelWidth, 380)
+        XCTAssertEqual(MacMarkdownPanelLayout.maxPanelWidth, 520)
+    }
+
+    func test_theRememberedWidthIsHeldToTheRange() throws {
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: "markdown-width-\(UUID())"))
+        XCTAssertEqual(MacMarkdownPanelLayout.rememberedWidth(defaults), 380)
+        defaults.set(450.0, forKey: MacMarkdownPanelLayout.widthKey)
+        XCTAssertEqual(MacMarkdownPanelLayout.rememberedWidth(defaults), 450)
+        defaults.set(900.0, forKey: MacMarkdownPanelLayout.widthKey)
+        XCTAssertEqual(MacMarkdownPanelLayout.rememberedWidth(defaults), 520)
+    }
+
     func test_dragClampsToThePanelRangeAndTheContentMinimum() {
         XCTAssertEqual(MacMarkdownPanelLayout.clampedPanelWidth(100, total: 1_500), MacMarkdownPanelLayout.minPanelWidth)
         XCTAssertEqual(MacMarkdownPanelLayout.clampedPanelWidth(2_000, total: 2_000), MacMarkdownPanelLayout.maxPanelWidth)
-        XCTAssertEqual(MacMarkdownPanelLayout.clampedPanelWidth(900, total: 1_000), 1_000 - 1 - MacMarkdownPanelLayout.minContentWidth)
+        XCTAssertEqual(MacMarkdownPanelLayout.clampedPanelWidth(500, total: 800), 800 - 1 - MacMarkdownPanelLayout.minContentWidth)
     }
 }
 #endif
