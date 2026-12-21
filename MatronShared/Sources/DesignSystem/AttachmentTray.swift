@@ -79,8 +79,10 @@ struct StagedAttachmentChip: View {
             // it or it clips against the neighbouring attachment.
             .padding(.top, 6)
             .padding(.trailing, 6)
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel(accessibilityLabel)
+            // Two things to do with a staged picture, so two elements:
+            // the picture (opens it) and the remove button. Combined into
+            // one, VoiceOver had no way to open the preview.
+            .accessibilityElement(children: .contain)
     }
 
     @ViewBuilder
@@ -96,7 +98,8 @@ struct StagedAttachmentChip: View {
             }
             .buttonStyle(.plain)
             .disabled(onPreview == nil)
-            .accessibilityLabel("Preview \(attachment.filename)")
+            .accessibilityLabel(accessibilityLabel)
+            .accessibilityHint("Opens the picture full size")
             .accessibilityIdentifier("staged-attachment-preview")
             #if os(macOS)
             .help("Click to preview")
@@ -119,6 +122,8 @@ struct StagedAttachmentChip: View {
             // Without a ceiling one long filename pushes every other
             // attachment off the side of the tray.
             .frame(maxWidth: 160)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel(accessibilityLabel)
         }
     }
 
