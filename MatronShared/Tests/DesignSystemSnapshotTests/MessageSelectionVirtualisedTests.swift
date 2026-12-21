@@ -10,7 +10,8 @@ import AppKit
         var frameInWindow: NSRect
         var range: NSRange?
         init(_ id: String, length: Int, y: CGFloat) { selectionItemID = id; storageLength = length; frameInWindow = NSRect(x: 0, y: y, width: 100, height: 20) }
-        func characterIndex(atWindowPoint point: NSPoint) -> Int { 2 }
+        var index = 2
+        func characterIndex(atWindowPoint point: NSPoint) -> Int { index }
         func setCrossSelection(_ range: NSRange?) { self.range = range }
         func crossSelectionMarkdown() -> String { "live-\(selectionItemID!)" }
     }
@@ -77,6 +78,58 @@ import AppKit
         c.extend(toWindowPoint: .zero, window: nil)
         c.unregister(d)                                  // anchor scrolled away
         XCTAssertEqual(c.selectedSpans().last?.text, "tex")   // anchor at 3, dragging up → partial (0,3) of the unmounted anchor, reconstructed from the provider's attributed string
+    }
+
+    /// An unmounted row that HAS text but none of it selected (the pointer
+    /// sat in the gap above it) reports `""`, as a mounted one does: `nil`
+    /// would say it has no text at all, and a captioned image would then
+    /// copy as its bare marker.
+    func test_unmountedEndWithNothingSelectedIsEmptyNotNil() {
+        let c = controller()
+        let a = Target("a", length: 6, y: 100), d = Target("d", length: 6, y: 0)
+        c.register(a); c.register(d)
+        XCTAssertTrue(c.beginCrossMessage(anchorID: "a", charIndex: 2))
+        d.index = 0                                      // head at the very start of d
+        c.hitTester = { _, _ in d }
+        c.extend(toWindowPoint: .zero, window: nil)
+        c.unregister(d)                                  // d scrolls out
+        XCTAssertEqual(c.selectedSpans().last, SelectedSpan(id: "d", text: ""))
+    }
+
+    /// A fully selected unmounted row whose text grows after the selection
+    /// was made (a tracker link's title arriving) still copies whole.
+    func test_unmountedRowThatGrowsStillCopiesWhole() {
+        let c = controller()
+        let a = Target("a", length: 6, y: 100), d = Target("d", length: 6, y: 0)
+        c.register(a); c.register(d)
+        XCTAssertTrue(c.beginCrossMessage(anchorID: "a", charIndex: 2))
+        c.hitTester = { _, _ in d }
+        c.extend(toWindowPoint: .zero, window: nil)
+        c.finish()
+        c.contentProvider = { id in (NSAttributedString(string: "text-\(id) and a title"), "src-\(id)") }
+        XCTAssertEqual(c.selectedSpans()[1].text, "src-b")
+        c.clear()
+    }
+
+    /// A text view that appears inside a finished selection (a voice note's
+    /// words arriving: the row order gains their id) is selected too.
+    func test_idAddedInsideAFinishedSelectionIsSelected() {
+        let c = controller()
+        c.contentProvider = nil
+        let a = Target("a", length: 6, y: 100), d = Target("d", length: 6, y: 0)
+        c.register(a); c.register(d)
+        XCTAssertTrue(c.beginCrossMessage(anchorID: "a", charIndex: 2))
+        c.hitTester = { _, _ in d }
+        c.extend(toWindowPoint: .zero, window: nil)
+        c.finish()
+        c.orderedIDs = ["a", "b", "c:words", "c", "d"]
+        XCTAssertTrue(c.hasSelection)
+        let words = Target("c:words", length: 9, y: 40)
+        c.register(words)
+        XCTAssertEqual(words.range, NSRange(location: 0, length: 9))
+        XCTAssertEqual(c.selectedSpans().map(\.id), ["a", "b", "c:words", "c", "d"])
+        XCTAssertEqual(c.selectedSpans()[2].text, "live-c:words")
+        c.clear()
     }
 }
 #endif
