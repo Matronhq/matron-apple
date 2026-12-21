@@ -71,7 +71,7 @@ public struct UsageBarsView: View {
                         .gridColumnAlignment(.trailing)
                         .monospacedDigit()
                     Text(UsageMetersFormat.resetDisplay(resetsAt: limit.resetsAt, raw: limit.resets, now: now) ?? "")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.matronTextSecondary)
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(accessibilityText(for: limit, now: now))

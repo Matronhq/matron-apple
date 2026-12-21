@@ -96,7 +96,7 @@ public struct AgentCapacityRowContent: View {
                                                       freshness: freshness).shapeStyle)
             if let reset {
                 Text("· \(reset)")
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Color.matronTextSecondary)
             }
         }
         .font(.caption)

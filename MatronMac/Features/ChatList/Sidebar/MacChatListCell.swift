@@ -96,6 +96,17 @@ final class MacChatListCell: MacDrawnCellView {
         didSet { if backgroundStyle != oldValue { needsDisplay = true } }
     }
 
+    /// The grey (out of focus) selection changes no background style, so
+    /// the row view's own selection is what says to redraw.
+    private var selectionObservation: NSKeyValueObservation?
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        selectionObservation = (superview as? NSTableRowView)?.observe(\.isSelected) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.needsDisplay = true }
+        }
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
@@ -195,14 +206,14 @@ final class MacChatListCell: MacDrawnCellView {
         // snippet, then the time; the time keeps its width.
         let lineTop = top + Metrics.detailTop
         let snippetText = row.summary.snippet.isEmpty ? " " : row.summary.snippet
-        let snippetString = detailString(snippetText, color: .secondaryLabelColor)
+        let snippetString = detailString(snippetText, color: .matronTextSecondary)
         var snippet: NSRect?
         var dot: NSRect?
         var timeFrame: NSRect?
         if let time {
-            let timeWidth = fittedWidth(detailString(time, color: .secondaryLabelColor), in: .greatestFiniteMagnitude)
+            let timeWidth = fittedWidth(detailString(time, color: .matronTextSecondary), in: .greatestFiniteMagnitude)
             let dotWidth = row.summary.snippet.isEmpty
-                ? 0 : fittedWidth(dotString(color: .secondaryLabelColor), in: .greatestFiniteMagnitude)
+                ? 0 : fittedWidth(dotString(color: .matronTextSecondary), in: .greatestFiniteMagnitude)
             let fixed = timeWidth + Metrics.itemSpacing + (dotWidth > 0 ? dotWidth + Metrics.itemSpacing : 0)
             // A truncated snippet is as wide as what it draws, so the `·`
             // and the time follow its ellipsis (as SwiftUI's `Text` does).
@@ -272,7 +283,9 @@ final class MacChatListCell: MacDrawnCellView {
 
     /// One colour for the selected row's secondary text, so the string
     /// caches below see the same colour object on every draw.
-    static let emphasizedSecondary = NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.75)
+    /// 90%: 4.6:1 on the system's blue selection in light, where 75% was
+    /// 3.7:1.
+    static let emphasizedSecondary = NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.9)
 
     static func detailString(_ text: String, color: NSColor) -> NSAttributedString {
         cachedString(StringKey(kind: .detail, parts: [text], colors: [color])) {
@@ -410,7 +423,11 @@ final class MacChatListCell: MacDrawnCellView {
         guard let row else { return }
         let emphasized = backgroundStyle == .emphasized
         let primary: NSColor = emphasized ? .alternateSelectedControlTextColor : .labelColor
-        let secondary: NSColor = emphasized ? Self.emphasizedSecondary : .secondaryLabelColor
+        // A selected row out of focus keeps the normal background style
+        // and draws on the grey selection fill.
+        let selected = (superview as? NSTableRowView)?.isSelected == true
+        let secondary: NSColor = emphasized ? Self.emphasizedSecondary
+            : selected ? .matronTextSecondaryOnSelected : .matronTextSecondary
         let title = Self.titleString(for: row.summary, isDark: isDark, primary: primary, secondary: secondary)
         let layout = Self.layout(for: row, time: timeText, title: title, in: bounds.size)
 
@@ -500,7 +517,7 @@ final class MacChatListCell: MacDrawnCellView {
             guard let image = Self.silencedImage else { return }
             Self.drawSymbol(image, color: secondary, in: frame)
         case .new:
-            drawPill(text: "New", textColor: .controlAccentColor,
+            drawPill(text: "New", textColor: .matronAccentOnTint,
                      fill: NSColor.controlAccentColor.withAlphaComponent(0.15), icon: nil, in: frame)
         case .needsYou(let text):
             drawPill(text: text, textColor: .white, fill: .systemOrange, icon: Self.needsYouImage, in: frame)

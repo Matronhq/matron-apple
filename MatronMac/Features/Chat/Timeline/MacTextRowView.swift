@@ -58,7 +58,7 @@ final class MacTextRowView: NSTableCellView {
         // out of the shadow's compositing group.
         addSubview(body)
         timeLabel.font = NSFont.preferredFont(forTextStyle: .caption2)
-        timeLabel.textColor = .secondaryLabelColor
+        timeLabel.textColor = .matronTextSecondary
         timeLabel.lineBreakMode = .byClipping
         addSubview(timeLabel)
         setAccessibilityElement(true)
