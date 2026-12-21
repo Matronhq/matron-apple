@@ -93,6 +93,8 @@ final class MacTimelineController: NSViewController, TimelineSurface, NSTableVie
     /// The measurement every applied row was laid out with (text rows carry
     /// their whole render — row views configure from it).
     private var measurements: [String: MacRowMeasurement] = [:]
+    /// Hosted rows' selectable text by selection id (`selectionContent`).
+    private var hostedSelectionText: [String: String] = [:]
     /// What each entry of `measurements` measured: the content, at a width.
     /// Perf follow-ups S6: an equal content at an equal width reuses the
     /// measurement without asking the `NSCache`, which memory pressure can
@@ -280,10 +282,7 @@ final class MacTimelineController: NSViewController, TimelineSurface, NSTableVie
         bridge.setHasShownRows(false)
         // Cross-message selection over unmounted rows (Task 5): called per
         // unmounted selected row on every drag event, so O(1) lookups only.
-        selection.contentProvider = { [weak self] id in
-            guard let self, case .text(let render)? = self.measurements[id] else { return nil }
-            return (render.rendered.attributed, render.content.body)
-        }
+        selection.contentProvider = { [weak self] id in self?.selectionContent(for: id) }
         timelineLogger.breadcrumb("mac timeline controller init room=\(viewModel.roomID)")
         session.mount()
     }
@@ -1281,11 +1280,23 @@ final class MacTimelineController: NSViewController, TimelineSurface, NSTableVie
         precomputeGeneration += 1
     }
 
+    /// What an unmounted row holds for the cross-message selection: a text
+    /// row's body, or the selectable text of a hosted row (a voice note's
+    /// words, an image's or file's caption), rendered as its
+    /// `SelectableMessageText` renders it so a stored range fits it.
+    private func selectionContent(for id: String) -> (attributed: NSAttributedString, source: String)? {
+        if case .text(let render)? = measurements[id] { return (render.rendered.attributed, render.content.body) }
+        guard let source = hostedSelectionText[id] else { return nil }
+        let links = actions.linkRouting.trackerNumberLinks?.titles?.lookups(for: source)
+        return (MarkdownAttributed.rendered(for: source, style: .chat, cache: true, trackerLinks: links).attributed, source)
+    }
+
     /// Row order for the cross-message selection: message ids, and a voice
     /// note's words before their note, as `MacTimelineListContent` feeds it. Assigned only on a real change
     /// (its `didSet` may drop a selection whose endpoints left the window).
     private func updateSelectionOrder() {
         let ids = MacChatView.selectionOrder(for: viewModel.windowedRows)
+        hostedSelectionText = MacChatView.hostedSelectionText(for: viewModel.windowedRows)
         if selection.orderedIDs != ids { selection.orderedIDs = ids }
     }
 

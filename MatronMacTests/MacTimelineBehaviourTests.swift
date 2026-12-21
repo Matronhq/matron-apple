@@ -197,6 +197,27 @@ import MatronDesignSystem
         XCTAssertTrue(copied.text.hasSuffix("Message 3 with a few words in it"), copied.text)
     }
 
+    /// A voice note between the ends of a long selection, its row never
+    /// mounted, still copies: its words, and what was typed with it.
+    func test_crossSelectionCopiesANeverMountedVoiceNote() async throws {
+        let h = MacTimelineHarness(size: CGSize(width: 800, height: 400))
+        var items = h.texts(60)
+        items[29] = TimelineItem(
+            id: "30", sender: "@me:s", timestamp: items[29].timestamp,
+            kind: .file(url: nil, filename: "voice.m4a", caption: "typed with it", sizeBytes: nil, expired: false),
+            isOwn: true, sendState: .sent, voiceNote: .words("spoken words in the note"))
+        try await h.start(with: items)
+        XCTAssertNil(Self.crossSelectionTarget("30:voice", in: h.controller.view), "the note's row is not mounted")
+        XCTAssertTrue(h.selection.beginCrossMessage(anchorID: "5", charIndex: 0))
+        let head = try XCTUnwrap(Self.crossSelectionTarget("55", in: h.controller.view))
+        h.selection.hitTester = { _, _ in head }
+        h.selection.extend(toWindowPoint: .zero, window: h.window)
+        h.selection.finish()
+        let copied = try XCTUnwrap(h.selection.finishedTranscript)
+        XCTAssertEqual(copied.messageCount, 51)
+        XCTAssertTrue(copied.text.contains("Me: [Voice note] spoken words in the note\ntyped with it\n"), copied.text)
+    }
+
     private static func crossSelectionTarget(_ id: String, in view: NSView) -> CrossSelectionTarget? {
         if let target = view as? CrossSelectionTarget, target.selectionItemID == id { return target }
         for subview in view.subviews {

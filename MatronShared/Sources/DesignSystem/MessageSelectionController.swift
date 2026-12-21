@@ -248,7 +248,11 @@ public final class MessageSelectionController {
     /// selected part when only some is, and `nil` when nothing is.
     private func spanText(for id: String) -> String? {
         if let target = target(for: id) { return target.crossSelectionMarkdown() }
-        guard let (attributed, source) = contentProvider?(id), let range = spans[id] else { return nil }
+        guard let (attributed, source) = contentProvider?(id), let stored = spans[id] else { return nil }
+        // The range was sized from the row's live text if it was mounted
+        // when the selection last moved; the provider's rendering need not
+        // be the same length.
+        let range = NSIntersectionRange(stored, NSRange(location: 0, length: attributed.length))
         if range.location == 0, range.length == attributed.length { return source }
         if range.length > 0 { return MarkdownReconstruction.markdown(from: attributed, in: range) }
         return nil

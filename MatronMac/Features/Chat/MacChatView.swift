@@ -384,6 +384,26 @@ struct MacChatView: View {
         return ids
     }
 
+    /// The selectable text of the rows that are not plain text messages, by
+    /// selection id: a voice note's words, and the caption of an image or
+    /// file. The table timeline mounts only the rows on screen, and copies
+    /// the rest of a selection from this.
+    static func hostedSelectionText(for rows: [TimelineRow]) -> [String: String] {
+        var text: [String: String] = [:]
+        for case .message(let item) in rows {
+            if let wordsID = item.voiceWordsSelectionID, case .words(let words)? = item.voiceNote {
+                text[wordsID] = words
+            }
+            switch item.kind {
+            case .image(_, let caption?, _, _), .file(_, _, let caption?, _, _, _):
+                if !caption.isEmpty { text[item.id] = caption }
+            default:
+                break
+            }
+        }
+        return text
+    }
+
     /// Controller spans → transcript. Pure: the copy handler feeds it the
     /// current `windowedRows` items and `selectedSpans()`. Skips ids with
     /// no item, non-copyable kinds, and spans whose selected text is empty
@@ -426,11 +446,8 @@ struct MacChatView: View {
                 if own?.text != nil, selected.isEmpty { continue }
                 text = selected.isEmpty ? "[Photo]" : "[Photo] \(selected)"
             case .file(_, let filename, _, _, _, _):
-                if let wordsID = item.voiceWordsSelectionID, case .words(let all)? = item.voiceNote {
-                    // No text for the words' span: their row is scrolled out
-                    // of a virtualised timeline, which happens only between
-                    // the ends of a selection, where all of it is selected.
-                    let words = spanByID[wordsID].map { $0.text ?? all } ?? ""
+                if let wordsID = item.voiceWordsSelectionID {
+                    let words = spanByID[wordsID]?.text ?? ""
                     let lines = [words.isEmpty ? nil : "[Voice note] \(words)", selected.isEmpty ? nil : selected]
                         .compactMap { $0 }
                     guard !lines.isEmpty else { continue }

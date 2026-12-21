@@ -440,14 +440,27 @@ final class MacChatViewTranscriptTests: XCTestCase {
         XCTAssertEqual(out.text, "[05/09/2026, 14:33] Me: with it")
     }
 
-    /// A note between the ends of a selection whose row is not mounted
-    /// (the table timeline) has no text view to read: all its words copy.
-    func test_voiceNote_unmountedRow_copiesAllItsWords() {
-        let items = [voiceNote("v", .words("spoken words here"))]
+    /// The table timeline copies rows that are not mounted from this: a
+    /// voice note's words under their own id, captions under the row's.
+    func test_hostedSelectionText_holdsWordsAndCaptions() {
+        let rows: [TimelineRow] = [
+            .message(item("1", .text(body: "a", formattedHTML: nil), own: false)),
+            .message(voiceNote("v", .words("spoken words"), caption: "typed with it")),
+            .message(voiceNote("pending", .transcribing)),
+            .message(item("img", .image(url: nil, caption: "sunset", sizeBytes: nil, expired: false), own: false)),
+            .message(item("bare", .image(url: nil, caption: "", sizeBytes: nil, expired: false), own: false)),
+        ]
+        XCTAssertEqual(MacChatView.hostedSelectionText(for: rows),
+                       ["v:voice": "spoken words", "v": "typed with it", "img": "sunset"])
+    }
+
+    /// No text for either span (nothing of an unmounted row is selected):
+    /// the note is left out, never copied whole.
+    func test_voiceNote_spansWithoutText_areSkipped() {
+        let items = [voiceNote("v", .words("spoken words here"), caption: "typed with it")]
         let spans = [SelectedSpan(id: "v:voice", text: nil), SelectedSpan(id: "v", text: nil)]
         let out = MacChatView.transcript(from: items, spans: spans, locale: gb, timeZone: utc)
-        XCTAssertEqual(out.messageCount, 1)
-        XCTAssertEqual(out.text, "[05/09/2026, 14:33] Me: [Voice note] spoken words here")
+        XCTAssertEqual(out.messageCount, 0)
     }
 
     /// Words on screen with nothing of them selected (the pointer sat in
