@@ -98,13 +98,15 @@ public struct MessageBubble<Content: View>: View {
             if let timestamp {
                 Text(timestamp, format: .dateTime.hour().minute())
                     .font(.caption2)
-                    .foregroundStyle(style == .me ? AnyShapeStyle(Color.matronTextSecondaryOnOwnBubble)
-                                     : AnyShapeStyle(.matronSecondary))
+                    .foregroundStyle(.matronSecondary)
                     // Don't let the time wrap or get squeezed — the
                     // message text yields width to it instead.
                     .fixedSize()
             }
         }
+        // Secondary text anywhere in the user's own bubble (the time, a
+        // file's size, a caption) takes the own-bubble ink.
+        .environment(\.matronOnOwnBubble, style == .me)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         // matron-web bubble chrome: white for the bot, light cyan for

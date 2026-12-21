@@ -202,7 +202,8 @@ public extension Color {
 /// Matron's surfaces where the system colour in light (black at 50% on the
 /// Mac, a 60% grey on iPhone) is under 4:1. On a selected row's accent
 /// fill, or any other prominent background, it stays the system's style,
-/// which turns light there.
+/// which turns light there; in the user's own bubble it is the own-bubble
+/// ink.
 public struct MatronSecondaryStyle: ShapeStyle {
     public init() {}
 
@@ -210,8 +211,18 @@ public struct MatronSecondaryStyle: ShapeStyle {
         if environment.backgroundProminence == .increased {
             return AnyShapeStyle(HierarchicalShapeStyle.secondary)
         }
+        if environment.matronOnOwnBubble {
+            return AnyShapeStyle(Color.matronTextSecondaryOnOwnBubble)
+        }
         return AnyShapeStyle(Color.matronTextSecondary)
     }
+}
+
+public extension EnvironmentValues {
+    /// True inside the user's own message bubble, whose blue leaves the
+    /// secondary ink less room than the other surfaces: `matronSecondary`
+    /// resolves to `matronTextSecondaryOnOwnBubble` there.
+    @Entry var matronOnOwnBubble: Bool = false
 }
 
 public extension ShapeStyle where Self == MatronSecondaryStyle {
