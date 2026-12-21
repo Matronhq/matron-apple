@@ -131,5 +131,29 @@ import AppKit
         XCTAssertEqual(c.selectedSpans()[2].text, "live-c:words")
         c.clear()
     }
+
+    /// The menus copy the snapshot taken when the selection was finished.
+    /// Text that joins the selection afterwards is in it too.
+    func test_textJoiningAFinishedSelectionReachesTheMenuSnapshot() async {
+        let c = controller()
+        c.contentProvider = nil
+        c.transcriptProvider = { [unowned c] in
+            let texts = c.selectedSpans().compactMap(\.text)
+            return SelectionTranscript(text: texts.joined(separator: ","), messageCount: texts.count)
+        }
+        let a = Target("a", length: 6, y: 100), d = Target("d", length: 6, y: 0)
+        c.register(a); c.register(d)
+        XCTAssertTrue(c.beginCrossMessage(anchorID: "a", charIndex: 2))
+        c.hitTester = { _, _ in d }
+        c.extend(toWindowPoint: .zero, window: nil)
+        c.finish()
+        XCTAssertEqual(c.finishedTranscript?.text, "live-a,live-d")
+        c.orderedIDs = ["a", "b", "c:words", "c", "d"]
+        let words = Target("c:words", length: 9, y: 40)
+        c.register(words)
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        XCTAssertEqual(c.finishedTranscript?.text, "live-a,live-c:words,live-d")
+        c.clear()
+    }
 }
 #endif

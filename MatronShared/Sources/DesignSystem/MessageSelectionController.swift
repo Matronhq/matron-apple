@@ -82,6 +82,7 @@ public final class MessageSelectionController {
                 // not be: a voice note's words arriving add an id inside the
                 // selection. Size the spans again so that id is selected too.
                 applySpans()
+                refreshFinishedTranscriptSoon()
                 return
             }
             // `clear()` never touches `orderedIDs`, so this cannot recurse.
@@ -146,6 +147,7 @@ public final class MessageSelectionController {
     /// span and an unmounted row can still be copied.
     @ObservationIgnored private var spans: [String: NSRange] = [:]
     @ObservationIgnored private var clearMonitor: Any?
+    @ObservationIgnored private var transcriptRefreshPending = false
 
     private final class WeakTarget {
         weak var target: CrossSelectionTarget?
@@ -168,6 +170,7 @@ public final class MessageSelectionController {
         // that is new inside the selection (a voice note's words arriving)
         // has no stored range yet and takes its span the same way.
         if let range = span(for: id, length: target.storageLength) {
+            if spans[id] == nil { refreshFinishedTranscriptSoon() }
             spans[id] = range
             target.setCrossSelection(range)
             highlighted.insert(id)
@@ -222,6 +225,24 @@ public final class MessageSelectionController {
         guard anchor != nil else { return }
         finishedTranscript = transcriptProvider?()
         installClearMonitor()
+    }
+
+    /// A finished selection can still gain text: a voice note's words
+    /// arriving, or an unmounted row with no supplied content mounting. The
+    /// snapshot the menus copy from is then taken again, so "Copy N
+    /// Messages" copies what is highlighted. On the next main-queue turn,
+    /// never inline: a text view registers from inside view updates, and
+    /// the provider reads the timeline's rows.
+    private func refreshFinishedTranscriptSoon() {
+        guard finishedTranscript != nil, !transcriptRefreshPending else { return }
+        transcriptRefreshPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.transcriptRefreshPending = false
+            // Cleared in the meantime: there is nothing to snapshot.
+            guard self.finishedTranscript != nil else { return }
+            self.finishedTranscript = self.transcriptProvider?()
+        }
     }
 
     public func clear() {
