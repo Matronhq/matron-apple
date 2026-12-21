@@ -369,21 +369,49 @@ struct MacChatView: View {
         itemsPaneState.path = [id]
     }
 
+    /// The ids a text drag across messages runs over, top to bottom: each
+    /// message's id, and before it the id of a voice note's words, which
+    /// sit above anything typed with the note. Without that second id the
+    /// words are outside the order: a drag from another message passes
+    /// over them, and one that starts in them never leaves them.
+    static func selectionOrder(for rows: [TimelineRow]) -> [String] {
+        var ids: [String] = []
+        ids.reserveCapacity(rows.count)
+        for case .message(let item) in rows {
+            if let words = item.voiceWordsSelectionID { ids.append(words) }
+            ids.append(item.id)
+        }
+        return ids
+    }
+
     /// Controller spans → transcript. Pure: the copy handler feeds it the
     /// current `windowedRows` items and `selectedSpans()`. Skips ids with
     /// no item, non-copyable kinds, and spans whose selected text is empty
     /// (a text view exists but nothing of it is selected — the pointer sat
     /// in the gap above the last message). Images/files with NO caption
     /// view (`text == nil`) still copy as their marker.
+    ///
+    /// A voice note with words has two spans, its words' and its own (see
+    /// `selectionOrder`); they make one entry, "[Voice note] <words>" with
+    /// any selected typed text on the next line.
     static func transcript(
         from items: [TimelineItem], spans: [SelectedSpan],
         locale: Locale = .current, timeZone: TimeZone = .current
     ) -> SelectionTranscript {
         let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let wordsOwner = Dictionary(
+            items.compactMap { item in item.voiceWordsSelectionID.map { ($0, item.id) } },
+            uniquingKeysWith: { first, _ in first })
+        let spanByID = Dictionary(spans.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var done: Set<String> = []
         var entries: [TranscriptEntry] = []
         for span in spans {
-            guard let item = byID[span.id] else { continue }
-            let selected = span.text ?? ""
+            // A voice note is written once, at whichever of its two spans
+            // comes first: a selection can end in its words and never reach
+            // its own id.
+            guard let item = byID[wordsOwner[span.id] ?? span.id], done.insert(item.id).inserted else { continue }
+            let own = spanByID[item.id]
+            let selected = own?.text ?? ""
             let text: String
             switch item.kind {
             case .text:
@@ -395,11 +423,22 @@ struct MacChatView: View {
                 // `text == nil`) copies its marker. `text != nil` already
                 // means a caption view exists, so the caption itself needs no
                 // second look.
-                if span.text != nil, selected.isEmpty { continue }
+                if own?.text != nil, selected.isEmpty { continue }
                 text = selected.isEmpty ? "[Photo]" : "[Photo] \(selected)"
             case .file(_, let filename, _, _, _, _):
-                if span.text != nil, selected.isEmpty { continue }
-                text = selected.isEmpty ? "[File: \(filename)]" : "[File: \(filename)] \(selected)"
+                if let wordsID = item.voiceWordsSelectionID, case .words(let all)? = item.voiceNote {
+                    // No text for the words' span: their row is scrolled out
+                    // of a virtualised timeline, which happens only between
+                    // the ends of a selection, where all of it is selected.
+                    let words = spanByID[wordsID].map { $0.text ?? all } ?? ""
+                    let lines = [words.isEmpty ? nil : "[Voice note] \(words)", selected.isEmpty ? nil : selected]
+                        .compactMap { $0 }
+                    guard !lines.isEmpty else { continue }
+                    text = lines.joined(separator: "\n")
+                } else {
+                    if own?.text != nil, selected.isEmpty { continue }
+                    text = selected.isEmpty ? "[File: \(filename)]" : "[File: \(filename)] \(selected)"
+                }
             default:
                 continue
             }
@@ -1252,10 +1291,7 @@ private struct MacTimelineListContent: View, Equatable {
         // an assignment in `body`: no side effects during evaluation, and
         // `windowedRows` is `Equatable` so this fires only on real changes.
         .onChange(of: viewModel.windowedRows, initial: true) { _, rows in
-            messageSelection?.orderedIDs = rows.compactMap { row in
-                if case .message(let item) = row { return item.id }
-                return nil
-            }
+            messageSelection?.orderedIDs = MacChatView.selectionOrder(for: rows)
         }
         .padding(.vertical)
     }

@@ -1281,14 +1281,11 @@ final class MacTimelineController: NSViewController, TimelineSurface, NSTableVie
         precomputeGeneration += 1
     }
 
-    /// Row order for the cross-message selection: message ids only, as
-    /// `MacTimelineListContent` feeds it. Assigned only on a real change
+    /// Row order for the cross-message selection: message ids, and a voice
+    /// note's words before their note, as `MacTimelineListContent` feeds it. Assigned only on a real change
     /// (its `didSet` may drop a selection whose endpoints left the window).
     private func updateSelectionOrder() {
-        let ids = viewModel.windowedRows.compactMap { row -> String? in
-            if case .message(let item) = row { return item.id }
-            return nil
-        }
+        let ids = MacChatView.selectionOrder(for: viewModel.windowedRows)
         if selection.orderedIDs != ids { selection.orderedIDs = ids }
     }
 
