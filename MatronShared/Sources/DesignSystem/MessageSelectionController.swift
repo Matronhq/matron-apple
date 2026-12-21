@@ -170,7 +170,7 @@ public final class MessageSelectionController {
         // that is new inside the selection (a voice note's words arriving)
         // has no stored range yet and takes its span the same way.
         if let range = span(for: id, length: target.storageLength) {
-            if spans[id] == nil { refreshFinishedTranscriptSoon() }
+            if spans[id] != range { refreshFinishedTranscriptSoon() }
             spans[id] = range
             target.setCrossSelection(range)
             highlighted.insert(id)
@@ -228,7 +228,8 @@ public final class MessageSelectionController {
     }
 
     /// A finished selection can still gain text: a voice note's words
-    /// arriving, or an unmounted row with no supplied content mounting. The
+    /// arriving, an unmounted row with no supplied content mounting, or a
+    /// row coming back with text of another length. The
     /// snapshot the menus copy from is then taken again, so "Copy N
     /// Messages" copies what is highlighted. On the next main-queue turn,
     /// never inline: a text view registers from inside view updates, and

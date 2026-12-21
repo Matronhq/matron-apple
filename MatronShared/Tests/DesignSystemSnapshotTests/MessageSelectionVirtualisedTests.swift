@@ -155,5 +155,28 @@ import AppKit
         XCTAssertEqual(c.finishedTranscript?.text, "live-a,live-c:words,live-d")
         c.clear()
     }
+
+    /// A selected row that registers again with text of another length
+    /// (its text grew while it was away) changes what the selection holds:
+    /// the menu snapshot is taken again.
+    func test_aRowBackWithLongerTextReachesTheMenuSnapshot() async {
+        let c = controller()
+        var taken = 0
+        c.transcriptProvider = { taken += 1; return SelectionTranscript(text: "t\(taken)", messageCount: 1) }
+        let a = Target("a", length: 6, y: 100), d = Target("d", length: 6, y: 0)
+        c.register(a); c.register(d)
+        XCTAssertTrue(c.beginCrossMessage(anchorID: "a", charIndex: 2))
+        c.hitTester = { _, _ in d }
+        c.extend(toWindowPoint: .zero, window: nil)
+        c.finish()
+        XCTAssertEqual(taken, 1)
+        c.register(Target("b", length: 9, y: 60))        // stored from the provider's 6 characters; now 9
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        XCTAssertEqual(taken, 2)
+        c.register(Target("b", length: 9, y: 60))        // same range again: nothing new
+        await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
+        XCTAssertEqual(taken, 2)
+        c.clear()
+    }
 }
 #endif
