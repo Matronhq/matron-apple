@@ -70,7 +70,9 @@ final class CodeBlockSegmentView: UIView, UITextViewDelegate {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func configure(language: String?, code: String, style: TimelineTextStyle) {
+    func configure(language: String?, code: String, style: TimelineTextStyle, onOwnBubble: Bool = false) {
+        // The header sits on the bubble, not on the code background.
+        languageLabel.textColor = onOwnBubble ? .matronTextSecondaryOnOwnBubble : .secondaryLabel
         self.code = code
         languageLabel.font = style.codeHeaderFont
         languageLabel.text = (language?.isEmpty ?? true) ? "code" : language

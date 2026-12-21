@@ -79,6 +79,22 @@ final class TextMessageCell: UICollectionViewCell, UITextViewDelegate {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
+    /// Secondary runs (block quotes) take the own-bubble ink: the plain
+    /// secondary label is under 4.5:1 on the own bubble in dark.
+    static func inkedForOwnBubble(_ text: NSAttributedString) -> NSAttributedString {
+        let secondary = UIColor.secondaryLabel
+        var ranges: [NSRange] = []
+        text.enumerateAttribute(.foregroundColor, in: NSRange(location: 0, length: text.length)) { value, range, _ in
+            if (value as? UIColor) == secondary { ranges.append(range) }
+        }
+        guard !ranges.isEmpty else { return text }
+        let inked = NSMutableAttributedString(attributedString: text)
+        for range in ranges {
+            inked.addAttribute(.foregroundColor, value: UIColor.matronTextSecondaryOnOwnBubble, range: range)
+        }
+        return inked
+    }
+
     func configure(render: TextRowRender, factory: HostedRowFactory, onDiscard: ((String) -> Void)? = nil,
                    onRetry: @escaping (String) -> Void) {
         self.render = render
@@ -90,7 +106,7 @@ final class TextMessageCell: UICollectionViewCell, UITextViewDelegate {
         let kinds = render.segments.map(Self.kind)
         if kinds != segmentKinds { rebuildSegmentViews(kinds) }
         if appliedBody !== render.body.text {
-            bodyView.attributedText = render.body.text
+            bodyView.attributedText = content.isOwn ? Self.inkedForOwnBubble(render.body.text) : render.body.text
             appliedBody = render.body.text
         }
         bodyView.body = render.body
@@ -101,7 +117,8 @@ final class TextMessageCell: UICollectionViewCell, UITextViewDelegate {
                 continue
             case .code(let language, let code):
                 (segmentViews[index] as? CodeBlockSegmentView)?.configure(language: language, code: code,
-                                                                           style: render.style)
+                                                                           style: render.style,
+                                                                           onOwnBubble: content.isOwn)
             case .table(let table):
                 let applied = AppliedTable(table: table, sizeCategory: render.style.sizeCategory)
                 guard appliedTables[index] != applied else { continue }
