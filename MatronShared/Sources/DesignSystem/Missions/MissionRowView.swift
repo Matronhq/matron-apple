@@ -14,12 +14,12 @@ public struct MissionRowView: View {
         HStack(alignment: .firstTextBaseline, spacing: 12) {
             MissionActivityDot(activity: row.activity, isClosed: row.mission.state == .closed)
             #if os(macOS)
-            Text(verbatim: "#\(row.mission.num)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+            Text(verbatim: "#\(row.mission.num)").font(.subheadline.monospacedDigit()).foregroundStyle(.matronSecondary)
                 .frame(minWidth: 52, alignment: .leading)
             #endif
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.mission.title).font(.body.weight(.semibold)).lineLimit(1)
-                Text(secondLine).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                Text(secondLine).font(.subheadline).foregroundStyle(.matronSecondary).lineLimit(1)
             }
             Spacer(minLength: 8)
             NeedsYouPill(count: row.needsYouCount)

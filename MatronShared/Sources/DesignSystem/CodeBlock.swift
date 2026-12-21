@@ -52,7 +52,7 @@ public struct CodeBlock: View {
                     .accessibilityHint(expanded ? "Hides the block" : "Shows the block")
                 } else {
                     Text(info.language.isEmpty ? "code" : info.language)
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(.matronSecondary)
                 }
                 Spacer()
                 Button {

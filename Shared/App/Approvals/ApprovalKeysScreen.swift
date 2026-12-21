@@ -62,14 +62,14 @@ struct ApprovalKeysScreen: View {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: model.statusSymbol)
                     .font(.title2)
-                    .foregroundStyle(model.center.status == .ready ? Color.green : Color.secondary)
+                    .foregroundStyle(model.center.status == .ready ? Color.green : Color.matronSecondaryLabel)
                     .frame(width: 30)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(model.statusTitle).font(.headline)
                     if !model.statusDetail.isEmpty {
                         Text(model.statusDetail)
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -153,7 +153,7 @@ struct ApprovalKeysScreen: View {
                             Text(row.key.name)
                                 .font(.body)
                                 .strikethrough(!row.isLive)
-                                .foregroundStyle(row.isLive ? .primary : .secondary)
+                                .foregroundStyle(row.isLive ? AnyShapeStyle(.primary) : AnyShapeStyle(.matronSecondary))
                             if row.isThisDevice {
                                 Text("This device")
                                     .font(.caption.weight(.semibold))
@@ -165,11 +165,11 @@ struct ApprovalKeysScreen: View {
                         FingerprintText(row.key.fingerprint)
                         Text(row.detail)
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                         if let state = row.state {
                             Text(state)
                                 .font(.footnote)
-                                .foregroundStyle(row.isLive ? Color.orange : Color.secondary)
+                                .foregroundStyle(row.isLive ? Color.orange : Color.matronSecondaryLabel)
                         }
                     }
                     Spacer()
@@ -332,7 +332,7 @@ struct ApprovalKeysRowLabel: View {
                     if !model.summary.isEmpty {
                         Text(model.summary)
                             .font(.footnote)
-                            .foregroundStyle(model.needsAttention ? Color.orange : Color.secondary)
+                            .foregroundStyle(model.needsAttention ? Color.orange : Color.matronSecondaryLabel)
                     }
                 }
                 if model.needsAttention {

@@ -163,6 +163,44 @@ public extension Color {
 }
 #endif
 
+/// Secondary text: `.foregroundStyle(.matronSecondary)` where the system's
+/// `.secondary` would go. On the Mac it is `matronTextSecondary`, which
+/// keeps 4.5:1 on Matron's surfaces where the system colour (black at 50%
+/// in light) is under 4:1. On a selected row's accent fill, or any other
+/// prominent background, it stays the system's style, which turns light
+/// there. iPhone and iPad keep the system colour.
+public struct MatronSecondaryStyle: ShapeStyle {
+    public init() {}
+
+    public func resolve(in environment: EnvironmentValues) -> some ShapeStyle {
+        #if os(macOS)
+        if environment.backgroundProminence == .increased {
+            return AnyShapeStyle(HierarchicalShapeStyle.secondary)
+        }
+        return AnyShapeStyle(Color.matronTextSecondary)
+        #else
+        return AnyShapeStyle(HierarchicalShapeStyle.secondary)
+        #endif
+    }
+}
+
+public extension ShapeStyle where Self == MatronSecondaryStyle {
+    static var matronSecondary: MatronSecondaryStyle { MatronSecondaryStyle() }
+}
+
+public extension Color {
+    /// `matronSecondary` as a `Color`, for the places that need one (a
+    /// ternary with another colour). It cannot follow a prominent
+    /// background: prefer the style.
+    static var matronSecondaryLabel: Color {
+        #if os(macOS)
+        .matronTextSecondary
+        #else
+        .secondary
+        #endif
+    }
+}
+
 /// WCAG contrast maths for the palette's computed inks, in 0–255 sRGB.
 public enum MatronContrast {
     public struct RGB: Equatable, Sendable {

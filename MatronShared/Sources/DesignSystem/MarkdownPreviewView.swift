@@ -81,7 +81,7 @@ public struct MarkdownPreviewView: View {
     private var header: some View {
         HStack(spacing: 12) {
             Image(systemName: "doc.text")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .accessibilityHidden(true)
             Text(name)
                 .font(.headline)
@@ -189,10 +189,10 @@ public struct MarkdownPreviewView: View {
         VStack(spacing: 12) {
             Image(systemName: failure == .expired ? "doc.badge.clock" : "exclamationmark.triangle")
                 .font(.largeTitle)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             Text(Self.message(for: failure))
                 .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             HStack(spacing: 12) {
                 if failure == .unavailable {
                     Button("Retry", action: onRetry)

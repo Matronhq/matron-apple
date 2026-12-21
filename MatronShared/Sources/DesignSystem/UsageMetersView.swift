@@ -16,7 +16,7 @@ public struct ContextGaugeLabel: View {
     public var body: some View {
         Text("Context: \(UsageMetersFormat.compactTokens(context.tokens))/\(UsageMetersFormat.compactTokens(context.window))")
             .font(font)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
             .accessibilityLabel("Context: \(UsageMetersFormat.spokenTokens(context.tokens)) of \(UsageMetersFormat.spokenTokens(context.window)) tokens")
     }
 }

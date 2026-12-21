@@ -146,7 +146,7 @@ struct MacMissionPageContent: View {
                 // grouping ("#3,778").
                 Text(verbatim: "#\(model.mission.num)")
                     .font(.system(size: 20).monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                 Text(model.mission.title)
                     .font(.system(size: 26, weight: .bold))
                     .lineLimit(2)
@@ -165,7 +165,7 @@ struct MacMissionPageContent: View {
                 if model.mission.state == .closed {
                     Text("Closed")
                         .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         .padding(.horizontal, 10).padding(.vertical, 3)
                         .background(Color.primary.opacity(0.08), in: Capsule())
                 } else {
@@ -175,7 +175,7 @@ struct MacMissionPageContent: View {
             if !model.mission.body.isEmpty {
                 Text(MissionsDashboardFormat.statusText(model.mission.body))
                     .font(.system(size: 15))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .lineLimit(3)
                     .help(model.mission.body)
             }
@@ -194,7 +194,7 @@ struct MacMissionPageContent: View {
                             MissionsDashboardFormat.statusByline(updatedAt: model.mission.statusUpdatedAt,
                                                                  by: model.mission.statusBy, contributor: model.mission.statusContributor, now: now) ?? ""
                         }
-                        .font(.system(size: 13)).foregroundStyle(.secondary)
+                        .font(.system(size: 13)).foregroundStyle(.matronSecondary)
                     }
                 }
                 Text(MissionsDashboardFormat.statusText(status))

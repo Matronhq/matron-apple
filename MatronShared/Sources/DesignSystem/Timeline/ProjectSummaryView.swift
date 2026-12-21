@@ -109,7 +109,7 @@ public struct ProjectSummaryView<MenuContent: View>: View {
         } label: {
             Image(systemName: "ellipsis")
                 .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .frame(width: 32, height: 24)
                 .background(Color.primary.opacity(0.06), in: RoundedRectangle(cornerRadius: 7, style: .continuous))
                 .contentShape(Rectangle())
@@ -156,7 +156,7 @@ public struct ProjectSummaryView<MenuContent: View>: View {
     /// "and 2 more": lists them in place when they are known, and until
     /// then only counts them.
     @ViewBuilder private func moreWaitingRow(_ more: String, opens: Bool) -> some View {
-        let row = ProjectPageRow(mark: opens ? .opensInPlace : nil) { Text(more).foregroundStyle(.secondary) }
+        let row = ProjectPageRow(mark: opens ? .opensInPlace : nil) { Text(more).foregroundStyle(.matronSecondary) }
         if opens {
             Button { showsAllWaiting = true } label: { row }
                 .buttonStyle(.plain)
@@ -225,7 +225,7 @@ struct ProjectPageHeading: View {
 
     var body: some View {
         Text(title)
-            .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+            .font(.caption.weight(.semibold)).foregroundStyle(.matronSecondary)
             .textCase(.uppercase)
             .accessibilityAddTraits(.isHeader)
     }
@@ -255,7 +255,7 @@ struct ProjectPageRow<Content: View>: View {
             content
             Spacer(minLength: 8)
             if let detail {
-                Text(detail).font(ProjectPageMetrics.detailFont.monospacedDigit()).foregroundStyle(.secondary)
+                Text(detail).font(ProjectPageMetrics.detailFont.monospacedDigit()).foregroundStyle(.matronSecondary)
                     .lineLimit(1).fixedSize()
             }
             if let mark {

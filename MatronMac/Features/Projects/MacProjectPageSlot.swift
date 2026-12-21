@@ -146,14 +146,14 @@ struct MacProjectBoxFilter: View {
                 }
             }
         } else {
-            Text(ProjectsFormat.boxCounts(counts)).font(.system(size: 14)).foregroundStyle(.secondary)
+            Text(ProjectsFormat.boxCounts(counts)).font(.system(size: 14)).foregroundStyle(.matronSecondary)
         }
     }
 
     private func chip(_ title: String, isOn: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) {
             Text(title).font(.system(size: 14, weight: isOn ? .semibold : .regular).monospacedDigit())
-                .foregroundStyle(isOn ? Color.accentColor : Color.secondary)
+                .foregroundStyle(isOn ? Color.accentColor : Color.matronSecondaryLabel)
         }
         .buttonStyle(.plain)
         .accessibilityAddTraits(isOn ? .isSelected : [])

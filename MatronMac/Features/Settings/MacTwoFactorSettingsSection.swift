@@ -30,7 +30,7 @@ struct MacTwoFactorSettingsSection: View {
                 if model.isShown, let footer = model.footerText {
                     Text(footer)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
             }
         }
@@ -40,7 +40,7 @@ struct MacTwoFactorSettingsSection: View {
         LabeledContent {
             switch model.phase {
             case .loading: ProgressView().controlSize(.small)
-            case .failed: Text("Unknown").foregroundStyle(.secondary)
+            case .failed: Text("Unknown").foregroundStyle(.matronSecondary)
             default: Text(model.statusText ?? "")
             }
         } label: {
@@ -205,7 +205,7 @@ struct MacTwoFactorSecuritySheet: View {
 
     private func field<Content: View>(_ label: String, @ViewBuilder content: () -> Content) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(label).font(.caption).foregroundStyle(.matronSecondary)
             content().textFieldStyle(.roundedBorder)
         }
     }

@@ -140,7 +140,7 @@ public struct AttachmentFile: View {
                     // reaper) — permanently gone, nothing to download.
                     Image(systemName: "doc.badge.clock")
                         .font(.title2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 } else if isLoading {
                     ProgressView()
                         .controlSize(.small)
@@ -155,17 +155,17 @@ public struct AttachmentFile: View {
                 Text(verbatim: title ?? AttachmentOpenPolicy.visibleFilename(filename)).font(.callout).lineLimit(1)
                     // Middle, so a long name keeps its extension.
                     .truncationMode(.middle)
-                    .foregroundStyle(isExpired ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                    .foregroundStyle(isExpired ? AnyShapeStyle(.matronSecondary) : AnyShapeStyle(.primary))
                     .fullFilename(AttachmentOpenPolicy.visibleFilename(filename))
                 if isExpired {
                     Text("Expired")
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(.matronSecondary)
                 } else if isLoading {
                     Text("Downloading…")
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(.matronSecondary)
                 } else if let sizeBytes {
                     Text(ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file))
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(.matronSecondary)
                 }
             }
             Spacer(minLength: 0)

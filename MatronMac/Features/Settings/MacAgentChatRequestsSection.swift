@@ -21,7 +21,7 @@ struct MacAgentChatRequestsSection: View {
         Section {
             if !viewModel.isSupported {
                 Text("This server doesn't support agent chats yet.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             } else if !viewModel.hasLoaded && !viewModel.isLoading && viewModel.errorMessage != nil {
                 // The first load failed and nothing is in flight: the error
                 // and Refresh below are the whole section. A spinner that will
@@ -31,7 +31,7 @@ struct MacAgentChatRequestsSection: View {
                 ProgressView().controlSize(.small)
             } else if viewModel.pending.isEmpty {
                 Text("No requests waiting.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             } else {
                 ForEach(viewModel.pending) { row in
                     pendingRow(row)
@@ -52,7 +52,7 @@ struct MacAgentChatRequestsSection: View {
         } footer: {
             Text("Requests from one agent to talk to another that arrived while no device could show the card.")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
         }
         .task { await viewModel.refresh() }
     }
@@ -69,7 +69,7 @@ struct MacAgentChatRequestsSection: View {
             HStack(spacing: 8) {
                 Text("Asked \(row.ageText())")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                 Spacer()
                 if viewModel.busyIDs.contains(row.id) {
                     ProgressView().controlSize(.small)
@@ -88,7 +88,7 @@ struct MacAgentChatRequestsSection: View {
 
     private func labelled(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 1) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(label).font(.caption).foregroundStyle(.matronSecondary)
             Text(value).font(.callout)
         }
     }

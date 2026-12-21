@@ -30,7 +30,7 @@ struct ItemReplyDeliveryLine: View {
             Label(isEditing && Self.canSendNow(state) ? Self.editingText : Self.text(for: state),
                   systemImage: isEditing && Self.canSendNow(state) ? "pencil" : Self.symbol(for: state))
                 .font(.caption)
-                .foregroundStyle(Self.isFailure(state) ? AnyShapeStyle(.red) : AnyShapeStyle(.secondary))
+                .foregroundStyle(Self.isFailure(state) ? AnyShapeStyle(.red) : AnyShapeStyle(.matronSecondary))
             Spacer(minLength: 0)
             if Self.isAwaitingBridge(state) {
                 ProgressView().controlSize(.small)

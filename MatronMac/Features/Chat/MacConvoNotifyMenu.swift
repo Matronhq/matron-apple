@@ -45,7 +45,7 @@ struct MacConvoNotifyMenuItems: View {
 struct MacConvoNotifySilencedIcon: View {
     var body: some View {
         Image(systemName: "bell.slash")
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
             .help("Notifications off for this conversation")
             .accessibilityLabel("Notifications off")
     }

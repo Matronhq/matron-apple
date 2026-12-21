@@ -9,7 +9,7 @@ typealias MarkdownColor = NSColor
 
 enum MarkdownPalette {
     static var label: NSColor { .labelColor }
-    static var secondaryLabel: NSColor { .secondaryLabelColor }
+    static var secondaryLabel: NSColor { .matronTextSecondary }
     static var accent: NSColor { .controlAccentColor }
     static var codeBackground: NSColor { .controlBackgroundColor }
     /// A tracker link's chip when the link names something else.

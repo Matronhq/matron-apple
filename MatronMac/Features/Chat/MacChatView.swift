@@ -1599,11 +1599,11 @@ struct MacSubChatMiniHeader: View {
                 }
                 HStack(spacing: 8) {
                     if let model, !model.isEmpty {
-                        Text(model).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        Text(model).font(.caption2).foregroundStyle(.matronSecondary).lineLimit(1)
                     }
                     Text(stateText ?? (isRunning ? "Running" : "Finished"))
                         .font(.caption2)
-                        .foregroundStyle(isRunning ? Color.accentColor : .secondary)
+                        .foregroundStyle(isRunning ? Color.accentColor : Color.matronSecondaryLabel)
                 }
             }
             Spacer(minLength: 8)
@@ -1674,7 +1674,7 @@ struct DropHereOverlay: View {
                     .font(.title3.weight(.semibold))
                 Text(subtitle)
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
             .foregroundStyle(Color.matronAccent)
         }

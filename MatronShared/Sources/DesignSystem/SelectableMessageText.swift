@@ -183,7 +183,7 @@ private struct CodeBlockCopyButton: View {
         } label: {
             Image(systemName: copied ? "checkmark" : "doc.on.doc")
                 .font(.system(size: 10, weight: .medium))
-                .foregroundStyle(copied ? Color.green : Color.secondary)
+                .foregroundStyle(copied ? Color.green : Color.matronSecondaryLabel)
                 .frame(width: 12, height: 12)
                 .padding(4)
                 .background(.thinMaterial, in: RoundedRectangle(cornerRadius: 5))

@@ -192,7 +192,7 @@ public struct MediaBrowserView: View {
                                     .lineLimit(1)
                                 Text(row.context)
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.matronSecondary)
                                     .lineLimit(1)
                                 Text(row.date, format: .relative(presentation: .named))
                                     .font(.caption2)
@@ -230,7 +230,7 @@ private struct MediaThumbCell: View {
                     // spec's documented fallback.
                     Image(systemName: "clock.badge.xmark")
                         .font(.title2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 } else if let image {
                     image.resizable().scaledToFill()
                 } else {

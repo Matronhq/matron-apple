@@ -110,7 +110,7 @@ public struct MemoriesListView: View {
     }
 
     private func inlineNote(_ text: String) -> some View {
-        Text(text).font(.caption).foregroundStyle(.secondary)
+        Text(text).font(.caption).foregroundStyle(.matronSecondary)
             .fixedSize(horizontal: false, vertical: true)
             .listRowBackground(Color.clear)
             .listRowSeparator(.hidden)
@@ -175,7 +175,7 @@ public struct MemoriesListView: View {
     // a collapsible disclosure.
     private var captionRow: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(Self.caption).font(.caption).foregroundStyle(.secondary)
+            Text(Self.caption).font(.caption).foregroundStyle(.matronSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             // A refresh that failed after a load keeps the list (loads
             // never clear it) but says it may be out of date.
@@ -242,7 +242,7 @@ public struct MemoryRowView: View {
                 Text(memory.name).font(.body.weight(.medium).monospaced()).lineLimit(1)
                 Text(memory.type.label)
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .padding(.horizontal, 6).padding(.vertical, 1)
                     .background(Color.secondary.opacity(0.15), in: Capsule())
                     .fixedSize()
@@ -255,7 +255,7 @@ public struct MemoryRowView: View {
                 Text("\(MemoryScope.summary(memory.scope)) · \(Self.updatedLine(memory, now: now ?? Date()))")
             }
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
         }
         .padding(.vertical, 2)
         .accessibilityElement(children: .combine)

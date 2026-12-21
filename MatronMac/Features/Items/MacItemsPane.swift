@@ -1033,7 +1033,7 @@ struct MacItemDetailHost: View {
     private func fetchingBar() -> some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small)
-            Text("Downloading attachment…").font(.caption).foregroundStyle(.secondary)
+            Text("Downloading attachment…").font(.caption).foregroundStyle(.matronSecondary)
             Spacer()
         }
         .padding(8)

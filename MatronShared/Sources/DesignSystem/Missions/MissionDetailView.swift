@@ -193,7 +193,7 @@ public struct MissionDetailView: View {
     private func header(_ mission: Mission) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 6) {
-                Text("#\(mission.num)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+                Text("#\(mission.num)").font(.subheadline.monospacedDigit()).foregroundStyle(.matronSecondary)
                 Text(mission.title).font(.title3.weight(.semibold))
                 Spacer(minLength: 0)
                 Text(MissionGlyph.label(mission.state))
@@ -217,7 +217,7 @@ public struct MissionDetailView: View {
             if !mission.body.isEmpty { MarkdownText(mission.body).font(.subheadline) }
             if let summary = mission.closeSummary, !summary.isEmpty {
                 Divider()
-                Text("Closed").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text("Closed").font(.caption.weight(.semibold)).foregroundStyle(.matronSecondary)
                 MarkdownText(summary).font(.subheadline)
                 if mission.closedOverOpenItems > 0 {
                     Text("Closed over \(mission.closedOverOpenItems) open item\(mission.closedOverOpenItems == 1 ? "" : "s").")
@@ -236,18 +236,18 @@ public struct MissionDetailView: View {
                 .frame(width: 16).padding(.top, 4)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
-                    Text("#\(milestone.num)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    Text("#\(milestone.num)").font(.caption.monospacedDigit()).foregroundStyle(.matronSecondary)
                     Text(milestone.title).font(.body.weight(.medium)).lineLimit(2)
                 }
                 if !milestone.body.isEmpty {
                     Text(milestone.body.replacingOccurrences(of: "\n", with: " "))
-                        .font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                        .font(.subheadline).foregroundStyle(.matronSecondary).lineLimit(2)
                 }
                 HStack(spacing: 8) {
                     RelativeMinuteTimeView(milestone.createdAt).font(.caption2).foregroundStyle(.tertiary)
                     // Posted by another person the mission is shared with.
                     if let contributor = milestone.contributor {
-                        Text(contributor.byline).font(.caption2).foregroundStyle(.secondary)
+                        Text(contributor.byline).font(.caption2).foregroundStyle(.matronSecondary)
                     }
                     // `SessionTagText` is an enum of `Text` factories, not a
                     // view: `room` composes one letter per participating
@@ -293,9 +293,9 @@ public struct MissionDetailView: View {
     private func statusCard(_ status: String, mission: Mission) -> some View {
         VStack(alignment: .leading, spacing: 6) {
             if let byline = MissionsDashboardFormat.statusByline(updatedAt: mission.statusUpdatedAt, by: mission.statusBy, contributor: mission.statusContributor, now: Date()) {
-                Text("STATUS · \(byline)").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text("STATUS · \(byline)").font(.caption.weight(.semibold)).foregroundStyle(.matronSecondary)
             } else {
-                Text("STATUS").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text("STATUS").font(.caption.weight(.semibold)).foregroundStyle(.matronSecondary)
             }
             Text(MissionsDashboardFormat.statusText(status)).font(.body)
         }
@@ -318,22 +318,22 @@ public struct MissionDetailView: View {
         let groups = model.groups
         return Section {
             if !groups.onItNow.isEmpty {
-                Text("ON IT NOW").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                Text("ON IT NOW").font(.caption2.weight(.semibold)).foregroundStyle(.matronSecondary)
                 ForEach(groups.onItNow) { conversationRow($0) }
             }
             if !groups.earlier.isEmpty {
-                Text("EARLIER").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                Text("EARLIER").font(.caption2.weight(.semibold)).foregroundStyle(.matronSecondary)
                 ForEach(groups.earlier) { conversationRow($0) }
             }
             if !groups.rooms.isEmpty {
-                Text("ROOMS").font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                Text("ROOMS").font(.caption2.weight(.semibold)).foregroundStyle(.matronSecondary)
                 ForEach(groups.rooms) { roomRow($0) }
             }
         } header: {
             HStack {
                 Text("Conversations")
                 Spacer()
-                Text(ProjectsFormat.conversationsSummary(groups)).font(.caption2).foregroundStyle(.secondary)
+                Text(ProjectsFormat.conversationsSummary(groups)).font(.caption2).foregroundStyle(.matronSecondary)
             }
         }
     }
@@ -350,7 +350,7 @@ public struct MissionDetailView: View {
                 Text(row.conversation.missionRowTitle)
                     .font(.body.weight(.medium)).lineLimit(1).truncationMode(.tail)
                 HStack(spacing: 6) {
-                    Text(conversationMeta(row.conversation)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(conversationMeta(row.conversation)).font(.caption).foregroundStyle(.matronSecondary).lineLimit(1)
                     if let linked = row.linkedMission, let onOpenMission {
                         LinkedMissionChip(linked: linked) { onOpenMission(linked.link.id) }
                     }
@@ -375,7 +375,7 @@ public struct MissionDetailView: View {
             .font(.caption).padding(.leading, 24)
         } else if row.subchatCount > 0 {
             Text("\(row.subchatCount) sub-chat\(row.subchatCount == 1 ? "" : "s")")
-                .font(.caption).foregroundStyle(.secondary).padding(.leading, 24)
+                .font(.caption).foregroundStyle(.matronSecondary).padding(.leading, 24)
         }
     }
 
@@ -396,7 +396,7 @@ public struct MissionDetailView: View {
                             participants.font(.caption)
                         }
                         if let age {
-                            Text(age).font(.caption).foregroundStyle(.secondary)
+                            Text(age).font(.caption).foregroundStyle(.matronSecondary)
                         }
                     }
                     .lineLimit(1)
@@ -433,7 +433,7 @@ public struct MissionDetailView: View {
         Section {
             if model.milestones.isEmpty {
                 Text(model.showOnlyUserInput ? "No milestones from you yet." : "No milestones yet.")
-                    .font(.subheadline).foregroundStyle(.secondary)
+                    .font(.subheadline).foregroundStyle(.matronSecondary)
             } else {
                 ForEach(model.milestones.prefix(milestoneLimit)) { row in
                     Button { onOpenMilestone(row.milestone) } label: { milestoneRow(row) }

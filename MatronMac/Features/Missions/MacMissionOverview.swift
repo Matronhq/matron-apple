@@ -87,7 +87,7 @@ struct MacMissionOverview: View {
             MacMissionSectionLabel("Open tasks & decisions")
             let items = model.otherOpenItems
             if items.isEmpty {
-                Text("Nothing else open.").font(.system(size: 15)).foregroundStyle(.secondary)
+                Text("Nothing else open.").font(.system(size: 15)).foregroundStyle(.matronSecondary)
             } else {
                 ForEach(items) { item in
                     Button { actions.onOpenItem(item.id) } label: { openItemRow(item) }
@@ -101,7 +101,7 @@ struct MacMissionOverview: View {
     }
 
     private func openItemRow(_ item: TrackerItem) -> some View {
-        (Text(ItemGlyph.label(item.kind)).foregroundStyle(.secondary) + Text(" · ") .foregroundStyle(.secondary)
+        (Text(ItemGlyph.label(item.kind)).foregroundStyle(.matronSecondary) + Text(" · ") .foregroundStyle(.matronSecondary)
             + Text(item.title).foregroundStyle(Color.primary))
             .font(.system(size: 16))
             .lineLimit(2)
@@ -167,7 +167,7 @@ struct MacMissionCloseSheet: View {
             Text(MissionDetailView.confirmationTitle(openItems: openItems))
                 .font(.system(size: 17, weight: .semibold))
             Text("The items stay open and keep their mission. The close is recorded on it.")
-                .font(.system(size: 13)).foregroundStyle(.secondary)
+                .font(.system(size: 13)).foregroundStyle(.matronSecondary)
             TextField("How it went", text: $summary, axis: .vertical)
                 .lineLimit(3...8)
                 .textFieldStyle(.roundedBorder)
@@ -230,7 +230,7 @@ struct MacMilestonesCard: View {
             }
             if model.milestones.isEmpty {
                 Text(model.showOnlyUserInput ? "No milestones from you yet." : "No milestones yet.")
-                    .font(.system(size: 16)).foregroundStyle(.secondary)
+                    .font(.system(size: 16)).foregroundStyle(.matronSecondary)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(shown.enumerated()), id: \.element.id) { index, milestone in
@@ -292,18 +292,18 @@ struct MacMilestoneRow: View {
                     Spacer(minLength: 8)
                     MacMinuteText { MissionBoard.ago(milestone.createdAt, now: $0) }
                         .font(.system(size: 13).monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
                 if let parsedBody {
                     Text(parsedBody)
                         .font(.system(size: 15))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let tag { tag.font(.system(size: 12)) }
                 // Posted by another person the mission is shared with.
                 if let contributor = milestone.contributor {
-                    Text(contributor.byline).font(.system(size: 12)).foregroundStyle(.secondary)
+                    Text(contributor.byline).font(.system(size: 12)).foregroundStyle(.matronSecondary)
                 }
             }
             .padding(.bottom, isLast ? 0 : 18)
@@ -343,7 +343,7 @@ struct MacMissionConversationsCard: View {
                     .font(.system(size: 12)).tracking(0.6).foregroundStyle(.tertiary)
             }
             if groups.onItNow.isEmpty && groups.earlier.isEmpty {
-                Text("No conversations yet.").font(.system(size: 15)).foregroundStyle(.secondary)
+                Text("No conversations yet.").font(.system(size: 15)).foregroundStyle(.matronSecondary)
             }
             if !groups.onItNow.isEmpty { group("On it now", groups.onItNow) }
             if !groups.earlier.isEmpty { group("Earlier", groups.earlier) }
@@ -354,7 +354,7 @@ struct MacMissionConversationsCard: View {
 
     private func roomsGroup(_ rows: [MissionRoomRow]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text("ROOMS").font(.system(size: 12, weight: .semibold)).tracking(0.6).foregroundStyle(.secondary)
+            Text("ROOMS").font(.system(size: 12, weight: .semibold)).tracking(0.6).foregroundStyle(.matronSecondary)
                 .padding(.vertical, 6)
             ForEach(rows) { row in
                 Divider()
@@ -367,7 +367,7 @@ struct MacMissionConversationsCard: View {
 
     private func group(_ title: String, _ rows: [MissionConversationRow]) -> some View {
         VStack(alignment: .leading, spacing: 0) {
-            Text(title.uppercased()).font(.system(size: 12, weight: .semibold)).tracking(0.6).foregroundStyle(.secondary)
+            Text(title.uppercased()).font(.system(size: 12, weight: .semibold)).tracking(0.6).foregroundStyle(.matronSecondary)
                 .padding(.vertical, 6)
             ForEach(rows) { row in
                 Divider()
@@ -439,7 +439,7 @@ struct MacMissionRoomRow: View {
                 Spacer(minLength: 8)
                 if let last = row.room.lastActivity {
                     MacMinuteText { MissionBoard.ago(last, now: $0) }
-                        .font(.system(size: 13).monospacedDigit()).foregroundStyle(.secondary)
+                        .font(.system(size: 13).monospacedDigit()).foregroundStyle(.matronSecondary)
                 }
             }
             .contentShape(Rectangle())
@@ -485,7 +485,7 @@ struct MacMissionConversationRow: View {
                         .font(.system(size: 16, weight: .semibold)).foregroundStyle(Color.primary)
                         .lineLimit(1).truncationMode(.tail)
                     HStack(spacing: 6) {
-                        Text(meta).font(.system(size: 13)).foregroundStyle(.secondary).lineLimit(1)
+                        Text(meta).font(.system(size: 13)).foregroundStyle(.matronSecondary).lineLimit(1)
                         if let linked = row.linkedMission {
                             LinkedMissionChip(linked: linked) { onOpenMission(linked.link.id) }
                         }
@@ -493,7 +493,7 @@ struct MacMissionConversationRow: View {
                 }
                 Spacer(minLength: 8)
                 if let age {
-                    MacMinuteText(age).font(.system(size: 13).monospacedDigit()).foregroundStyle(.secondary)
+                    MacMinuteText(age).font(.system(size: 13).monospacedDigit()).foregroundStyle(.matronSecondary)
                 }
             }
             .contentShape(Rectangle())
@@ -521,10 +521,10 @@ struct MacMissionConversationRow: View {
                         .buttonStyle(.plain).font(.system(size: 14))
                 }
             }
-            .font(.system(size: 13)).foregroundStyle(.secondary).padding(.leading, 20)
+            .font(.system(size: 13)).foregroundStyle(.matronSecondary).padding(.leading, 20)
         } else if row.subchatCount > 0 {
             Text("\(row.subchatCount) sub-chat\(row.subchatCount == 1 ? "" : "s")")
-                .font(.system(size: 13)).foregroundStyle(.secondary).padding(.leading, 20)
+                .font(.system(size: 13)).foregroundStyle(.matronSecondary).padding(.leading, 20)
         }
     }
 }

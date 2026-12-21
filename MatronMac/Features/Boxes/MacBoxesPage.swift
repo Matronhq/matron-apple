@@ -54,7 +54,7 @@ struct MacBoxesPage: View {
                 VStack(alignment: .leading, spacing: 14) {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Boxes").font(.title.bold())
-                        Text(summary.countsText).font(.callout).foregroundStyle(.secondary)
+                        Text(summary.countsText).font(.callout).foregroundStyle(.matronSecondary)
                     }
                     Picker("View", selection: $showsHistory) {
                         Text("Now").tag(false)
@@ -74,7 +74,7 @@ struct MacBoxesPage: View {
                     } else if rows.isEmpty {
                         if viewModel.hasLoaded {
                             Text("No boxes yet. Pair one in Settings → Devices.")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.matronSecondary)
                                 .frame(maxWidth: .infinity, minHeight: 160)
                         } else {
                             ProgressView().frame(maxWidth: .infinity, minHeight: 160)
@@ -139,9 +139,9 @@ struct MacBoxesPage: View {
 
     private func card(title: String, value: String, color: Color, detail: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(title).font(.caption).foregroundStyle(.secondary)
+            Text(title).font(.caption).foregroundStyle(.matronSecondary)
             Text(value).font(.callout.weight(.semibold)).foregroundStyle(color).lineLimit(1)
-            Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(detail).font(.caption).foregroundStyle(.matronSecondary).lineLimit(1)
         }
         .padding(.horizontal, 14)
         .padding(.vertical, 10)
@@ -167,7 +167,7 @@ struct MacBoxesPage: View {
             Color.clear.frame(width: Self.actionsWidth, height: 1)
         }
         .font(.caption)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.matronSecondary)
         .padding(.horizontal, 12)
         .accessibilityHidden(true)
     }
@@ -185,7 +185,7 @@ struct MacBoxesPage: View {
                 if isWide {
                     Text(row.defaultsText ?? "—")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         .lineLimit(2)
                         .frame(width: Self.defaultsWidth, alignment: .leading)
                 }
@@ -216,7 +216,7 @@ struct MacBoxesPage: View {
             HStack(spacing: 6) {
                 Text(row.device.name.isEmpty ? "Unnamed box" : row.device.name)
                     .font(.body.weight(.semibold))
-                    .foregroundStyle(row.state == .online ? .primary : .secondary)
+                    .foregroundStyle(row.state == .online ? AnyShapeStyle(.primary) : AnyShapeStyle(.matronSecondary))
                     .lineLimit(1)
                 if row.isNearLimit {
                     BoxBadge("Near limit", color: .red)
@@ -236,9 +236,9 @@ struct MacBoxesPage: View {
                 }
             }
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
             if !isWide, let defaults = row.defaultsText {
-                Text(defaults).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(defaults).font(.caption).foregroundStyle(.matronSecondary).lineLimit(1)
             }
             if let date = row.readingDate {
                 Text("as of \(BoxAllowances.ageText(since: date))")
@@ -277,7 +277,7 @@ struct MacBoxesPage: View {
             if let disk = row.capacity?.disk {
                 HStack(spacing: 0) {
                     Text(BoxDisk.sizeText(disk.freeBytes)).fontWeight(.semibold)
-                    Text(" of \(BoxDisk.sizeText(disk.totalBytes))").foregroundStyle(.secondary)
+                    Text(" of \(BoxDisk.sizeText(disk.totalBytes))").foregroundStyle(.matronSecondary)
                 }
             } else {
                 Text("—").foregroundStyle(.tertiary)

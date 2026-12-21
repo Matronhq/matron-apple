@@ -78,13 +78,13 @@ public struct OwnRequestDetail: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text("You asked")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                     Text(request.text)
                         .font(.body.weight(.semibold))
                         .textSelection(.enabled)
                     Text(request.date, format: .dateTime.weekday().day().month().hour().minute())
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
                 Divider()
                 answersSection
@@ -111,13 +111,13 @@ public struct OwnRequestDetail: View {
         case .failed:
             VStack(alignment: .leading, spacing: 6) {
                 Text("Couldn't load the answers.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                 Button("Try again") { Task { await reload() } }
             }
         case .loaded(let answers):
             if answers.isEmpty {
                 Text("No answer yet.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             } else {
                 ForEach(answers) { answer in
                     VStack(alignment: .leading, spacing: 4) {

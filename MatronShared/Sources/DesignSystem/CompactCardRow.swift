@@ -77,7 +77,7 @@ public struct CompactCardRow<Trailing: View, Detail: View>: View {
             Text(line.icon).font(.caption)
             Text(line.summary)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .lineLimit(1)
                 .truncationMode(.tail)
             if let status = line.status {

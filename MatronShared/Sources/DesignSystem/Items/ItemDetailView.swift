@@ -880,7 +880,7 @@ public struct ItemDetailView: View {
                     Text(verbatim: "#\(item.num)").textSelection(.enabled)
                     Text(verbatim: " · \(ItemGlyph.label(item.kind))")
                 }
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(.matronSecondary)
                 Spacer()
                 statusPill
             }
@@ -904,12 +904,12 @@ public struct ItemDetailView: View {
                     linkList
                 }
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             }
             if let handover = model.context.handover {
                 ItemHandoverCaption(handover: handover)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .padding(.leading, contextIconWidth + 6)
             }
         }
@@ -923,7 +923,7 @@ public struct ItemDetailView: View {
             HStack(spacing: 6) {
                 Image(systemName: ItemGlyph.symbol(item.kind)).foregroundStyle(ItemGlyph.tint(item.kind))
                     .accessibilityLabel(ItemGlyph.label(item.kind))
-                Text(verbatim: "#\(item.num)").foregroundStyle(.secondary)
+                Text(verbatim: "#\(item.num)").foregroundStyle(.matronSecondary)
                 statusPill
             }
             .font(.footnote)
@@ -936,7 +936,7 @@ public struct ItemDetailView: View {
                     Image(systemName: MissionGlyph.symbol()).imageScale(.small)
                     Text(verbatim: mission.label)
                 }
-                .font(.caption2).foregroundStyle(.secondary)
+                .font(.caption2).foregroundStyle(.matronSecondary)
                 if let onOpenMission {
                     Button { onOpenMission(mission.num) } label: { line }
                         .buttonStyle(.plain)
@@ -976,7 +976,7 @@ public struct ItemDetailView: View {
             }
         }
         .font(.caption)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.matronSecondary)
     }
 
     /// The mission row, then the owner row, for whichever stack holds them.
@@ -1188,13 +1188,13 @@ public struct ItemDetailView: View {
             if tapped {
                 Image(systemName: "hand.tap")
                     .font(ItemTypography.captionDetailFont)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .accessibilityLabel("Tapped")
             }
             if integration {
                 Image(systemName: IntegrationIdentities.symbol)
                     .font(ItemTypography.captionDetailFont)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .accessibilityLabel("Integration")
             }
             Text(verbatim: name).font(ItemTypography.captionFont.weight(.semibold)).lineLimit(1).layoutPriority(2)
@@ -1203,7 +1203,7 @@ public struct ItemDetailView: View {
                     .lineLimit(1).truncationMode(.tail)
                 if model.openableConvoIDs.contains(conversation.id) {
                     Button { onOpenConversation(conversation.id) } label: {
-                        title.foregroundStyle(.secondary).contentShape(Rectangle())
+                        title.foregroundStyle(.matronSecondary).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Conversation: \(conversation.title)")
@@ -1275,7 +1275,7 @@ public struct ItemDetailView: View {
                 let answersBelow = onAction != nil && Self.showsActions(model.actions, isOpen: model.item.state == .open)
                 Text(Self.spawnCardMissingText(answersBelow: answersBelow))
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
@@ -1308,7 +1308,7 @@ public struct ItemDetailView: View {
             VStack(alignment: .leading, spacing: 4) {
                 Button { onOpenAttachment(a) } label: { Label("Voice note", systemImage: "waveform") }.buttonStyle(.plain)
                 if let transcript = a.transcript, !transcript.isEmpty {
-                    Text(transcript).font(.system(size: bodySize)).lineSpacing(ItemTypography.lineSpacing).foregroundStyle(.secondary)
+                    Text(transcript).font(.system(size: bodySize)).lineSpacing(ItemTypography.lineSpacing).foregroundStyle(.matronSecondary)
                 } else if a.transcriptionFailed {
                     Text("Couldn’t transcribe — tap to listen").font(.subheadline).foregroundStyle(.tertiary).italic()
                 } else {
@@ -1470,7 +1470,7 @@ public struct ItemDetailView: View {
     }
 
     private func statusLineText(_ line: String) -> some View {
-        Text(line).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+        Text(line).font(.caption).foregroundStyle(.matronSecondary).frame(maxWidth: .infinity)
     }
 
     /// The gap between a status row's line and the note under it.

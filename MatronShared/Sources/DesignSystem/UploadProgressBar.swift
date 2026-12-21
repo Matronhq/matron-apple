@@ -27,7 +27,7 @@ public struct UploadProgressBar: View {
             // extension and the trailing percent visible.
             Text("\(label) \(Int((min(max(fraction, 0), 1)) * 100))%")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .monospacedDigit()
                 .lineLimit(1)
                 .truncationMode(.middle)

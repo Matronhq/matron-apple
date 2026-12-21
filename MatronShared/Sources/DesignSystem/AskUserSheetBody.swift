@@ -119,7 +119,7 @@ public struct AskUserSheetBody: View {
 
             if isExpired {
                 Label("This question has expired.", systemImage: "clock.badge.exclamationmark")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.matronSecondary)
             }
 
             if let error {

@@ -50,11 +50,11 @@ public struct MissionCardView: View {
 
     private var header: some View {
         HStack(alignment: .firstTextBaseline, spacing: 6) {
-            Text("#\(card.mission.num)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+            Text("#\(card.mission.num)").font(.subheadline.monospacedDigit()).foregroundStyle(.matronSecondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text(card.mission.title).font(.headline).lineLimit(2)
                 if let attribution = card.attribution {
-                    Text(attribution).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(attribution).font(.caption).foregroundStyle(.matronSecondary).lineLimit(1)
                 }
             }
             Spacer(minLength: 6)
@@ -88,7 +88,7 @@ public struct MissionCardView: View {
                 }
                 if !step.body.isEmpty {
                     Text(step.body.replacingOccurrences(of: "\n", with: " "))
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        .font(.caption).foregroundStyle(.matronSecondary).lineLimit(1)
                 }
             }
         } else {
@@ -105,7 +105,7 @@ public struct MissionCardView: View {
                 }
                 if card.moreNeedsYou > 0 {
                     Button("+\(card.moreNeedsYou) more") { onAction(.openMission(card.id)) }
-                        .buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
+                        .buttonStyle(.plain).font(.caption).foregroundStyle(.matronSecondary)
                 }
             }
         }
@@ -114,7 +114,7 @@ public struct MissionCardView: View {
     private func needsYouRow(_ item: DashboardNeedsYouItem) -> some View {
         HStack(spacing: 6) {
             Image(systemName: ItemGlyph.symbol(item.kind)).font(.caption).foregroundStyle(ItemGlyph.tint(item.kind))
-            Text("#\(item.num)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+            Text("#\(item.num)").font(.caption.monospacedDigit()).foregroundStyle(.matronSecondary)
             Text(item.title).font(.subheadline).lineLimit(1)
             Spacer(minLength: 0)
             Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
@@ -132,11 +132,11 @@ public struct MissionCardView: View {
                 }
                 if card.moreSessions > 0 {
                     Button(MissionsDashboardFormat.moreSessions(card.moreSessions)) { onAction(.openMission(card.id)) }
-                        .buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
+                        .buttonStyle(.plain).font(.caption).foregroundStyle(.matronSecondary)
                 }
                 if card.roomCount > 0 {
                     Button(MissionsDashboardFormat.rooms(card.roomCount)) { onAction(.openMission(card.id)) }
-                        .buttonStyle(.plain).font(.caption).foregroundStyle(.secondary)
+                        .buttonStyle(.plain).font(.caption).foregroundStyle(.matronSecondary)
                 }
             }
         }

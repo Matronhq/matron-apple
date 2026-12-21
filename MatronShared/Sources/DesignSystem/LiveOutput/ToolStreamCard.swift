@@ -46,13 +46,13 @@ public struct ToolStreamCard: View {
                 Text("running…")
             }
             .font(.caption2)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
             Button {
                 withAnimation(.easeInOut(duration: 0.15)) { expanded.toggle() }
             } label: {
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .frame(width: 20, height: 20)
                     .contentShape(Rectangle())
             }

@@ -47,7 +47,7 @@ public struct LocalMemoriesSectionRows: View {
             }
         }
         if let emptyNote = section.emptyNote {
-            note(emptyNote, color: .secondary)
+            note(emptyNote, color: .matronSecondaryLabel)
         }
         footer
     }
@@ -64,10 +64,10 @@ public struct LocalMemoriesSectionRows: View {
                     ProgressView().controlSize(.small).accessibilityLabel("Asking your boxes")
                 }
             }
-            Text(Self.caption).font(.caption).foregroundStyle(.secondary)
+            Text(Self.caption).font(.caption).foregroundStyle(.matronSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             if !section.loadingBoxes.isEmpty {
-                Text(Self.waitingLine(section.loadingBoxes)).font(.caption).foregroundStyle(.secondary)
+                Text(Self.waitingLine(section.loadingBoxes)).font(.caption).foregroundStyle(.matronSecondary)
             }
         }
         .padding(.top, 12)
@@ -79,16 +79,16 @@ public struct LocalMemoriesSectionRows: View {
         Button { actions.toggleGroup(group.id) } label: {
             HStack(alignment: .firstTextBaseline, spacing: 6) {
                 Image(systemName: group.isExpanded ? "chevron.down" : "chevron.right")
-                    .font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                    .font(.caption.weight(.semibold)).foregroundStyle(.matronSecondary)
                     .frame(width: 12)
                 VStack(alignment: .leading, spacing: 1) {
                     Text(group.title).font(.body.weight(.semibold)).lineLimit(1)
                     if let path = group.path {
-                        Text(path).font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                        Text(path).font(.caption).foregroundStyle(.matronSecondary).lineLimit(1).truncationMode(.middle)
                     }
                 }
                 Spacer(minLength: 8)
-                Text(group.countLine).font(.caption).foregroundStyle(.secondary).fixedSize()
+                Text(group.countLine).font(.caption).foregroundStyle(.matronSecondary).fixedSize()
             }
             .contentShape(Rectangle())
         }
@@ -127,7 +127,7 @@ public struct LocalMemoriesSectionRows: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(row.title).font(.subheadline.weight(.medium)).lineLimit(2)
                 if !row.summary.isEmpty {
-                    Text(MemoryRowView.oneLine(row.summary)).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    Text(MemoryRowView.oneLine(row.summary)).font(.caption).foregroundStyle(.matronSecondary).lineLimit(2)
                 }
                 if let overlap = row.overlap { OverlapTag(name: overlap) }
             }
@@ -167,7 +167,7 @@ public struct LocalMemoriesSectionRows: View {
             Text(Self.footnote)
         }
         .font(.caption)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.matronSecondary)
         .fixedSize(horizontal: false, vertical: true)
         .padding(.top, 8)
         .plainSectionRow()

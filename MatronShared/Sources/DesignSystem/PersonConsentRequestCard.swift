@@ -87,7 +87,7 @@ public struct PersonConsentRequestCard: View {
             if let access = card.accessLine {
                 Label(access, systemImage: card.canContribute ? "square.and.pencil" : "eye")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
             if let session = card.sessionTitle {
                 detail(label: "Session", value: session)
@@ -130,7 +130,7 @@ public struct PersonConsentRequestCard: View {
         case .hint(let text):
             Label(text, systemImage: "tray")
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
         }
     }
 
@@ -152,7 +152,7 @@ public struct PersonConsentRequestCard: View {
 
             if !handover.brief.isEmpty {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("Brief").font(.caption).foregroundStyle(.secondary)
+                    Text("Brief").font(.caption).foregroundStyle(.matronSecondary)
                     // Clamped in the card: the timeline measures a row
                     // once, so a long brief opens in a sheet rather than
                     // growing in place.
@@ -176,7 +176,7 @@ public struct PersonConsentRequestCard: View {
 
             VStack(alignment: .leading, spacing: 2) {
                 Text(card.direction == .outgoing ? "What goes across" : "What comes with it")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.matronSecondary)
                 Text(handover.countsLine(includedAttachments: card.direction == .outgoing
                                          ? included.count : nil))
                     .font(.callout)
@@ -191,7 +191,7 @@ public struct PersonConsentRequestCard: View {
             } else if let keepLine = card.keepLine {
                 Label(keepLine, systemImage: handover.keepContributing ? "square.and.pencil" : "eye")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
 
             handoverControls(handover)
@@ -228,7 +228,7 @@ public struct PersonConsentRequestCard: View {
 
     private func attachmentToggles(_ handover: MissionHandoverDetails) -> some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("Files (untick to leave one behind)").font(.caption).foregroundStyle(.secondary)
+            Text("Files (untick to leave one behind)").font(.caption).foregroundStyle(.matronSecondary)
             ForEach(handover.attachments) { file in
                 Toggle(isOn: Binding(
                     get: { included.contains(file.mediaID) },
@@ -240,7 +240,7 @@ public struct PersonConsentRequestCard: View {
                     VStack(alignment: .leading, spacing: 1) {
                         Text(file.name).font(.callout).lineLimit(1).truncationMode(.middle)
                         if let meta = Self.attachmentMeta(file) {
-                            Text(meta).font(.caption2).foregroundStyle(.secondary)
+                            Text(meta).font(.caption2).foregroundStyle(.matronSecondary)
                         }
                     }
                 }
@@ -264,7 +264,7 @@ public struct PersonConsentRequestCard: View {
             .disabled(!handoverState.isAnswerable || handoverState == .sending)
             Text(MissionHandoverDetails.keepHint(keepContributing: keepContributing))
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
         }
     }
 
@@ -296,7 +296,7 @@ public struct PersonConsentRequestCard: View {
             Label(Self.answeredText(for: card, approved: approved),
                   systemImage: approved ? "checkmark.circle" : "xmark.circle")
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
         case .settled:
             settledLine
         }
@@ -318,7 +318,7 @@ public struct PersonConsentRequestCard: View {
             } else {
                 Label(Self.replyHintText, systemImage: "arrowshape.turn.up.left")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
         }
     }
@@ -326,12 +326,12 @@ public struct PersonConsentRequestCard: View {
     private var settledLine: some View {
         Text(Self.settledText)
             .font(.callout)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
     }
 
     private func detail(label: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(label).font(.caption).foregroundStyle(.matronSecondary)
             Text(value).font(.callout)
         }
     }

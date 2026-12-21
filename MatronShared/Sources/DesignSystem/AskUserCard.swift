@@ -107,7 +107,7 @@ public struct AskUserCard: View {
                         Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                     }
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                 }
                 .padding()
             } else if let edit, edit.isEditing {
@@ -170,7 +170,7 @@ public struct AskUserCard: View {
                   + "(or after \(edit.holdMinutes) minutes, with the original text).",
                   systemImage: "pause.circle")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             TextEditor(text: edit.text)
                 .font(.body)

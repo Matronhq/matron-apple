@@ -30,7 +30,7 @@ struct MacAutoArchiveSettingsSection: View {
             } footer: {
                 Text(UserSettingsStore.autoArchiveFooter)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
         }
     }

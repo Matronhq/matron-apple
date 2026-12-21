@@ -42,7 +42,7 @@ public struct ActivityIndicatorRow: View {
             if !label.isEmpty {
                 Text(label)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
             Spacer(minLength: 0)
         }
@@ -60,7 +60,7 @@ public struct ActivityIndicatorRow: View {
             ForEach(0..<3, id: \.self) { index in
                 Circle()
                     .frame(width: 6, height: 6)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .opacity(lit == nil ? 0.55 : (lit == index ? 1 : 0.3))
             }
         }

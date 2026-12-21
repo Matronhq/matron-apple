@@ -98,13 +98,13 @@ public struct ApprovalConfirmView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label(Self.title, systemImage: "lock.shield")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             if model.isAgentQuestion { agentQuestionBanner }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if let reference = model.reference {
                     Text(reference)
                         .font(.title3.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
                 Text(model.headline)
                     .font(.title3.weight(.semibold))
@@ -113,7 +113,7 @@ public struct ApprovalConfirmView: View {
             if let button = model.button {
                 HStack(spacing: 6) {
                     Text("Button")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                     Text(button)
                         .fontWeight(.semibold)
                         .padding(.horizontal, 10)
@@ -134,7 +134,7 @@ public struct ApprovalConfirmView: View {
                 .foregroundStyle(.orange)
             Text(Self.agentQuestionNote)
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(10)
@@ -202,7 +202,7 @@ public struct ApprovalConfirmView: View {
             if model.subject.isEmpty {
                 Text("Nothing beyond the item and the button above.")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(model.subject.enumerated()), id: \.element.id) { index, line in
@@ -210,10 +210,10 @@ public struct ApprovalConfirmView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: Self.breakable(line.key))
                                 .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.matronSecondary)
                             Text(verbatim: line.value.isEmpty ? "(empty)" : Self.breakable(line.value))
                                 .font(.callout.monospaced())
-                                .foregroundStyle(line.value.isEmpty ? .secondary : .primary)
+                                .foregroundStyle(line.value.isEmpty ? AnyShapeStyle(.matronSecondary) : AnyShapeStyle(.primary))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .contextMenu { copyMenu(line.value) }
@@ -230,12 +230,12 @@ public struct ApprovalConfirmView: View {
             if let box = model.box {
                 Text("Sent to \(box), which checks the signature against the keys pinned on it.")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
         }
     }
 
-    private func note(_ text: String, systemImage: String, tint: Color = .secondary) -> some View {
+    private func note(_ text: String, systemImage: String, tint: Color = .matronSecondaryLabel) -> some View {
         Label {
             Text(text).fixedSize(horizontal: false, vertical: true)
         } icon: {
@@ -269,7 +269,7 @@ public struct ApprovalConfirmView: View {
             HStack {
                 Text("Signed by this device's key \(model.fingerprint)")
                     .font(.footnote.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                 Spacer()
                 Button("Cancel", role: .cancel, action: onCancel)
                     .keyboardShortcut(.cancelAction)

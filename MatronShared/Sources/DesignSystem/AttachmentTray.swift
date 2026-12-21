@@ -83,7 +83,7 @@ struct StagedAttachmentChip: View {
                         .lineLimit(1)
                     Text(attachment.formattedSize)
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
             }
             .padding(.horizontal, 10)

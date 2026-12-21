@@ -577,7 +577,7 @@ private struct UnavailableImagePlaceholder: View {
             Text("Image unavailable")
                 .font(.callout)
         }
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.matronSecondary)
         .accessibilityElement(children: .combine)
     }
 }

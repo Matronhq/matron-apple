@@ -47,14 +47,14 @@ public struct VoiceNoteIndicator: View {
                         headline
                         Text(subtitle)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                             .lineLimit(isFailed ? 2 : 1)
                             .fixedSize(horizontal: false, vertical: true)
                         if let microphoneLine {
                             Label(microphoneLine, systemImage: "mic.fill")
                                 .labelStyle(.titleAndIcon)
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.matronSecondary)
                                 .lineLimit(1)
                                 .truncationMode(.middle)
                                 .accessibilityIdentifier("voiceNoteIndicator.microphone")
@@ -73,7 +73,7 @@ public struct VoiceNoteIndicator: View {
                 Button(action: onCancel) {
                     Image(systemName: "xmark.circle.fill")
                         .font(.title2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("Cancel voice note")
@@ -81,7 +81,7 @@ public struct VoiceNoteIndicator: View {
                 Button(action: onSend) {
                     Image(systemName: "arrow.up.circle.fill")
                         .font(.title)
-                        .foregroundStyle(mode == .starting ? Color.secondary : Color.accentColor)
+                        .foregroundStyle(mode == .starting ? Color.matronSecondaryLabel : Color.accentColor)
                 }
                 .buttonStyle(.plain)
                 .disabled(mode == .starting)
@@ -91,7 +91,7 @@ public struct VoiceNoteIndicator: View {
                 ProgressView()
                     .controlSize(.small)
             case .failed(_, let canRetry):
-                Button(action: onCancel) { Text(canRetry ? "Discard" : "Dismiss").foregroundStyle(.secondary) }
+                Button(action: onCancel) { Text(canRetry ? "Discard" : "Dismiss").foregroundStyle(.matronSecondary) }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("voiceNoteIndicator.discard")
                 if canRetry {
@@ -121,7 +121,7 @@ public struct VoiceNoteIndicator: View {
             Circle().fill(Color.red).frame(width: 10, height: 10)
                 .accessibilityHidden(true)
         case .sending:
-            Image(systemName: "waveform").foregroundStyle(.secondary)
+            Image(systemName: "waveform").foregroundStyle(.matronSecondary)
                 .accessibilityHidden(true)
         case .failed:
             Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)

@@ -98,7 +98,7 @@ public struct ItemRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 titleLine
                 if let preview = Self.bodyPreview(item.body) {
-                    Text(preview).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    Text(preview).font(.subheadline).foregroundStyle(.matronSecondary).lineLimit(1)
                 }
                 metaLine
             }
@@ -178,7 +178,7 @@ extension ItemRow {
         if item.isConsentAsk {
             Label(Self.consentLabel, systemImage: "hand.raised")
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .keepsWholeOnPhone()
         }
         if let source = item.integrationSource {
@@ -199,7 +199,7 @@ extension ItemRow {
         if let chip = Self.missionChipText(for: item) { missionChip(chip) }
         #endif
         if item.needsUser && item.kind == .notice {
-            Text(ItemGlyph.label(.notice)).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            Text(ItemGlyph.label(.notice)).font(.caption2.weight(.semibold)).foregroundStyle(.matronSecondary)
         } else if item.needsUser {
             Text(verbatim: "Needs you").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
         } else if item.pendingOwner && item.state == .open {
@@ -281,6 +281,6 @@ private extension View {
     /// Secondary foreground for a notice's title; every other row keeps
     /// whatever foreground it inherits (a selected Mac row's included).
     @ViewBuilder func lighterForNotice(_ isNotice: Bool) -> some View {
-        if isNotice { foregroundStyle(.secondary) } else { self }
+        if isNotice { foregroundStyle(.matronSecondary) } else { self }
     }
 }
