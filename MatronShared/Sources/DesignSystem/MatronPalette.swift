@@ -138,8 +138,19 @@ public extension UIColor {
 public extension NSColor {
     /// `Color.matronTextSecondary` for AppKit drawing. One object, so
     /// string caches keyed on the colour's identity hit.
-    static let matronTextSecondary = NSColor(Color.matronTextSecondary)
-    static let matronTextSecondaryOnSelected = NSColor(Color.matronTextSecondaryOnSelected)
+    /// Named, so its description is the same in every process (the
+    /// markdown fingerprint test prints it).
+    static let matronTextSecondary = named("matronTextSecondary", light: (107, 101, 92), dark: (163, 158, 149))
+    static let matronTextSecondaryOnSelected = named("matronTextSecondaryOnSelected",
+                                                     light: (96, 91, 83), dark: (174, 169, 162))
+
+    private static func named(_ name: String, light: (CGFloat, CGFloat, CGFloat),
+                              dark: (CGFloat, CGFloat, CGFloat)) -> NSColor {
+        NSColor(name: name) { appearance in
+            let c = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: c.0 / 255, green: c.1 / 255, blue: c.2 / 255, alpha: 1)
+        }
+    }
 
     /// The system accent as text on a tint of itself (the selected nav
     /// entry's label, the "New" badge): darkened in light and lightened in
