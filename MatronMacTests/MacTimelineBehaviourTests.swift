@@ -218,6 +218,45 @@ import MatronDesignSystem
         XCTAssertTrue(copied.text.contains("Me: [Voice note] spoken words in the note\ntyped with it\n"), copied.text)
     }
 
+    /// A selection is finished across a voice note that has no words yet;
+    /// then the words arrive. They join the selection: highlighted, copied
+    /// by the keyboard shortcut (the live transcript) and by the menu (the
+    /// snapshot, taken again).
+    func test_wordsArrivingInsideAFinishedSelectionJoinIt() async throws {
+        let h = MacTimelineHarness(size: CGSize(width: 800, height: 600))
+        var items = h.texts(3)
+        func note(_ voiceNote: VoiceNoteTranscript) -> TimelineItem {
+            TimelineItem(id: "2", sender: "@me:s", timestamp: items[1].timestamp,
+                         kind: .file(url: nil, filename: "voice.m4a", caption: nil, sizeBytes: nil, expired: false),
+                         isOwn: true, sendState: .sent, voiceNote: voiceNote)
+        }
+        items[1] = note(.transcribing)
+        try await h.start(with: items)
+        XCTAssertEqual(h.selection.orderedIDs, ["1", "2", "3"])
+
+        XCTAssertTrue(h.selection.beginCrossMessage(anchorID: "1", charIndex: 0))
+        let below = try XCTUnwrap(Self.crossSelectionTarget("3", in: h.controller.view))
+        h.selection.hitTester = { _, _ in below }
+        h.selection.extend(toWindowPoint: NSPoint(x: below.frameInWindow.maxX + 400, y: below.frameInWindow.midY),
+                           window: h.window)
+        h.selection.finish()
+        XCTAssertEqual(h.selection.finishedTranscript?.text.contains("[File: voice.m4a]"), true)
+
+        items[1] = note(.words("spoken words in the note"))
+        try await h.emit(items)
+        XCTAssertEqual(h.selection.orderedIDs, ["1", "2:voice", "2", "3"])
+        XCTAssertTrue(h.selection.hasSelection)
+        try await waitUntil { Self.crossSelectionTarget("2:voice", in: h.controller.view) != nil }
+        let spans = h.selection.selectedSpans()
+        XCTAssertEqual(spans.map(\.id), ["1", "2:voice", "2", "3"])
+        XCTAssertEqual(spans[1].text, "spoken words in the note")
+        try await waitUntil {
+            h.selection.finishedTranscript?.text.contains("Me: [Voice note] spoken words in the note\n") == true
+        }
+        XCTAssertEqual(h.selection.finishedTranscript?.messageCount, 3)
+        h.selection.clear()
+    }
+
     private static func crossSelectionTarget(_ id: String, in view: NSView) -> CrossSelectionTarget? {
         if let target = view as? CrossSelectionTarget, target.selectionItemID == id { return target }
         for subview in view.subviews {
