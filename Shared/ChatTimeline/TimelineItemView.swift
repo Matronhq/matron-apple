@@ -580,7 +580,7 @@ struct TimelineItemView: View {
     private func voiceNoteWords(_ voiceNote: VoiceNoteTranscript) -> some View {
         switch voiceNote {
         case .words(let words):
-            TimelineItemPlatform.caption(words, itemID: "\(item.id):voice")
+            TimelineItemPlatform.caption(words, itemID: VoiceNoteTranscript.selectionID(for: item.id))
                 .padding(.leading, 10)
                 .overlay(alignment: .leading) {
                     Capsule()
