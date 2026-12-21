@@ -15,6 +15,8 @@ import MatronModels
 public struct AttachmentTray: View {
     private let attachments: [StagedAttachment]
     private let onRemove: (UUID) -> Void
+    /// The picture opened full size from the tray, if any.
+    @State private var preview: StagedImagePreview?
 
     public init(attachments: [StagedAttachment], onRemove: @escaping (UUID) -> Void) {
         self.attachments = attachments
@@ -26,7 +28,10 @@ public struct AttachmentTray: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(attachments) { attachment in
-                        StagedAttachmentChip(attachment: attachment) { onRemove(attachment.id) }
+                        StagedAttachmentChip(
+                            attachment: attachment,
+                            onPreview: { preview = StagedImagePreview(tapped: attachment, among: attachments) },
+                            onRemove: { onRemove(attachment.id) })
                     }
                 }
                 .padding(.horizontal, 12)
@@ -35,6 +40,17 @@ public struct AttachmentTray: View {
             // The tray can only ever be one row tall, but a ScrollView will
             // happily claim the whole composer if left to size itself.
             .frame(height: StagedAttachmentChip.side + 16)
+            // The thumbnail is too small to tell one screenshot from
+            // another: a tap opens the picture full size, where it can be
+            // zoomed, kept (close) or removed.
+            .sheet(item: $preview) { preview in
+                AttachmentFullscreenViewer(
+                    gallery: preview.gallery,
+                    onRemove: { entry in
+                        if let id = UUID(uuidString: entry.id) { onRemove(id) }
+                    },
+                    onDismiss: { self.preview = nil })
+            }
         }
     }
 }
@@ -43,6 +59,9 @@ public struct AttachmentTray: View {
 /// else, with a remove button.
 struct StagedAttachmentChip: View {
     let attachment: StagedAttachment
+    /// Opens the picture full size. Only an image that could be read is
+    /// tappable: a file chip has nothing to show.
+    var onPreview: (() -> Void)? = nil
     let onRemove: () -> Void
 
     /// Square side for the preview. Big enough to recognise a photo at a
@@ -67,11 +86,21 @@ struct StagedAttachmentChip: View {
     @ViewBuilder
     private var content: some View {
         if attachment.isImage, let preview = ImagePreview.load(attachment.url) {
-            preview
-                .resizable()
-                .scaledToFill()
-                .frame(width: Self.side, height: Self.side)
-                .clipped()
+            Button { onPreview?() } label: {
+                preview
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: Self.side, height: Self.side)
+                    .clipped()
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(onPreview == nil)
+            .accessibilityLabel("Preview \(attachment.filename)")
+            .accessibilityIdentifier("staged-attachment-preview")
+            #if os(macOS)
+            .help("Click to preview")
+            #endif
         } else {
             HStack(spacing: 8) {
                 Image(systemName: attachment.isImage ? "photo" : "doc")
@@ -126,6 +155,71 @@ enum ImagePreview {
         return UIImage(data: data).map { Image(uiImage: $0) }
         #elseif canImport(AppKit)
         return NSImage(data: data).map { Image(nsImage: $0) }
+        #else
+        return nil
+        #endif
+    }
+}
+
+/// The staged pictures as the fullscreen viewer steps through them, opened
+/// on the one that was tapped.
+struct StagedImagePreview: Identifiable {
+    let id: UUID
+    let gallery: ImageGallery
+
+    /// - Parameters:
+    ///   - tapped: the attachment whose thumbnail was tapped.
+    ///   - attachments: everything staged; the pictures among them, in
+    ///     tray order, are what the viewer steps through.
+    init(tapped: StagedAttachment, among attachments: [StagedAttachment]) {
+        id = tapped.id
+        let images = attachments.filter(\.isImage)
+        // The entry's id is the attachment's, so Remove in the viewer can
+        // name the one to take out of the tray.
+        let entries = images.map {
+            ImageGallery.Entry(id: $0.id.uuidString, url: $0.url, expired: false, name: $0.filename)
+        }
+        gallery = ImageGallery(
+            entries: entries,
+            startIndex: images.firstIndex { $0.id == tapped.id } ?? 0,
+            // Read here, not in the viewer: the file is local and the tray
+            // has just drawn it, so the viewer opens on the picture.
+            initial: Self.viewerImage(at: tapped.url),
+            // No Download or Copy: the file is the user's own, not sent yet.
+            fetchOriginal: nil,
+            load: { url in
+                let data = await Task.detached(priority: .userInitiated) { try? Data(contentsOf: url) }.value
+                return data.flatMap(Self.viewerImage(from:))
+            })
+    }
+
+    static func viewerImage(at url: URL) -> ViewerImage? {
+        (try? Data(contentsOf: url)).flatMap(viewerImage(from:))
+    }
+
+    /// The whole picture with its size in pixels, which the Mac viewer
+    /// needs to zoom and pan.
+    static func viewerImage(from data: Data) -> ViewerImage? {
+        let animation = AnimatedImageSource(data: data)
+        #if canImport(UIKit)
+        guard let image = UIImage(data: data) else { return nil }
+        let pixels = CGSize(width: image.size.width * image.scale, height: image.size.height * image.scale)
+        return ViewerImage(image: Image(uiImage: image), pixelSize: pixels, animation: animation)
+        #elseif canImport(AppKit)
+        guard let image = NSImage(data: data) else { return nil }
+        // `NSImage.size` is in points at the file's DPI; the bitmap reps
+        // hold the real resolution (a HEIC also carries a thumbnail rep,
+        // so take the largest).
+        var pixels = image.size
+        var area: CGFloat = 0
+        for rep in image.representations {
+            let size = CGSize(width: CGFloat(rep.pixelsWide), height: CGFloat(rep.pixelsHigh))
+            if size.width > 0, size.height > 0, size.width * size.height > area {
+                pixels = size
+                area = size.width * size.height
+            }
+        }
+        return ViewerImage(image: Image(nsImage: image), pixelSize: pixels, animation: animation)
         #else
         return nil
         #endif
