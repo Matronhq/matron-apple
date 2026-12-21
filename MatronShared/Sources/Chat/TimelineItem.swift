@@ -176,6 +176,16 @@ public struct TimelineItem: Identifiable, Equatable, Sendable {
                      turnCauses: turnCauses, voiceNote: voiceNote)
     }
 
+    /// The id the words under a voice note's player select and copy by, or
+    /// `nil` when the row shows none. They are a second piece of text in
+    /// the row, above anything typed with the note (which keeps the row's
+    /// own id), so a Mac text drag across messages needs a place for them
+    /// in its order.
+    public var voiceWordsSelectionID: String? {
+        guard case .words? = voiceNote, case .file = kind else { return nil }
+        return VoiceNoteTranscript.selectionID(for: id)
+    }
+
     /// True for the mid-turn streaming-reply placeholder row
     /// (`JournalTimelineMapper.streamingItem`, id `"eph:<messageRef>"`).
     /// It deliberately borrows the real `.text` Kind so it renders as an
@@ -210,6 +220,9 @@ public enum VoiceNoteTranscript: Equatable, Sendable {
     /// The journal is still transcribing it.
     case transcribing
     case words(String)
+
+    /// See `TimelineItem.voiceWordsSelectionID`.
+    public static func selectionID(for itemID: String) -> String { "\(itemID):voice" }
 
     /// What the bridge writes before a voice note's words in its copy.
     public static let copyPrefix = "[Voice note transcription]:"
