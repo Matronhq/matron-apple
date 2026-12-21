@@ -50,7 +50,7 @@ public struct MissionChipLabel: View {
                 if others > 0 { Text(verbatim: "+\(others)").fontWeight(.semibold) }
             }
             .font(.caption.weight(.medium))
-            .foregroundStyle(headline.isCurrent ? Color.accentColor : Color.secondary)
+            .foregroundStyle(headline.isCurrent ? Color.accentColor : Color.matronSecondaryLabel)
             .padding(.horizontal, 8).padding(.vertical, 3)
             .background(Color.accentColor.opacity(0.10), in: Capsule())
             .accessibilityElement(children: .ignore)

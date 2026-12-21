@@ -30,7 +30,7 @@ public struct FinishedListView: View {
                 TimelineListHeader(title: TimelineFormat.finished, lede: nil)
                     .padding(.bottom, 14)
                 if rows.isEmpty {
-                    Text(TimelineFormat.nothingFinished).font(TimelinePage.ledeFont).foregroundStyle(.secondary)
+                    Text(TimelineFormat.nothingFinished).font(TimelinePage.ledeFont).foregroundStyle(.matronSecondary)
                         .accessibilityIdentifier("timeline.finished.empty")
                 }
                 ForEach(rows, id: \.project.id) { row in
@@ -57,7 +57,7 @@ public struct FinishedListView: View {
             Text(row.project.title).font(Self.rowFont).foregroundStyle(Color.primary).lineLimit(2)
             Spacer(minLength: 12)
             Text(TimelineFormat.daysAgo(row.finishedAt, now: now))
-                .font(Self.metaFont).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                .font(Self.metaFont).foregroundStyle(.matronSecondary).lineLimit(1).fixedSize()
         }
         .padding(.vertical, 12)
         .contentShape(Rectangle())

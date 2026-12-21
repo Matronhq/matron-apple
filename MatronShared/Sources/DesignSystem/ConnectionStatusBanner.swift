@@ -64,7 +64,7 @@ public struct ConnectionStatusBanner: View {
                 .controlSize(.small)
             Text(text)
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 12)

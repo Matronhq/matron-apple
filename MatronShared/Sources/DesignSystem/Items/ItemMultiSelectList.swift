@@ -89,11 +89,11 @@ struct ItemMultiSelectList: View {
                 if Self.showsAnswered(state) {
                     Label("Answered", systemImage: "checkmark")
                         .font(ItemTypography.captionDetailFont)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 } else if state.ticked.isEmpty {
                     Text("Tick one or more")
                         .font(ItemTypography.captionDetailFont)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
             }
         }
@@ -104,7 +104,7 @@ struct ItemMultiSelectList: View {
         Button { onToggle(row.label) } label: {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 Image(systemName: row.isTicked ? Self.tickedGlyph : Self.untickedGlyph)
-                    .foregroundStyle(row.isTicked ? AnyShapeStyle(.tint) : AnyShapeStyle(.secondary))
+                    .foregroundStyle(row.isTicked ? AnyShapeStyle(.tint) : AnyShapeStyle(.matronSecondary))
                     .frame(width: 18)
                 Text(verbatim: row.label)
                     .foregroundStyle(.primary)

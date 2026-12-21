@@ -88,7 +88,7 @@ public struct VoiceModeScreen: View {
             if let box = model.boxName, !box.isEmpty {
                 Text(box)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
             if model.unsentCount > 0 {
                 Text(Self.unsentText(model.unsentCount))

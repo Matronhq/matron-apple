@@ -143,7 +143,7 @@ public struct ItemCommentComposer: View {
             #if os(iOS)
             .fontWeight(.semibold)
             #endif
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
             #if os(iOS)
             .padding(.horizontal, 2)
             .frame(maxHeight: .infinity)
@@ -175,7 +175,7 @@ public struct ItemCommentComposer: View {
                     #else
                     .font(.title2)
                     #endif
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .frame(width: Self.accessoryWidth, height: Self.singleLineInputHeight)
             }
             .buttonStyle(.plain)
@@ -183,7 +183,7 @@ public struct ItemCommentComposer: View {
             Button(action: submitIfSendable) {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.title)
-                    .foregroundStyle(isSendable ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(isSendable ? Color.accentColor : Color.matronSecondaryLabel)
                     .frame(width: Self.accessoryWidth, height: Self.singleLineInputHeight)
             }
             .buttonStyle(.plain)
@@ -209,7 +209,7 @@ public struct ItemCommentComposer: View {
                         .foregroundStyle(.primary)
                 } else {
                     Text("Starting microphone…")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
                 recording.microphone
             }
@@ -218,11 +218,11 @@ public struct ItemCommentComposer: View {
                 #if os(macOS)
                 .buttonStyle(.plain)
                 #endif
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             Button(action: submitIfSendable) {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.title)
-                    .foregroundStyle(isSendable ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(isSendable ? Color.accentColor : Color.matronSecondaryLabel)
                     #if os(macOS)
                     .frame(height: Self.singleLineInputHeight)
                     #endif

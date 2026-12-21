@@ -24,11 +24,11 @@ public struct LocalMemoryDetailView: View {
                     Text("On \(model.boxName) · Read-only")
                         .font(.caption.weight(.semibold))
                         .textCase(.uppercase)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                     Text(model.title).font(.title2.weight(.semibold))
                         .fixedSize(horizontal: false, vertical: true)
                     Text(Self.metaLine(model))
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(.matronSecondary)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -38,7 +38,7 @@ public struct LocalMemoryDetailView: View {
                     Divider()
                     overlap
                 }
-                Text(Self.readOnlyNote).font(.caption).foregroundStyle(.secondary)
+                Text(Self.readOnlyNote).font(.caption).foregroundStyle(.matronSecondary)
             }
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -54,12 +54,12 @@ public struct LocalMemoryDetailView: View {
         case .loading:
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
-                Text("Reading from \(model.boxName)…").foregroundStyle(.secondary)
+                Text("Reading from \(model.boxName)…").foregroundStyle(.matronSecondary)
             }
             .font(.subheadline)
         case .loaded(let text):
             if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text("This file is empty.").font(.subheadline).foregroundStyle(.secondary)
+                Text("This file is empty.").font(.subheadline).foregroundStyle(.matronSecondary)
             } else {
                 MarkdownText(Self.withoutFrontmatter(text))
                     .accessibilityIdentifier("memories.local.body")
@@ -77,7 +77,7 @@ public struct LocalMemoryDetailView: View {
             Text("Looks like a journal memory?")
                 .font(.caption.weight(.semibold))
                 .textCase(.uppercase)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             if let name = model.overlap {
                 if let onOpenJournalMemory {
                     Button { onOpenJournalMemory(name) } label: { OverlapTag(name: name) }
@@ -87,9 +87,9 @@ public struct LocalMemoryDetailView: View {
                     OverlapTag(name: name)
                 }
                 Text("Its description shares words with this one. Check whether both are needed.")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(.matronSecondary)
             } else {
-                Text(Self.noOverlapText).font(.subheadline).foregroundStyle(.secondary)
+                Text(Self.noOverlapText).font(.subheadline).foregroundStyle(.matronSecondary)
             }
         }
     }

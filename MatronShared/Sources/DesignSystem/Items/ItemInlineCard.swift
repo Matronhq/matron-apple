@@ -76,7 +76,7 @@ public struct ItemInlineCard: View {
                     MarkdownText(inlineAttachmentPlainText(comment.body), theme: .matronMessage)
                 }
                 ForEach(comment.attachments, id: \.blobRef) { attachment in
-                    Text(Self.attachmentLine(attachment)).font(.caption).foregroundStyle(.secondary)
+                    Text(Self.attachmentLine(attachment)).font(.caption).foregroundStyle(.matronSecondary)
                 }
             }
         }
@@ -107,10 +107,10 @@ public struct ItemInlineCard: View {
     /// definition of the badge the rest of the tracker UI uses.
     private var pill: (String, Color)? {
         if marker.action == .closed {
-            return ("Done" + (marker.resolution.map { " · \(ItemGlyph.label($0))" } ?? ""), .secondary)
+            return ("Done" + (marker.resolution.map { " · \(ItemGlyph.label($0))" } ?? ""), .matronSecondaryLabel)
         }
         if marker.awaiting == .user { return ("Needs you", .orange) }
-        if marker.awaiting == .agent { return ("With the agent", .secondary) }
+        if marker.awaiting == .agent { return ("With the agent", .matronSecondaryLabel) }
         return nil
     }
 
@@ -120,7 +120,7 @@ public struct ItemInlineCard: View {
                 Image(systemName: ItemGlyph.symbol(marker.kind)).foregroundStyle(ItemGlyph.tint(marker.kind))
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text("#\(marker.num)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Text("#\(marker.num)").font(.caption.monospacedDigit()).foregroundStyle(.matronSecondary)
                         Text(marker.title).font(.subheadline.weight(.medium)).lineLimit(2)
                     }
                     if let (text, color) = pill {
@@ -156,7 +156,7 @@ public struct ItemInlineCard: View {
                 Image(systemName: ItemGlyph.symbol(marker.kind)).font(.caption2)
                 Text(noteText).font(.caption).lineLimit(1)
             }
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)

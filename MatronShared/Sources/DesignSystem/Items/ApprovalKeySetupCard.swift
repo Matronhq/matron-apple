@@ -27,7 +27,7 @@ public struct ApprovalKeySetupCard: View {
                 Text(title).font(.headline)
                 Text(message)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 10) {
                     Button(Self.setUpTitle, action: onSetUp)

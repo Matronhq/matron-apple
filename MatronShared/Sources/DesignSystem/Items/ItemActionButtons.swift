@@ -84,7 +84,7 @@ struct ItemActionButtons: View {
                                                   recommended: recommended, reason: reason) {
                 Text(shownReason)
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("\(identifierPrefix)-reason")
             }

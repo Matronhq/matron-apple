@@ -39,7 +39,7 @@ struct MacMissionBoardView: View {
                 Text("\(column.title.uppercased()) \(board.count(of: column))")
                     .font(.system(size: 13, weight: .semibold))
                     .tracking(0.5)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
             .accessibilityElement(children: .combine)
             .accessibilityAddTraits(.isHeader)
@@ -96,12 +96,12 @@ struct MacMissionBoardCard: View {
             MacItemKindPill(kind: item.kind)
             Text(item.title)
                 .font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(isClosed ? Color.secondary : Color.primary)
+                .foregroundStyle(isClosed ? Color.matronSecondaryLabel : Color.primary)
                 .lineLimit(2)
                 .fixedSize(horizontal: false, vertical: true)
             MacMinuteText { MissionBoard.meta(for: item, boxName: boxName, now: $0) }
                 .font(.system(size: 14))
-                .foregroundStyle(needsYou ? Color.red : Color.secondary)
+                .foregroundStyle(needsYou ? Color.red : Color.matronSecondaryLabel)
                 .lineLimit(1)
         }
         .padding(14)

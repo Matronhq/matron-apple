@@ -14,7 +14,7 @@ struct MacLockOverlay: View {
             VStack(spacing: 16) {
                 Image(systemName: "lock.fill")
                     .font(.system(size: 40))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                 Text("Matron is locked")
                     .font(.title3.weight(.semibold))
                 Button {
@@ -27,7 +27,7 @@ struct MacLockOverlay: View {
                 if let error = controller.unlockError {
                     Text(error)
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         .multilineTextAlignment(.center)
                         .padding(.horizontal)
                 }

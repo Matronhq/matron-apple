@@ -76,7 +76,7 @@ public struct UsageHistoryCurrentCell: View {
                 Text("—").font(.caption)
             }
         }
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.matronSecondary)
         .frame(height: 34)
     }
 }

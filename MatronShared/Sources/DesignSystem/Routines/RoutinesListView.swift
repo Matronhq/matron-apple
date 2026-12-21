@@ -81,7 +81,7 @@ public struct RoutinesListView: View {
     }
 
     private func note(_ text: String) -> some View {
-        Text(text).font(.caption).foregroundStyle(.secondary)
+        Text(text).font(.caption).foregroundStyle(.matronSecondary)
             .fixedSize(horizontal: false, vertical: true)
     }
 }
@@ -101,19 +101,19 @@ struct RoutineRowView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
                         Text(routine.title).font(.body.weight(.medium))
-                            .foregroundStyle(routine.enabled ? .primary : .secondary)
+                            .foregroundStyle(routine.enabled ? AnyShapeStyle(.primary) : AnyShapeStyle(.matronSecondary))
                         if !routine.enabled {
                             Text("Paused").font(.caption2.weight(.semibold))
                                 .padding(.horizontal, 5).padding(.vertical, 1)
                                 .background(.secondary.opacity(0.15), in: Capsule())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.matronSecondary)
                         }
                     }
-                    Text(routine.name).font(.caption.monospaced()).foregroundStyle(.secondary)
+                    Text(routine.name).font(.caption.monospaced()).foregroundStyle(.matronSecondary)
                     Label(routine.whenWords, systemImage: routine.isTriggered ? "bolt" : "clock")
                         .font(.caption)
                     ForEach(Self.statusLines(routine, now: now), id: \.self) { line in
-                        Text(line).font(.caption).foregroundStyle(.secondary)
+                        Text(line).font(.caption).foregroundStyle(.matronSecondary)
                     }
                     if routine.lastFireFailed, let outcome = routine.lastOutcomeWords {
                         Text(outcome).font(.caption).foregroundStyle(.orange)

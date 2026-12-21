@@ -460,7 +460,7 @@ public struct DecisionsListView: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.matronSecondary)
         .accessibilityIdentifier("decisions.showMoreDecided")
     }
 
@@ -501,12 +501,12 @@ public struct ForYouSearchField: View {
 
     public var body: some View {
         HStack(spacing: 6) {
-            Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+            Image(systemName: "magnifyingglass").foregroundStyle(.matronSecondary)
             TextField(DecisionsListView.searchPrompt, text: $text)
                 .textFieldStyle(.plain)
                 .onExitCommand { text = "" }
             if !text.isEmpty {
-                Button { text = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary) }
+                Button { text = "" } label: { Image(systemName: "xmark.circle.fill").foregroundStyle(.matronSecondary) }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Clear search")
             }

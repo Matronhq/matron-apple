@@ -47,7 +47,7 @@ public struct SendStateIndicator: View {
                 Text("Sending…")
                     .font(.caption2)
             }
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
             .accessibilityLabel("Sending")
 
         case .queued:
@@ -61,7 +61,7 @@ public struct SendStateIndicator: View {
                     Text("Waiting to send — will retry when online")
                         .font(.caption2)
                 }
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("Queued. Will send when online. Tap to try now.")
@@ -87,7 +87,7 @@ public struct SendStateIndicator: View {
                     // only promises to clear this device's copy.
                     Button("Remove", action: onDiscard)
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         .buttonStyle(.borderless)
                         .help("Removes it from this device. It may already have been delivered.")
                         .accessibilityLabel("Remove from this device. It may already have been delivered.")

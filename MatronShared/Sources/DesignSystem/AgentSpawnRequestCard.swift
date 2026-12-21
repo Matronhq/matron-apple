@@ -193,14 +193,14 @@ struct AgentSpawnAnswerControls: View {
             }
         }
         .font(.callout)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.matronSecondary)
     }
 }
 
 private extension AgentSpawnRequestCard {
     func detail(label: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(label).font(.caption).foregroundStyle(.matronSecondary)
             Text(value).font(.callout)
         }
     }

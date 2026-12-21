@@ -12,7 +12,7 @@ public struct ConsentDecisionNotice: View {
     public var body: some View {
         Label(decision.text, systemImage: decision.decision == .approve ? "checkmark.shield" : "xmark.shield")
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
             .lineLimit(2)
             .accessibilityElement(children: .combine)
     }

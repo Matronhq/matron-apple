@@ -35,10 +35,10 @@ struct MacPinnedChatsSection: View {
     var body: some View {
         Section {
             if store.isSupported == false {
-                Text("This journal server doesn't support pinned chats yet.").foregroundStyle(.secondary)
+                Text("This journal server doesn't support pinned chats yet.").foregroundStyle(.matronSecondary)
             } else {
                 if store.pins.isEmpty {
-                    Text("No pinned chats yet.").foregroundStyle(.secondary)
+                    Text("No pinned chats yet.").foregroundStyle(.matronSecondary)
                 }
                 ForEach(Array(store.pins.enumerated()), id: \.element.id) { index, pin in
                     row(pin, index: index)
@@ -52,7 +52,7 @@ struct MacPinnedChatsSection: View {
         } footer: {
             Text("Up to \(store.limit) chats, shown under the Coordinator in the sidebar on every device.")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
         }
         .modifier(MacPinSheets(store: store, editTarget: $editTarget, movingPinID: $movingPinID, error: $error,
                                excluding: excluding, deps: deps, session: session))
@@ -78,9 +78,9 @@ struct MacPinnedChatsSection: View {
             PinGlyph(pin.glyph, size: 24, dimmed: pin.missing)
             VStack(alignment: .leading, spacing: 1) {
                 Text(pin.label)
-                Text(title(of: pin)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(title(of: pin)).font(.caption).foregroundStyle(.matronSecondary).lineLimit(1)
             }
-            .foregroundStyle(pin.missing ? Color.secondary : Color.primary)
+            .foregroundStyle(pin.missing ? Color.matronSecondaryLabel : Color.primary)
             Spacer()
             Button { run { await $0.moveStep(pin.convoID, up: true) } } label: { Image(systemName: "chevron.up") }
                 .disabled(index == 0)

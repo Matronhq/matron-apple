@@ -18,7 +18,7 @@ struct MacNotificationSettingsView: View {
             if store.isSupported == false {
                 Section {
                     Text("This server doesn't support notification settings yet.")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
             } else if let view = store.view {
                 modeSection(view.settings)
@@ -29,7 +29,7 @@ struct MacNotificationSettingsView: View {
                 } footer: {
                     Text("For quiet hours, use a Focus. Events that don't notify still update the app's lists and unread dots.")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
             } else {
                 Section {
@@ -63,7 +63,7 @@ struct MacNotificationSettingsView: View {
                         Text(mode.title)
                         Text(mode.subtitle)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                     }
                     .tag(mode)
                 }
@@ -76,7 +76,7 @@ struct MacNotificationSettingsView: View {
             if settings.mode == .coordinator && !settings.hasCoordinator {
                 Text("Until a Coordinator is set, Coordinator mode acts as Every session.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
         }
     }
@@ -105,7 +105,7 @@ struct MacNotificationSettingsView: View {
             if settings.mode != .custom {
                 Text("Changing a switch moves you to Custom.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
         }
     }
@@ -136,7 +136,7 @@ struct MacNotificationSettingsView: View {
                             Text(title(row.convoID)).lineLimit(1)
                             Text(store.state(for: row.convoID).summary())
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.matronSecondary)
                         }
                         Spacer()
                         Button("Clear") {

@@ -98,7 +98,7 @@ public struct MessageBubble<Content: View>: View {
             if let timestamp {
                 Text(timestamp, format: .dateTime.hour().minute())
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     // Don't let the time wrap or get squeezed — the
                     // message text yields width to it instead.
                     .fixedSize()

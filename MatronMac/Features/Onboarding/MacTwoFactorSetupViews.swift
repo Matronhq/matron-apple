@@ -57,13 +57,13 @@ struct MacTwoFactorSetupKeyView: View {
                 .accessibilityIdentifier("signin.2fa.copyKey")
                 Text(TwoFactorSecretFormat.grouped(setup.secret))
                     .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("twoFactor.setupKey")
                 Text(setup.account)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
         }
     }

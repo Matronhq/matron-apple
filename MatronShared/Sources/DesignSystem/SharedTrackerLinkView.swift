@@ -61,7 +61,7 @@ public struct SharedTrackerLinkView: View {
             HStack {
                 Text("Read-only")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                 Spacer()
                 Button("Copy Link", action: onCopyLink)
                 if case .failed = state { Button("Try Again", action: onRetry) }
@@ -96,7 +96,7 @@ public struct SharedTrackerLinkView: View {
             Text("#\(link.num) · \(link.user)'s tracker")
                 .font(.headline)
             Label(text, systemImage: symbol)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(20)
@@ -108,14 +108,14 @@ public struct SharedTrackerLinkView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(p.heading)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                     Text(p.title)
                         .font(.title3.weight(.semibold))
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                     Text(p.status)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
                 if !p.body.isEmpty {
                     MarkdownText(p.body)
@@ -130,7 +130,7 @@ public struct SharedTrackerLinkView: View {
                                 Spacer()
                                 Text(entry.date, format: .dateTime.day().month(.abbreviated).hour().minute())
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.matronSecondary)
                             }
                             if !entry.body.isEmpty { MarkdownText(entry.body) }
                         }

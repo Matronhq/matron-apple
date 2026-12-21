@@ -93,7 +93,7 @@ struct MacSlashCommandPalette: View {
                 if let summary = argument.summary {
                     Text(summary)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
             }
             Spacer()
@@ -106,7 +106,7 @@ struct MacSlashCommandPalette: View {
     private func folderRow(for path: String) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "folder")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             Text(path)
                 .font(.system(.body, design: .monospaced))
             Spacer()
@@ -126,12 +126,12 @@ struct MacSlashCommandPalette: View {
                     if let hint = cmd.argHint {
                         Text(hint)
                             .font(.system(.caption, design: .monospaced))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                     }
                 }
                 Text(cmd.summary)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
             Spacer()
         }

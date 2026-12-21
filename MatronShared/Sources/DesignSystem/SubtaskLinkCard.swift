@@ -28,7 +28,7 @@ public struct SubtaskLinkCard: View {
                     .multilineTextAlignment(.leading)
                 Text(isRunning ? "Subagent · running" : "Subagent · finished")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
             Spacer(minLength: 8)
             if isRunning {

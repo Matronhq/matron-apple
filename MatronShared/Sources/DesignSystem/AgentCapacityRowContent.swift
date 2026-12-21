@@ -37,7 +37,7 @@ public struct AgentCapacityRowContent: View {
                 if let sessions = Self.sessionsLine(capacity, freshness: freshness) {
                     Text(sessions)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
                 ForEach(capacity.limitLines) { line in
                     limitRow(line)
@@ -88,7 +88,7 @@ public struct AgentCapacityRowContent: View {
         let expired = BoxCapacity.hasReset(line.resetsAt, now: now)
         return HStack(spacing: 4) {
             Text(line.label)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             Text("\(line.percent)%")
                 .fontWeight(.medium)
                 .monospacedDigit()

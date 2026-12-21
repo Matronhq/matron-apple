@@ -279,7 +279,7 @@ final class MacListHeaderCell: NSTableCellView {
         super.init(frame: frameRect)
         identifier = Self.identifier
         label.font = .systemFont(ofSize: NSFont.smallSystemFontSize, weight: .semibold)
-        label.textColor = .secondaryLabelColor
+        label.textColor = .matronTextSecondary
         label.lineBreakMode = .byTruncatingTail
         label.translatesAutoresizingMaskIntoConstraints = false
         addSubview(label)

@@ -26,7 +26,7 @@ struct MacForYouSettingsSection: View {
                 } footer: {
                     Text(UserSettingsStore.noticesFooter)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
             }
         }

@@ -259,7 +259,7 @@ struct MacComposerView: View {
                 } label: {
                     Image(systemName: "plus.circle")
                         .font(.title2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         // Same fixed container as the trailing accessories
                         // so both sides of the input carry identical
                         // gutters — horizontal padding here made the left
@@ -361,7 +361,7 @@ struct MacComposerView: View {
                 } label: {
                     Image(systemName: "mic")
                         .font(.title3)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         .frame(
                             width: Self.trailingAccessoryWidth,
                             height: Self.singleLineInputHeight
@@ -382,7 +382,7 @@ struct MacComposerView: View {
             } label: {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.title)
-                    .foregroundStyle(isSendable ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(isSendable ? Color.accentColor : Color.matronSecondaryLabel)
                     // Same one-line-tall container as the plus so
                     // the arrow centres against a single-line input.
                     .frame(
@@ -434,20 +434,20 @@ struct MacComposerView: View {
                         .foregroundStyle(.primary)
                 } else {
                     Text("Starting microphone…")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
                 microphoneMenu
             }
             Spacer()
             Button("Cancel") { voiceNotes.cancel() }
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             Button {
                 stopRecordingAndSend()
             } label: {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.title)
-                    .foregroundStyle(start == nil ? Color.secondary : Color.accentColor)
+                    .foregroundStyle(start == nil ? Color.matronSecondaryLabel : Color.accentColor)
                     .frame(height: Self.singleLineInputHeight)
             }
             .buttonStyle(.plain)

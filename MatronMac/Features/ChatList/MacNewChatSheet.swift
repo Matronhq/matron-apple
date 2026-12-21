@@ -87,7 +87,7 @@ struct MacNewChatSheet: View {
             case .loadingAgents:
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
-                    Text("Looking for your agents…").foregroundStyle(.secondary)
+                    Text("Looking for your agents…").foregroundStyle(.matronSecondary)
                 }
                 .frame(maxWidth: .infinity, minHeight: 180)
             case .agents(let agents):
@@ -149,7 +149,7 @@ struct MacNewChatSheet: View {
         }
         if agents.isEmpty {
             Text("No agents yet — pair one in Settings → Devices.")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .frame(maxWidth: .infinity, minHeight: 120)
         } else {
             // Offline boxes are seeded from the capacity cache, so their
@@ -207,7 +207,7 @@ struct MacNewChatSheet: View {
             if !agents.contains(where: \.connected) {
                 Text("All boxes are asleep — pick one to wake it.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
         }
     }
@@ -251,21 +251,21 @@ struct MacNewChatSheet: View {
         }
         Text("Folder on \(agent.name)")
             .font(.callout)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
         if viewModel.isWakingBox {
             HStack(spacing: 8) {
                 ProgressView().controlSize(.small)
                 Text("Waking \(agent.name)…")
                 if let since = viewModel.wakeStartedAt {
                     Text(since, style: .relative)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         .monospacedDigit()
                 }
             }
             .font(.callout)
         }
         if let foldersError = viewModel.foldersError {
-            Text(foldersError).font(.caption).foregroundStyle(.secondary)
+            Text(foldersError).font(.caption).foregroundStyle(.matronSecondary)
         }
         List(viewModel.folders) { folder in
             Button {
@@ -279,7 +279,7 @@ struct MacNewChatSheet: View {
                     Spacer()
                     Text(folder.lastUsedText())
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
                 .contentShape(Rectangle())
             }
@@ -293,7 +293,7 @@ struct MacNewChatSheet: View {
                 && !viewModel.isWakingBox && !viewModel.wakeGaveUp {
                 Text("No recent folders on \(agent.name).")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
         }
         HStack(spacing: 8) {
@@ -346,7 +346,7 @@ struct MacNewChatSheet: View {
         }
         Text("Blank starts in the agent's default folder — pick a recent one above, or type a path.")
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
         if let error = viewModel.errorMessage {
             HStack(spacing: 8) {
                 Text(error).font(.callout).foregroundStyle(.red)
@@ -401,17 +401,17 @@ struct MacAgentPickerRow: View {
     var body: some View {
         HStack(spacing: 10) {
             Image(systemName: agent.symbolName)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .frame(width: 22)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(agent.name.isEmpty ? "Unnamed agent" : agent.name)
                         .fontWeight(.medium)
-                        .foregroundStyle(agent.connected ? .primary : .secondary)
+                        .foregroundStyle(agent.connected ? AnyShapeStyle(.primary) : AnyShapeStyle(.matronSecondary))
                     if let email = capacity?.accountEmail {
                         Text(email)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                             .lineLimit(1)
                             .truncationMode(.middle)
                     }
@@ -420,7 +420,7 @@ struct MacAgentPickerRow: View {
                      ? "Connected"
                      : "Asleep · Last seen \(agent.lastSeenText()) — click to wake"))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                 // The data cells are numbers only, so the age of a sleeping
                 // box's numbers is captioned here, once per row — but only
                 // when the row actually discloses something cached. A legacy
@@ -560,7 +560,7 @@ struct MacAgentPickerHeader: View {
             }
         }
         .font(.caption2)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.matronSecondary)
         .padding(.horizontal, 10)
         .accessibilityHidden(true)
     }

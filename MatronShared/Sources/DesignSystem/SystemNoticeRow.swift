@@ -35,7 +35,7 @@ public struct SystemNoticeRow: View {
                     Text(notice.icon).font(.caption)
                     Text(notice.summary)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         .lineLimit(1)
                         .truncationMode(.tail)
                     Spacer(minLength: 8)

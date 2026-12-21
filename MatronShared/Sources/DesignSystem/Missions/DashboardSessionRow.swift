@@ -53,7 +53,7 @@ public struct DashboardSessionRow: View {
         VStack(alignment: .leading, spacing: 2) {
             header
             if let summary = session.summary {
-                Text(summary).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Text(summary).font(.caption).foregroundStyle(.matronSecondary).lineLimit(2)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

@@ -21,7 +21,7 @@ struct SecretRequestCard: View {
             }
             Text("Goes straight to \(host). Never through chat or the tracker.")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -200,7 +200,7 @@ public struct SecretEntrySheet: View {
         case .loading:
             HStack(spacing: 10) {
                 ProgressView()
-                Text("Opening the request…").foregroundStyle(.secondary)
+                Text("Opening the request…").foregroundStyle(.matronSecondary)
             }
         case .ready(let details):
             form(details, sending: false, error: nil)
@@ -233,13 +233,13 @@ public struct SecretEntrySheet: View {
                 .fixedSize(horizontal: false, vertical: true)
         } icon: { Image(systemName: "lock.shield") }
             .font(.callout)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
 
         if let context = details.context {
             VStack(alignment: .leading, spacing: 4) {
                 Text("Agent’s explanation (not checked by the bridge)")
                     .font(.caption.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                 Text(context)
                     .font(.callout)
                     .textSelection(.enabled)
@@ -278,7 +278,7 @@ public struct SecretEntrySheet: View {
         if let expires = details.expiresAt {
             Text("Expires in \(Text(expires, style: .relative)). Only the first answer counts.")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
         }
         Button("Open in browser instead", action: onOpenInBrowser)
             .font(.footnote)
@@ -332,7 +332,7 @@ public struct SecretEntrySheet: View {
 
     private func errorLine(_ error: SecretRequestError) -> some View {
         Label(error.message, systemImage: error.isFinal ? "xmark.octagon" : "exclamationmark.triangle")
-            .foregroundStyle(error.isFinal ? Color.secondary : Color.orange)
+            .foregroundStyle(error.isFinal ? Color.matronSecondaryLabel : Color.orange)
             .fixedSize(horizontal: false, vertical: true)
             .accessibilityIdentifier("secret-error")
     }

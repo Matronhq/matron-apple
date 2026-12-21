@@ -112,7 +112,7 @@ public struct RoutineEditorView: View {
             #if os(macOS)
             Section {
                 Text(routine?.title ?? "New routine").font(.title2.weight(.semibold))
-                if let routine { Text(routine.name).font(.caption.monospaced()).foregroundStyle(.secondary) }
+                if let routine { Text(routine.name).font(.caption.monospaced()).foregroundStyle(.matronSecondary) }
             }
             #endif
             if isNew {
@@ -184,7 +184,7 @@ public struct RoutineEditorView: View {
                     Text(error).foregroundStyle(.red).accessibilityIdentifier("routine.error")
                 }
                 if let note {
-                    Text(note).foregroundStyle(.secondary)
+                    Text(note).foregroundStyle(.matronSecondary)
                 }
                 Button { Task { await save() } } label: {
                     Text(busy ? "Saving…" : "Save").frame(maxWidth: .infinity)
@@ -244,7 +244,7 @@ public struct RoutineEditorView: View {
                             .labelsHidden()
                             .accessibilityLabel(Self.cronLabels[index])
                             .accessibilityIdentifier("routine.cron.\(index)")
-                        Text(Self.cronLabels[index]).font(.caption2).foregroundStyle(.secondary)
+                        Text(Self.cronLabels[index]).font(.caption2).foregroundStyle(.matronSecondary)
                     }
                 }
             }
