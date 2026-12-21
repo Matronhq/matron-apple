@@ -19,7 +19,7 @@ struct NotificationSettingsView: View {
             if store.isSupported == false {
                 Section {
                     Text("This server doesn't support notification settings yet.")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
             } else if let view = store.view {
                 modeSection(view.settings)
@@ -61,7 +61,7 @@ struct NotificationSettingsView: View {
                         Text(mode.title)
                         Text(mode.subtitle)
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                     }
                     .tag(mode)
                 }
@@ -130,7 +130,7 @@ struct NotificationSettingsView: View {
                             Text(title(row.convoID)).lineLimit(1)
                             Text(store.state(for: row.convoID).summary())
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.matronSecondary)
                         }
                         Spacer()
                         Button("Clear") {

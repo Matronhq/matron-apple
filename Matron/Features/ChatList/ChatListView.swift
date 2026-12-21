@@ -330,7 +330,7 @@ struct ChatListView: View {
                     .controlSize(.small)
                 Text(hasEverConnected ? "Reconnecting…" : "Connecting…")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel(hasEverConnected ? "Reconnecting" : "Connecting")
@@ -341,7 +341,7 @@ struct ChatListView: View {
                     .controlSize(.small)
                 Text("Loading messages…")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
             .accessibilityElement(children: .combine)
             .accessibilityLabel("Loading messages")
@@ -602,7 +602,7 @@ struct ChatListView: View {
 
     private var archivedLabel: some View {
         Label("Archived", systemImage: "archivebox")
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
     }
 
     /// The invisible link behind a row, which makes the whole row
@@ -800,7 +800,7 @@ struct ChatRow: View {
     private var titleLine: Text {
         // An integration's feed: the plug stands where a box tag would.
         if summary.isIntegrationFeed {
-            return Text(Image(systemName: IntegrationIdentities.symbol)).foregroundStyle(.secondary)
+            return Text(Image(systemName: IntegrationIdentities.symbol)).foregroundStyle(.matronSecondary)
                 + Text(" ") + Text(summary.title)
         }
         // A multi-agent room leads with every participating box as a
@@ -840,7 +840,7 @@ struct ChatRow: View {
                 // came and went.
                 Text(summary.snippet.isEmpty ? " " : summary.snippet)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .lineLimit(2, reservesSpace: true)
             }
             Spacer()
@@ -852,7 +852,7 @@ struct ChatRow: View {
                 if let lastActivity = summary.lastActivity {
                     RelativeMinuteTimeView(lastActivity)
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
                 HStack(spacing: 4) {
                     if isNotifySilenced {
@@ -880,7 +880,7 @@ private struct NewChatPlaceholder: View {
                 .font(.headline)
             Text("Bot picker lands in Task 14.")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             Button("Dismiss", action: onDismiss)
         }
         .padding(40)

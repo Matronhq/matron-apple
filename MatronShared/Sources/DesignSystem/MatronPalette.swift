@@ -119,6 +119,15 @@ public struct MatronTimelineBackground: View {
 /// UIKit twins of the bubble palette for the UIKit chat timeline — the same
 /// components as the `Color` statics above (`TextMessageCellTests` pins it).
 public extension UIColor {
+    /// `Color.matronTextSecondary` for UIKit: the palette's ink in light,
+    /// the soft dark palette's secondary label in dark.
+    static let matronTextSecondary = matronAdaptive(
+        light: (107, 101, 92),
+        dark: (CGFloat(MatronDarkSurface.secondaryLabel.0), CGFloat(MatronDarkSurface.secondaryLabel.1),
+               CGFloat(MatronDarkSurface.secondaryLabel.2)))
+    /// Secondary text on the user's own bubble. Dark: a step lighter than
+    /// the secondary label, which is 4.2:1 on that blue; this is 4.7:1.
+    static let matronTextSecondaryOnOwnBubble = matronAdaptive(light: (107, 101, 92), dark: (176, 174, 179))
     static let matronBubbleBot = matronAdaptive(light: (255, 255, 255), dark: MatronDarkSurface.cardCG)
     static let matronBubbleMe = matronAdaptive(light: (196, 245, 251), dark: MatronDarkSurface.ownBubbleCG)
     /// `rgb(18,16,14 / 0.08)` — warm near-black at 8%.
@@ -175,23 +184,19 @@ public extension Color {
 #endif
 
 /// Secondary text: `.foregroundStyle(.matronSecondary)` where the system's
-/// `.secondary` would go. On the Mac it is `matronTextSecondary`, which
-/// keeps 4.5:1 on Matron's surfaces where the system colour (black at 50%
-/// in light) is under 4:1. On a selected row's accent fill, or any other
-/// prominent background, it stays the system's style, which turns light
-/// there. iPhone and iPad keep the system colour.
+/// `.secondary` would go. It is `matronTextSecondary`, which keeps 4.5:1 on
+/// Matron's surfaces where the system colour in light (black at 50% on the
+/// Mac, a 60% grey on iPhone) is under 4:1. On a selected row's accent
+/// fill, or any other prominent background, it stays the system's style,
+/// which turns light there.
 public struct MatronSecondaryStyle: ShapeStyle {
     public init() {}
 
     public func resolve(in environment: EnvironmentValues) -> some ShapeStyle {
-        #if os(macOS)
         if environment.backgroundProminence == .increased {
             return AnyShapeStyle(HierarchicalShapeStyle.secondary)
         }
         return AnyShapeStyle(Color.matronTextSecondary)
-        #else
-        return AnyShapeStyle(HierarchicalShapeStyle.secondary)
-        #endif
     }
 }
 
@@ -203,13 +208,7 @@ public extension Color {
     /// `matronSecondary` as a `Color`, for the places that need one (a
     /// ternary with another colour). It cannot follow a prominent
     /// background: prefer the style.
-    static var matronSecondaryLabel: Color {
-        #if os(macOS)
-        .matronTextSecondary
-        #else
-        .secondary
-        #endif
-    }
+    static var matronSecondaryLabel: Color { .matronTextSecondary }
 }
 
 /// WCAG contrast maths for the palette's computed inks, in 0–255 sRGB.

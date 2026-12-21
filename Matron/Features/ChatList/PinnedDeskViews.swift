@@ -31,10 +31,10 @@ struct PinnedDeskRow: View {
                     .lineLimit(1)
                 Text(Self.secondaryLine(pin: pin, summary: summary).isEmpty ? " " : Self.secondaryLine(pin: pin, summary: summary))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .lineLimit(1)
             }
-            .foregroundStyle(pin.missing ? Color.secondary : Color.primary)
+            .foregroundStyle(pin.missing ? Color.matronSecondaryLabel : Color.primary)
             Spacer()
             if let summary, !pin.missing {
                 HStack(spacing: 4) {
@@ -63,12 +63,12 @@ struct PinSuccessorHintRow: View {
         VStack(alignment: .leading, spacing: 6) {
             Label(text, systemImage: "arrow.turn.down.right")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             HStack(spacing: 16) {
                 Button("Move pin here", action: onMove)
                     .accessibilityIdentifier("pin.successor.move")
                 Button("Dismiss", role: .cancel, action: onDismiss)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .accessibilityIdentifier("pin.successor.dismiss")
             }
             .font(.footnote.weight(.semibold))

@@ -37,7 +37,7 @@ struct BoxesScreen: View {
                 if !rows.isEmpty {
                     Text(summary.countsText)
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         .padding(.horizontal, 4)
                 }
                 if let error = viewModel.errorMessage {
@@ -56,7 +56,7 @@ struct BoxesScreen: View {
                     Group {
                         if viewModel.hasLoaded {
                             Text("No boxes yet. Pair one in Settings → Devices.")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.matronSecondary)
                         } else {
                             ProgressView()
                         }
@@ -93,7 +93,7 @@ struct BoxesScreen: View {
                     Text("Usage history").font(.subheadline.weight(.semibold)).foregroundStyle(Color.primary)
                     Text("How much of each week's allowance went unused")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         .lineLimit(1)
                 }
                 Spacer(minLength: 4)
@@ -110,14 +110,14 @@ struct BoxesScreen: View {
 
     private func spareCard(_ spare: AllowanceSpare, summary: BoxesSummary) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text("Most spare per day").font(.caption).foregroundStyle(.secondary)
+            Text("Most spare per day").font(.caption).foregroundStyle(.matronSecondary)
             Text("\(spare.accountEmail ?? BoxesSummary.namesText(summary.spareBoxNames)) · \(spare.percentPerDay)% a day")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.green)
                 .lineLimit(1)
             Text("\(BoxesSummary.namesText(summary.spareBoxNames)) · \(spare.percentLeft)% left, \(BoxCapacity.resetCaption(spare.resetsAt) ?? "")")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .lineLimit(1)
         }
         .padding(.horizontal, 14)
@@ -132,7 +132,7 @@ struct BoxesScreen: View {
             HStack(spacing: 6) {
                 Text(row.device.name.isEmpty ? "Unnamed box" : row.device.name)
                     .font(.headline)
-                    .foregroundStyle(row.state == .online ? .primary : .secondary)
+                    .foregroundStyle(row.state == .online ? AnyShapeStyle(.primary) : AnyShapeStyle(.matronSecondary))
                     .lineLimit(1)
                 if row.isNearLimit {
                     BoxBadge("Near limit", color: .red)
@@ -155,20 +155,20 @@ struct BoxesScreen: View {
                 }
             }
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
             if !lines.isEmpty {
                 LazyVGrid(columns: [GridItem(.flexible(), spacing: 14), GridItem(.flexible())],
                           alignment: .leading, spacing: 10) {
                     ForEach(lines) { line in
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(line.label).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                            Text(line.label).font(.caption2).foregroundStyle(.matronSecondary).lineLimit(1)
                             BoxMeterView(line: line, freshness: row.freshness)
                         }
                     }
                 }
             }
             if let footer = footerText(row) {
-                Text(footer).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                Text(footer).font(.caption).foregroundStyle(.matronSecondary).lineLimit(2)
             }
             if let date = row.readingDate {
                 Text("as of \(BoxAllowances.ageText(since: date))")
@@ -192,7 +192,7 @@ struct BoxesScreen: View {
     @ViewBuilder private func trailingControls(_ row: BoxRow) -> some View {
         if let live = row.liveCount {
             if row.sessions.isEmpty {
-                Text("\(live) live").font(.subheadline).foregroundStyle(.secondary)
+                Text("\(live) live").font(.subheadline).foregroundStyle(.matronSecondary)
             } else {
                 NavigationLink(value: BoxRoute.path(row.id)) {
                     Text("\(live) live ›").font(.subheadline.weight(.semibold)).foregroundStyle(Color.matronAccent)
@@ -242,7 +242,7 @@ struct BoxSessionsView: View {
                             Spacer(minLength: 4)
                             Text(session.isRunning ? "Running" : "Waiting")
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.matronSecondary)
                         }
                     }
                     .tint(.primary)

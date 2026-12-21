@@ -40,7 +40,7 @@ struct DeviceLinkView: View {
             } else if case .denied = viewModel.phase {
                 Section {
                     Label("Denied. No device was signed in.", systemImage: "hand.raised.fill")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
             } else {
                 Picker("Link mode", selection: $linkTab) {
@@ -74,7 +74,7 @@ struct DeviceLinkView: View {
         case .unsupported:
             Section {
                 Text("Server doesn't support device linking yet.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
         case .error(let message):
             Section {

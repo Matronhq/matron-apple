@@ -65,7 +65,7 @@ final class TextMessageCell: UICollectionViewCell, UITextViewDelegate {
         bubble.layer.shadowOpacity = 1
         bubble.layer.shadowRadius = 1
         bubble.layer.shadowOffset = CGSize(width: 0, height: 1)
-        timestampLabel.textColor = .secondaryLabel
+        timestampLabel.textColor = .matronTextSecondary
         timestampLabel.lineBreakMode = .byClipping
         timestampLabel.isAccessibilityElement = false
         bubble.addSubview(timestampLabel)
@@ -85,6 +85,7 @@ final class TextMessageCell: UICollectionViewCell, UITextViewDelegate {
         router = factory.router
         let content = render.content
         bubble.backgroundColor = content.isOwn ? .matronBubbleMe : .matronBubbleBot
+        timestampLabel.textColor = content.isOwn ? .matronTextSecondaryOnOwnBubble : .matronTextSecondary
 
         let kinds = render.segments.map(Self.kind)
         if kinds != segmentKinds { rebuildSegmentViews(kinds) }

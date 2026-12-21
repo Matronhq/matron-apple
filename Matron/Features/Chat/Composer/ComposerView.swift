@@ -240,7 +240,7 @@ struct ComposerView: View {
                 } label: {
                     Image(systemName: "mic")
                         .font(.title2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         .frame(height: Self.singleLineInputHeight)
                 }
                 .disabled(viewModel.isSending)
@@ -252,7 +252,7 @@ struct ComposerView: View {
             } label: {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.title)
-                    .foregroundStyle(isSendable ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(isSendable ? Color.accentColor : Color.matronSecondaryLabel)
                     .frame(height: Self.singleLineInputHeight)
             }
             .disabled(!isSendable || viewModel.isSending)
@@ -288,19 +288,19 @@ struct ComposerView: View {
                         .foregroundStyle(.primary)
                 } else {
                     Text("Starting microphone…")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
                 microphoneMenu
             }
             Spacer()
             Button("Cancel") { voiceNotes.cancel() }
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             Button {
                 stopRecordingAndSend()
             } label: {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.title)
-                    .foregroundStyle(start == nil ? Color.secondary : Color.accentColor)
+                    .foregroundStyle(start == nil ? Color.matronSecondaryLabel : Color.accentColor)
             }
             .disabled(start == nil)
         }

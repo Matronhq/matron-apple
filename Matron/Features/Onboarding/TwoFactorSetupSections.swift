@@ -52,7 +52,7 @@ struct TwoFactorSetupKeySection: View {
             .accessibilityIdentifier("signin.2fa.copyKey")
             Text(TwoFactorSecretFormat.grouped(setup.secret))
                 .font(.system(.footnote, design: .monospaced))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .textSelection(.enabled)
                 .accessibilityIdentifier("twoFactor.setupKey")
                 .hiddenWhenAppInactive()

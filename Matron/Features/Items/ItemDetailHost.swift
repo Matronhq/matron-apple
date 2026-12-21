@@ -614,7 +614,7 @@ struct ItemDetailHost: View {
     private var fetchingBar: some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small)
-            Text("Opening attachment…").font(.footnote).foregroundStyle(.secondary)
+            Text("Opening attachment…").font(.footnote).foregroundStyle(.matronSecondary)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
