@@ -507,7 +507,7 @@ struct MacAgentPickerRow: View {
                 if let reset {
                     Text(reset)
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(Color.matronTextSecondary)
                 }
                 if let countdown {
                     Text(countdown)
