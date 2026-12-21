@@ -160,4 +160,108 @@ import MatronDesignSystem
         h.selection.finish()
         XCTAssertEqual(h.selection.finishedTranscript?.messageCount, 51)
     }
+
+    /// A drag from the message above a voice note runs into the note's
+    /// words, and on through them to the message below. Before the words
+    /// had a place in the drag order they were skipped: the drag jumped
+    /// from the message above to the one below.
+    func test_crossSelectionRunsThroughAVoiceNotesWords() async throws {
+        let h = MacTimelineHarness(size: CGSize(width: 800, height: 600))
+        var items = h.texts(3)
+        items[1] = TimelineItem(
+            id: "2", sender: "@me:s", timestamp: items[1].timestamp,
+            kind: .file(url: nil, filename: "voice.m4a", caption: nil, sizeBytes: nil, expired: false),
+            isOwn: true, sendState: .sent, voiceNote: .words("spoken words in the note"))
+        try await h.start(with: items)
+        XCTAssertEqual(h.selection.orderedIDs, ["1", "2:voice", "2", "3"])
+
+        let words = try XCTUnwrap(Self.crossSelectionTarget("2:voice", in: h.controller.view))
+        XCTAssertTrue(h.selection.beginCrossMessage(anchorID: "1", charIndex: 0))
+        h.selection.hitTester = { _, _ in words }
+        // The words' top-right corner: the end of their first (only) line.
+        let frame = words.frameInWindow
+        h.selection.extend(toWindowPoint: NSPoint(x: frame.maxX + 400, y: frame.midY), window: h.window)
+        XCTAssertEqual(h.selection.selectedSpans().map(\.id), ["1", "2:voice"])
+        XCTAssertEqual(h.selection.selectedSpans().last?.text, "spoken words in the note")
+
+        // A drag that starts in the words leaves them too.
+        XCTAssertTrue(h.selection.beginCrossMessage(anchorID: "2:voice", charIndex: 7))
+        let below = try XCTUnwrap(Self.crossSelectionTarget("3", in: h.controller.view))
+        h.selection.hitTester = { _, _ in below }
+        h.selection.extend(toWindowPoint: NSPoint(x: below.frameInWindow.maxX + 400, y: below.frameInWindow.midY),
+                           window: h.window)
+        h.selection.finish()
+        let copied = try XCTUnwrap(h.selection.finishedTranscript)
+        XCTAssertEqual(copied.messageCount, 2)
+        XCTAssertTrue(copied.text.contains("Me: [Voice note] words in the note\n"), copied.text)
+        XCTAssertTrue(copied.text.hasSuffix("Message 3 with a few words in it"), copied.text)
+    }
+
+    /// A voice note between the ends of a long selection, its row never
+    /// mounted, still copies: its words, and what was typed with it.
+    func test_crossSelectionCopiesANeverMountedVoiceNote() async throws {
+        let h = MacTimelineHarness(size: CGSize(width: 800, height: 400))
+        var items = h.texts(60)
+        items[29] = TimelineItem(
+            id: "30", sender: "@me:s", timestamp: items[29].timestamp,
+            kind: .file(url: nil, filename: "voice.m4a", caption: "typed with it", sizeBytes: nil, expired: false),
+            isOwn: true, sendState: .sent, voiceNote: .words("spoken words in the note"))
+        try await h.start(with: items)
+        XCTAssertNil(Self.crossSelectionTarget("30:voice", in: h.controller.view), "the note's row is not mounted")
+        XCTAssertTrue(h.selection.beginCrossMessage(anchorID: "5", charIndex: 0))
+        let head = try XCTUnwrap(Self.crossSelectionTarget("55", in: h.controller.view))
+        h.selection.hitTester = { _, _ in head }
+        h.selection.extend(toWindowPoint: .zero, window: h.window)
+        h.selection.finish()
+        let copied = try XCTUnwrap(h.selection.finishedTranscript)
+        XCTAssertEqual(copied.messageCount, 51)
+        XCTAssertTrue(copied.text.contains("Me: [Voice note] spoken words in the note\ntyped with it\n"), copied.text)
+    }
+
+    /// A selection is finished across a voice note that has no words yet;
+    /// then the words arrive. They join the selection: highlighted, copied
+    /// by the keyboard shortcut (the live transcript) and by the menu (the
+    /// snapshot, taken again).
+    func test_wordsArrivingInsideAFinishedSelectionJoinIt() async throws {
+        let h = MacTimelineHarness(size: CGSize(width: 800, height: 600))
+        var items = h.texts(3)
+        func note(_ voiceNote: VoiceNoteTranscript) -> TimelineItem {
+            TimelineItem(id: "2", sender: "@me:s", timestamp: items[1].timestamp,
+                         kind: .file(url: nil, filename: "voice.m4a", caption: nil, sizeBytes: nil, expired: false),
+                         isOwn: true, sendState: .sent, voiceNote: voiceNote)
+        }
+        items[1] = note(.transcribing)
+        try await h.start(with: items)
+        XCTAssertEqual(h.selection.orderedIDs, ["1", "2", "3"])
+
+        XCTAssertTrue(h.selection.beginCrossMessage(anchorID: "1", charIndex: 0))
+        let below = try XCTUnwrap(Self.crossSelectionTarget("3", in: h.controller.view))
+        h.selection.hitTester = { _, _ in below }
+        h.selection.extend(toWindowPoint: NSPoint(x: below.frameInWindow.maxX + 400, y: below.frameInWindow.midY),
+                           window: h.window)
+        h.selection.finish()
+        XCTAssertEqual(h.selection.finishedTranscript?.text.contains("[File: voice.m4a]"), true)
+
+        items[1] = note(.words("spoken words in the note"))
+        try await h.emit(items)
+        XCTAssertEqual(h.selection.orderedIDs, ["1", "2:voice", "2", "3"])
+        XCTAssertTrue(h.selection.hasSelection)
+        try await waitUntil { Self.crossSelectionTarget("2:voice", in: h.controller.view) != nil }
+        let spans = h.selection.selectedSpans()
+        XCTAssertEqual(spans.map(\.id), ["1", "2:voice", "2", "3"])
+        XCTAssertEqual(spans[1].text, "spoken words in the note")
+        try await waitUntil {
+            h.selection.finishedTranscript?.text.contains("Me: [Voice note] spoken words in the note\n") == true
+        }
+        XCTAssertEqual(h.selection.finishedTranscript?.messageCount, 3)
+        h.selection.clear()
+    }
+
+    private static func crossSelectionTarget(_ id: String, in view: NSView) -> CrossSelectionTarget? {
+        if let target = view as? CrossSelectionTarget, target.selectionItemID == id { return target }
+        for subview in view.subviews {
+            if let found = crossSelectionTarget(id, in: subview) { return found }
+        }
+        return nil
+    }
 }
