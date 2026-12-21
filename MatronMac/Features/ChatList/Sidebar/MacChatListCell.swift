@@ -450,7 +450,7 @@ final class MacChatListCell: MacDrawnCellView {
                           lineHeight: Metrics.detailLineHeight)
         }
         for (badge, frame) in layout.badges {
-            draw(badge, in: frame, secondary: secondary)
+            draw(badge, in: frame, secondary: secondary, emphasized: emphasized)
         }
     }
 
@@ -511,11 +511,16 @@ final class MacChatListCell: MacDrawnCellView {
         context.restoreGState()
     }
 
-    private func draw(_ badge: Badge, in frame: NSRect, secondary: NSColor) {
+    private func draw(_ badge: Badge, in frame: NSRect, secondary: NSColor, emphasized: Bool) {
         switch badge {
         case .silenced:
             guard let image = Self.silencedImage else { return }
             Self.drawSymbol(image, color: secondary, in: frame)
+        case .new where emphasized:
+            // On the focused selection's fill a tint of the accent is the
+            // fill itself: a white pill, lettered in the selection colour.
+            drawPill(text: "New", textColor: .selectedContentBackgroundColor,
+                     fill: .alternateSelectedControlTextColor, icon: nil, in: frame)
         case .new:
             drawPill(text: "New", textColor: .matronAccentOnTint,
                      fill: NSColor.controlAccentColor.withAlphaComponent(0.15), icon: nil, in: frame)
