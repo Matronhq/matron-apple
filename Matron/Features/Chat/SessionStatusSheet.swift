@@ -244,7 +244,7 @@ struct SessionStatusSheet: View {
             Spacer()
             if let current = row.currentLabel {
                 Text(current)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .lineLimit(1)
             }
             Image(systemName: "chevron.right")
@@ -310,7 +310,7 @@ struct SessionStatusSheet: View {
                                 }
                             }
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)

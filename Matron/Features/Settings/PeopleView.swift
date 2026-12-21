@@ -37,7 +37,7 @@ struct PeopleView: View {
             Section("Contacts") {
                 if model.contacts.isEmpty {
                     Text(model.isLoading ? "Loading…" : PeopleText.noContacts)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 } else {
                     ForEach(model.contacts) { ContactRow(contact: $0) }
                 }
@@ -89,7 +89,7 @@ struct PeopleView: View {
         if model.federationOff {
             Section {
                 Text(ContactInviteError.federationOff.localizedDescription)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
         } else {
             Section {

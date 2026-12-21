@@ -92,7 +92,7 @@ struct QRScannerSurface: View {
             }
             Text("Or type the code instead — it's shown next to the QR.")
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .multilineTextAlignment(.center)
         }
         .padding(32)

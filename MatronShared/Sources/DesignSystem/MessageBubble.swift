@@ -104,6 +104,9 @@ public struct MessageBubble<Content: View>: View {
                     .fixedSize()
             }
         }
+        // Secondary text anywhere in the user's own bubble (the time, a
+        // file's size, a caption) takes the own-bubble ink.
+        .environment(\.matronOnOwnBubble, style == .me)
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         // matron-web bubble chrome: white for the bot, light cyan for

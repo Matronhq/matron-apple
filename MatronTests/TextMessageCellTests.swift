@@ -106,6 +106,16 @@ final class TextMessageCellTests: XCTestCase {
         XCTAssertEqual((cell.segmentViewsForTesting[2] as? UITextView)?.text, "Again.\n\u{FFFC}\nDone.")
     }
 
+    func test_ownRow_blockQuoteTakesTheOwnBubbleInk() {
+        func quoteInk(own: Bool) -> UIColor? {
+            let text = cell(content("> quoted", own: own)).bodyViewForTesting.attributedText!
+            let at = (text.string as NSString).range(of: "quoted").location
+            return text.attribute(.foregroundColor, at: at, effectiveRange: nil) as? UIColor
+        }
+        XCTAssertEqual(quoteInk(own: true), .matronTextSecondaryOnOwnBubble)
+        XCTAssertEqual(quoteInk(own: false), .secondaryLabel)
+    }
+
     func test_ownSendingRow_dimsTheBubble_andShowsTheSendState() {
         let cell = cell(content("On my way", own: true, state: .sending))
         // `UIView.alpha` bridges to `CALayer.opacity` (`Float`, 32-bit), so

@@ -69,6 +69,12 @@ public extension Color {
         light: (96, 91, 83), dark: (174, 169, 162),
         iPhoneDark: MatronDarkSurface.secondaryLabel)     // #605b53 / #aea9a2
 
+    /// Secondary ink on the user's own bubble (a time, a file size). On
+    /// iPhone in dark the secondary label is 4.2:1 on that blue; this is a
+    /// step lighter, 4.8:1.
+    static let matronTextSecondaryOnOwnBubble = adaptive(
+        light: (107, 101, 92), dark: (163, 158, 149), iPhoneDark: (176, 174, 179))
+
     /// A plain `List` row's background: the page colour, so rows sit flush
     /// with the header and section headers around them. A plain row with
     /// swipe actions otherwise draws the system's own cell colour, which
@@ -119,6 +125,19 @@ public struct MatronTimelineBackground: View {
 /// UIKit twins of the bubble palette for the UIKit chat timeline — the same
 /// components as the `Color` statics above (`TextMessageCellTests` pins it).
 public extension UIColor {
+    /// `Color.matronTextSecondary` for UIKit: the palette's ink in light,
+    /// the soft dark palette's secondary label in dark.
+    static let matronTextSecondary = matronAdaptive(
+        light: (107, 101, 92),
+        dark: (CGFloat(MatronDarkSurface.secondaryLabel.0), CGFloat(MatronDarkSurface.secondaryLabel.1),
+               CGFloat(MatronDarkSurface.secondaryLabel.2)))
+    /// Secondary text on the user's own bubble. Dark: a step lighter than
+    /// the secondary label, which is 4.2:1 on that blue; this is 4.7:1.
+    static let matronTextSecondaryOnOwnBubble = matronAdaptive(light: (107, 101, 92), dark: (176, 174, 179))
+    /// A chip's label, on the chip's own fill, which darkens (light) or
+    /// lightens (dark) the ground: on the user's own bubble the secondary
+    /// label was 4.3:1 and 3.4:1 there. This is 4.6:1 or more.
+    static let matronChipText = matronAdaptive(light: (96, 91, 83), dark: (192, 190, 195))
     static let matronBubbleBot = matronAdaptive(light: (255, 255, 255), dark: MatronDarkSurface.cardCG)
     static let matronBubbleMe = matronAdaptive(light: (196, 245, 251), dark: MatronDarkSurface.ownBubbleCG)
     /// `rgb(18,16,14 / 0.08)` — warm near-black at 8%.
@@ -143,6 +162,10 @@ public extension NSColor {
     static let matronTextSecondary = named("matronTextSecondary", light: (107, 101, 92), dark: (163, 158, 149))
     static let matronTextSecondaryOnSelected = named("matronTextSecondaryOnSelected",
                                                      light: (96, 91, 83), dark: (174, 169, 162))
+    /// A chip's label, on the chip's own fill: that fill darkens (light)
+    /// or lightens (dark) the ground, most of all on the user's own bubble,
+    /// where the secondary ink was 4.0:1 and 3.4:1. This is 4.6:1 there.
+    static let matronChipText = named("matronChipText", light: (96, 91, 83), dark: (190, 186, 180))
 
     private static func named(_ name: String, light: (CGFloat, CGFloat, CGFloat),
                               dark: (CGFloat, CGFloat, CGFloat)) -> NSColor {
@@ -175,24 +198,31 @@ public extension Color {
 #endif
 
 /// Secondary text: `.foregroundStyle(.matronSecondary)` where the system's
-/// `.secondary` would go. On the Mac it is `matronTextSecondary`, which
-/// keeps 4.5:1 on Matron's surfaces where the system colour (black at 50%
-/// in light) is under 4:1. On a selected row's accent fill, or any other
-/// prominent background, it stays the system's style, which turns light
-/// there. iPhone and iPad keep the system colour.
+/// `.secondary` would go. It is `matronTextSecondary`, which keeps 4.5:1 on
+/// Matron's surfaces where the system colour in light (black at 50% on the
+/// Mac, a 60% grey on iPhone) is under 4:1. On a selected row's accent
+/// fill, or any other prominent background, it stays the system's style,
+/// which turns light there; in the user's own bubble it is the own-bubble
+/// ink.
 public struct MatronSecondaryStyle: ShapeStyle {
     public init() {}
 
     public func resolve(in environment: EnvironmentValues) -> some ShapeStyle {
-        #if os(macOS)
         if environment.backgroundProminence == .increased {
             return AnyShapeStyle(HierarchicalShapeStyle.secondary)
         }
+        if environment.matronOnOwnBubble {
+            return AnyShapeStyle(Color.matronTextSecondaryOnOwnBubble)
+        }
         return AnyShapeStyle(Color.matronTextSecondary)
-        #else
-        return AnyShapeStyle(HierarchicalShapeStyle.secondary)
-        #endif
     }
+}
+
+public extension EnvironmentValues {
+    /// True inside the user's own message bubble, whose blue leaves the
+    /// secondary ink less room than the other surfaces: `matronSecondary`
+    /// resolves to `matronTextSecondaryOnOwnBubble` there.
+    @Entry var matronOnOwnBubble: Bool = false
 }
 
 public extension ShapeStyle where Self == MatronSecondaryStyle {
@@ -203,13 +233,7 @@ public extension Color {
     /// `matronSecondary` as a `Color`, for the places that need one (a
     /// ternary with another colour). It cannot follow a prominent
     /// background: prefer the style.
-    static var matronSecondaryLabel: Color {
-        #if os(macOS)
-        .matronTextSecondary
-        #else
-        .secondary
-        #endif
-    }
+    static var matronSecondaryLabel: Color { .matronTextSecondary }
 }
 
 /// WCAG contrast maths for the palette's computed inks, in 0–255 sRGB.

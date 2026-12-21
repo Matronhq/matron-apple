@@ -435,7 +435,7 @@ struct SplitNavColumn: View {
             .frame(width: SplitShellRule.navColumnWidth - 12, height: 56)
             .background(selected ? Color.accentColor.opacity(0.18) : Color.clear,
                         in: RoundedRectangle(cornerRadius: 8))
-            .foregroundStyle(selected ? Color.accentColor : Color.secondary)
+            .foregroundStyle(selected ? Color.accentColor : Color.matronSecondaryLabel)
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)

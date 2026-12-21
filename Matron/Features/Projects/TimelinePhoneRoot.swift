@@ -88,7 +88,7 @@ struct TimelinePhoneRoot: View {
             ForEach(places, id: \.self) { place in
                 if place == Self.worthALookPlaces.first {
                     Text(TimelineFormat.worthALook)
-                        .font(.footnote.weight(.semibold)).tracking(0.8).foregroundStyle(.secondary)
+                        .font(.footnote.weight(.semibold)).tracking(0.8).foregroundStyle(.matronSecondary)
                         .padding(.top, 18).padding(.bottom, 6)
                         .accessibilityAddTraits(.isHeader)
                 } else if place != places.first {
@@ -124,7 +124,7 @@ struct TimelinePhoneRoot: View {
                     .accessibilityHidden(true)
                 Text(title).foregroundStyle(Color.primary)
                 Spacer(minLength: 8)
-                if let count { Text("\(count)").monospacedDigit().foregroundStyle(.secondary) }
+                if let count { Text("\(count)").monospacedDigit().foregroundStyle(.matronSecondary) }
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
                     .accessibilityHidden(true)
             }

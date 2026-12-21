@@ -64,12 +64,12 @@ struct VoiceDebugView: View {
             }
             Section("Tap a line to hear it") {
                 if lines.isEmpty {
-                    Text("No spoken lines in this conversation yet.").foregroundStyle(.secondary)
+                    Text("No spoken lines in this conversation yet.").foregroundStyle(.matronSecondary)
                 }
                 ForEach(lines) { line in
                     Button { speak(line.text) } label: {
                         VStack(alignment: .leading, spacing: 4) {
-                            Text(line.title).font(.footnote).foregroundStyle(.secondary)
+                            Text(line.title).font(.footnote).foregroundStyle(.matronSecondary)
                             Text(line.text)
                         }
                     }

@@ -15,7 +15,7 @@ struct NewChatDefaultsSection: View {
         Section {
             if store.isSupported == false {
                 Text(NewChatDefaults.unsupportedText)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             } else {
                 ForEach(NewChatDefaults.Key.allCases, id: \.self) { key in
                     row(key)
