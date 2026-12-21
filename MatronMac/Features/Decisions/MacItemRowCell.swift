@@ -682,7 +682,10 @@ final class MacItemRowCell: MacDrawnCellView {
             case .consent: color = secondary
             case .status(_, .needsYou): color = emphasized ? selected : .systemOrange
             case .status(_, .notice): color = secondary
-            default: color = tertiary
+            // The number, the origin, the comment count and the other
+            // captions are information: the secondary ink, not the
+            // tertiary one (under 2:1 in light).
+            default: color = secondary
             }
             drawCaption(part.part, in: part.frame, color: color)
         }

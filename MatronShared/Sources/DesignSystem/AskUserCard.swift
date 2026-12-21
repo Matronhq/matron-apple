@@ -203,7 +203,7 @@ public struct AskUserCard: View {
         CompactCardRow(line: event.compactLine, timestamp: timestamp, expanded: $expanded) {
             if isAnswered {
                 Text(answerSummary.map { splitLeadingGlyph($0).text } ?? "Answered")
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.matronSecondary)
             } else if !isExpired, case .choice(let options, _) = event.kind {
                 // On the line, beside the buttons it is about: a failed tap
                 // must not look like a no-op on a folded row.

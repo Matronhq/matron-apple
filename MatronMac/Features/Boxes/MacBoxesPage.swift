@@ -243,7 +243,7 @@ struct MacBoxesPage: View {
             if let date = row.readingDate {
                 Text("as of \(BoxAllowances.ageText(since: date))")
                     .font(.caption2)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.matronSecondary)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)

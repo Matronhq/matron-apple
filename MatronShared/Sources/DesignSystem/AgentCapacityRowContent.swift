@@ -47,13 +47,13 @@ public struct AgentCapacityRowContent: View {
                 if let age = freshness.ageText(now: fixedNow ?? Date()) {
                     Text(age)
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.matronSecondary)
                 }
             }
         } else if pending {
             Text("Checking…")
                 .font(.caption)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.matronSecondary)
         }
     }
 

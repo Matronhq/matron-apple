@@ -430,7 +430,7 @@ struct MacAgentPickerRow: View {
                    let age = freshness.ageText(now: fixedNow ?? Date()) {
                     Text(age)
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.matronSecondary)
                 }
             }
             .frame(maxWidth: .infinity, alignment: .leading)
@@ -513,7 +513,7 @@ struct MacAgentPickerRow: View {
                     Text(countdown)
                         .font(.caption2)
                         .monospacedDigit()
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.matronSecondary)
                 }
             } else {
                 Text(placeholderText).foregroundStyle(.tertiary)

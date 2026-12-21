@@ -184,9 +184,9 @@ extension ItemRow {
         if let source = item.integrationSource {
             Label(source.fromLabel, systemImage: IntegrationIdentities.symbol)
                 .labelStyle(.tightCaption)
-                .font(.caption2).foregroundStyle(.tertiary).lineLimit(1).shortensFirstOnPhone()
+                .font(.caption2).foregroundStyle(.matronSecondary).lineLimit(1).shortensFirstOnPhone()
         } else if let origin {
-            Text(origin).font(.caption2).foregroundStyle(.tertiary).lineLimit(1).shortensFirstOnPhone()
+            Text(origin).font(.caption2).foregroundStyle(.matronSecondary).lineLimit(1).shortensFirstOnPhone()
         }
     }
 
@@ -203,22 +203,22 @@ extension ItemRow {
         } else if item.needsUser {
             Text(verbatim: "Needs you").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
         } else if item.pendingOwner && item.state == .open {
-            Text(verbatim: Self.pendingOwnerLabel).font(.caption2).foregroundStyle(.tertiary)
+            Text(verbatim: Self.pendingOwnerLabel).font(.caption2).foregroundStyle(.matronSecondary)
         } else if item.state == .closed {
             // A `nil` resolution still gets a caption — "Closed"
             // — rather than showing nothing at all, which made
             // a closed item indistinguishable from an open one
             // with no badge (review, 2026-09-29).
             Text(closedCaption ?? item.resolution.map(ItemGlyph.label) ?? "Closed")
-                .font(.caption2).foregroundStyle(.tertiary)
+                .font(.caption2).foregroundStyle(.matronSecondary)
         } else if let closedCaption {
             // An answered item on the Done tab that is still open.
-            Text(closedCaption).font(.caption2).foregroundStyle(.tertiary)
+            Text(closedCaption).font(.caption2).foregroundStyle(.matronSecondary)
         } else if item.awaiting == .agent {
-            Text(verbatim: "With the agent").font(.caption2).foregroundStyle(.tertiary)
+            Text(verbatim: "With the agent").font(.caption2).foregroundStyle(.matronSecondary)
         }
         if item.commentCount > 0 { commentCountLabel }
-        Text(verbatim: "#\(item.num)").font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
+        Text(verbatim: "#\(item.num)").font(.caption2.monospacedDigit()).foregroundStyle(.matronSecondary)
             .keepsWholeOnPhone()
     }
 
@@ -229,7 +229,7 @@ extension ItemRow {
             Image(systemName: "bubble.left")
             Text(verbatim: String(item.commentCount))
         }
-        .font(.caption2).foregroundStyle(.tertiary)
+        .font(.caption2).foregroundStyle(.matronSecondary)
         .keepsWholeOnPhone()
     }
 
@@ -241,7 +241,7 @@ extension ItemRow {
     func missionChip(_ chip: String) -> some View {
         Label(chip, systemImage: MissionGlyph.symbol())
             .font(.caption2.monospacedDigit())
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(.matronSecondary)
             .frame(height: 13)
     }
     #endif

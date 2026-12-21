@@ -196,7 +196,7 @@ public struct MediaBrowserView: View {
                                     .lineLimit(1)
                                 Text(row.date, format: .relative(presentation: .named))
                                     .font(.caption2)
-                                    .foregroundStyle(.tertiary)
+                                    .foregroundStyle(.matronSecondary)
                             }
                             .frame(maxWidth: .infinity, alignment: .leading)
                         }
