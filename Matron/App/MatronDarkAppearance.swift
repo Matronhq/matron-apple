@@ -47,7 +47,10 @@ enum MatronDarkAppearance {
         typealias Getter = @convention(c) (AnyClass, Selector) -> UIColor
         let system = unsafeBitCast(method_getImplementation(method), to: Getter.self)(UIColor.self, selector)
         let color = UIColor { traits in
-            traits.userInterfaceStyle == .dark ? dark : (light ?? system).resolvedColor(with: traits)
+            if traits.userInterfaceStyle == .dark { return dark }
+            // Increase Contrast keeps the system's own, darker answer.
+            let base = traits.accessibilityContrast == .high ? system : (light ?? system)
+            return base.resolvedColor(with: traits)
         }
         let block: @convention(block) (AnyClass) -> UIColor = { _ in color }
         method_setImplementation(method, imp_implementationWithBlock(block))

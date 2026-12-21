@@ -534,7 +534,7 @@ public enum MarkdownAttributed {
         chipAttributes[trackerChipKey] = chip
         let size = (linkFont?.pointSize ?? renderStyle.baseFontSize) * 0.85
         chipAttributes[.font] = font(size: size, bold: false, italic: false, monospaced: false)
-        chipAttributes[.foregroundColor] = chip.isMismatch ? MarkdownPalette.error : MarkdownPalette.secondaryLabel
+        chipAttributes[.foregroundColor] = chip.isMismatch ? MarkdownPalette.error : MarkdownPalette.chipLabel
         chipAttributes[.backgroundColor] = chip.isMismatch ? MarkdownPalette.errorChipBackground : MarkdownPalette.chipBackground
         #if os(macOS)
         chipAttributes[.toolTip] = chip.hint

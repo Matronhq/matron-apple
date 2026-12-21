@@ -69,6 +69,12 @@ public extension Color {
         light: (96, 91, 83), dark: (174, 169, 162),
         iPhoneDark: MatronDarkSurface.secondaryLabel)     // #605b53 / #aea9a2
 
+    /// Secondary ink on the user's own bubble (a time, a file size). On
+    /// iPhone in dark the secondary label is 4.2:1 on that blue; this is a
+    /// step lighter, 4.8:1.
+    static let matronTextSecondaryOnOwnBubble = adaptive(
+        light: (107, 101, 92), dark: (163, 158, 149), iPhoneDark: (176, 174, 179))
+
     /// A plain `List` row's background: the page colour, so rows sit flush
     /// with the header and section headers around them. A plain row with
     /// swipe actions otherwise draws the system's own cell colour, which
@@ -128,6 +134,10 @@ public extension UIColor {
     /// Secondary text on the user's own bubble. Dark: a step lighter than
     /// the secondary label, which is 4.2:1 on that blue; this is 4.7:1.
     static let matronTextSecondaryOnOwnBubble = matronAdaptive(light: (107, 101, 92), dark: (176, 174, 179))
+    /// A chip's label, on the chip's own fill, which darkens (light) or
+    /// lightens (dark) the ground: on the user's own bubble the secondary
+    /// label was 4.3:1 and 3.4:1 there. This is 4.6:1 or more.
+    static let matronChipText = matronAdaptive(light: (96, 91, 83), dark: (192, 190, 195))
     static let matronBubbleBot = matronAdaptive(light: (255, 255, 255), dark: MatronDarkSurface.cardCG)
     static let matronBubbleMe = matronAdaptive(light: (196, 245, 251), dark: MatronDarkSurface.ownBubbleCG)
     /// `rgb(18,16,14 / 0.08)` — warm near-black at 8%.
@@ -152,6 +162,10 @@ public extension NSColor {
     static let matronTextSecondary = named("matronTextSecondary", light: (107, 101, 92), dark: (163, 158, 149))
     static let matronTextSecondaryOnSelected = named("matronTextSecondaryOnSelected",
                                                      light: (96, 91, 83), dark: (174, 169, 162))
+    /// A chip's label, on the chip's own fill: that fill darkens (light)
+    /// or lightens (dark) the ground, most of all on the user's own bubble,
+    /// where the secondary ink was 4.0:1 and 3.4:1. This is 4.6:1 there.
+    static let matronChipText = named("matronChipText", light: (96, 91, 83), dark: (190, 186, 180))
 
     private static func named(_ name: String, light: (CGFloat, CGFloat, CGFloat),
                               dark: (CGFloat, CGFloat, CGFloat)) -> NSColor {
