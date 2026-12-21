@@ -45,7 +45,7 @@ struct MacMissionBoardView: View {
             .accessibilityAddTraits(.isHeader)
             let items = board.items(in: column)
             if items.isEmpty {
-                Text(column == .done && board.isDoneLoading ? "Loading…" : emptyText(column)).font(.system(size: 14)).foregroundStyle(.tertiary)
+                Text(column == .done && board.isDoneLoading ? "Loading…" : emptyText(column)).font(.system(size: 14)).foregroundStyle(.matronSecondary)
                     .padding(.vertical, 6)
             }
             ForEach(items) { item in

@@ -1031,9 +1031,9 @@ public struct ItemDetailView: View {
                 .accessibilityLabel(accessibility)
                 .accessibilityHint(hint)
         } else {
-            // Nothing to open: drawn a step lighter, so it doesn't read as
-            // a link.
-            label.foregroundStyle(.tertiary)
+            // Nothing to open: no button, so no pointer or hint. The same
+            // ink as an openable one: a lighter one was under 2:1.
+            label.foregroundStyle(.matronSecondary)
                 .accessibilityElement(children: .ignore).accessibilityLabel(accessibility)
         }
     }
@@ -1209,11 +1209,11 @@ public struct ItemDetailView: View {
                     .accessibilityLabel("Conversation: \(conversation.title)")
                     .accessibilityHint("Opens the conversation")
                 } else {
-                    title.foregroundStyle(.tertiary)
+                    title.foregroundStyle(.matronSecondary)
                         .accessibilityLabel("Conversation: \(conversation.title), not on this device yet")
                 }
             }
-            Text("· \(relativeDate(date))").font(ItemTypography.captionDetailFont).foregroundStyle(.tertiary)
+            Text("· \(relativeDate(date))").font(ItemTypography.captionDetailFont).foregroundStyle(.matronSecondary)
                 .lineLimit(1).layoutPriority(1)
         }
     }
@@ -1310,9 +1310,9 @@ public struct ItemDetailView: View {
                 if let transcript = a.transcript, !transcript.isEmpty {
                     Text(transcript).font(.system(size: bodySize)).lineSpacing(ItemTypography.lineSpacing).foregroundStyle(.matronSecondary)
                 } else if a.transcriptionFailed {
-                    Text("Couldn’t transcribe — tap to listen").font(.subheadline).foregroundStyle(.tertiary).italic()
+                    Text("Couldn’t transcribe — tap to listen").font(.subheadline).foregroundStyle(.matronSecondary).italic()
                 } else {
-                    Text("Transcribing…").font(.subheadline).foregroundStyle(.tertiary).italic()
+                    Text("Transcribing…").font(.subheadline).foregroundStyle(.matronSecondary).italic()
                 }
             }
         } else {

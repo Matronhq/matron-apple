@@ -126,7 +126,7 @@ public struct OwnRequestDetail: View {
                             .fixedSize(horizontal: false, vertical: true)
                         Text(answer.date, format: .dateTime.hour().minute())
                             .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.matronSecondary)
                     }
                     .padding(10)
                     .frame(maxWidth: .infinity, alignment: .leading)

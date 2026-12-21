@@ -168,7 +168,7 @@ struct IntegrationRow: View {
                 if !integration.isRemoved {
                     Text(verbatim: integration.scopeSummary).font(.caption).foregroundStyle(.matronSecondary)
                 }
-                Text(verbatim: Self.activity(integration)).font(.caption).foregroundStyle(.tertiary)
+                Text(verbatim: Self.activity(integration)).font(.caption).foregroundStyle(.matronSecondary)
             }
         }
         .padding(.vertical, 2)
@@ -548,7 +548,7 @@ struct IntegrationChangesView: View {
                         Text(verbatim: detail).font(.caption).foregroundStyle(.matronSecondary)
                     }
                     Text(verbatim: "From \(change.actor) · " + IntegrationRow.relative(change.at))
-                        .font(.caption).foregroundStyle(.tertiary)
+                        .font(.caption).foregroundStyle(.matronSecondary)
                 }
             }
         }

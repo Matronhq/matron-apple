@@ -340,7 +340,7 @@ struct MacMissionConversationsCard: View {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 MacMissionSectionLabel("Conversations")
                 Text(ProjectsFormat.conversationsSummary(groups).uppercased())
-                    .font(.system(size: 12)).tracking(0.6).foregroundStyle(.tertiary)
+                    .font(.system(size: 12)).tracking(0.6).foregroundStyle(.matronSecondary)
             }
             if groups.onItNow.isEmpty && groups.earlier.isEmpty {
                 Text("No conversations yet.").font(.system(size: 15)).foregroundStyle(.matronSecondary)

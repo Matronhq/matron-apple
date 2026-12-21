@@ -69,7 +69,7 @@ public struct MissionCardView: View {
                 Text(MissionsDashboardFormat.statusPreviewText(status)).font(.subheadline).lineLimit(4)
                 if let byline = MissionsDashboardFormat.statusByline(updatedAt: card.mission.statusUpdatedAt,
                                                                      by: card.mission.statusBy, contributor: card.mission.statusContributor, now: now) {
-                    Text(byline).font(.caption2).foregroundStyle(.tertiary)
+                    Text(byline).font(.caption2).foregroundStyle(.matronSecondary)
                 }
             }
         }
@@ -84,7 +84,7 @@ public struct MissionCardView: View {
                     Text(step.title).font(.subheadline).lineLimit(1)
                     Spacer(minLength: 6)
                     Text(MissionsDashboardFormat.relative(step.createdAt, now: now))
-                        .font(.caption2).foregroundStyle(.tertiary).fixedSize()
+                        .font(.caption2).foregroundStyle(.matronSecondary).fixedSize()
                 }
                 if !step.body.isEmpty {
                     Text(step.body.replacingOccurrences(of: "\n", with: " "))
@@ -92,7 +92,7 @@ public struct MissionCardView: View {
                 }
             }
         } else {
-            Text("No milestones yet").font(.subheadline).foregroundStyle(.tertiary)
+            Text("No milestones yet").font(.subheadline).foregroundStyle(.matronSecondary)
         }
     }
 

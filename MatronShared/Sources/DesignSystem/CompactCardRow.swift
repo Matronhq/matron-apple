@@ -57,7 +57,7 @@ public struct CompactCardRow<Trailing: View, Detail: View>: View {
                 if let timestamp {
                     Text(timestamp, format: .dateTime.hour().minute())
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.matronSecondary)
                 }
             }
 
@@ -84,7 +84,7 @@ public struct CompactCardRow<Trailing: View, Detail: View>: View {
                 // The outcome is what the line is for: the summary gives way.
                 Text("· \(status)")
                     .font(.caption)
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.matronSecondary)
                     .lineLimit(1)
                     .fixedSize()
             }

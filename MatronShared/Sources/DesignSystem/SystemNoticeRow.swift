@@ -42,7 +42,7 @@ public struct SystemNoticeRow: View {
                     if let timestamp {
                         Text(timestamp, format: .dateTime.hour().minute())
                             .font(.caption2)
-                            .foregroundStyle(.tertiary)
+                            .foregroundStyle(.matronSecondary)
                     }
                 }
                 .contentShape(Rectangle())

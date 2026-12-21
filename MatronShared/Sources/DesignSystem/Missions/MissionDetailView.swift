@@ -244,7 +244,7 @@ public struct MissionDetailView: View {
                         .font(.subheadline).foregroundStyle(.matronSecondary).lineLimit(2)
                 }
                 HStack(spacing: 8) {
-                    RelativeMinuteTimeView(milestone.createdAt).font(.caption2).foregroundStyle(.tertiary)
+                    RelativeMinuteTimeView(milestone.createdAt).font(.caption2).foregroundStyle(.matronSecondary)
                     // Posted by another person the mission is shared with.
                     if let contributor = milestone.contributor {
                         Text(contributor.byline).font(.caption2).foregroundStyle(.matronSecondary)

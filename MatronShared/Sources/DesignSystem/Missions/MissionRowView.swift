@@ -42,6 +42,6 @@ public struct MissionRowView: View {
         Group {
             if let now { Text(RelativeMinuteTimeView.format(row.lastActivity, now: now)) } else { RelativeMinuteTimeView(row.lastActivity) }
         }
-        .font(.caption.monospacedDigit()).foregroundStyle(.tertiary).fixedSize()
+        .font(.caption.monospacedDigit()).foregroundStyle(.matronSecondary).fixedSize()
     }
 }

@@ -324,7 +324,7 @@ public struct MemoryEditorView: View {
             }
         case .preview:
             if draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text("No notes").foregroundStyle(.tertiary)
+                Text("No notes").foregroundStyle(.matronSecondary)
             } else {
                 MarkdownText(draft.body, cacheParsed: false)
                     .frame(maxWidth: .infinity, alignment: .leading)
