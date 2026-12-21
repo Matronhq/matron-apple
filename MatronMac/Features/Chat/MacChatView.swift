@@ -1725,9 +1725,11 @@ struct DropHereOverlay: View {
                     .font(.system(size: 42, weight: .light))
                 Text("Drop here to add")
                     .font(.title3.weight(.semibold))
+                // The system's secondary here: a quieter shade of the
+                // accent the stack sets, not the palette's grey ink.
                 Text(subtitle)
                     .font(.callout)
-                    .foregroundStyle(.matronSecondary)
+                    .foregroundStyle(.secondary)
             }
             .foregroundStyle(Color.matronAccent)
         }
