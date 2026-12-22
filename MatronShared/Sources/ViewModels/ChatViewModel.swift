@@ -371,6 +371,9 @@ public final class ChatViewModel {
         }
         if let seq = parkedSeq {
             pendingChatSearchFocusSeq = nil
+            // The quiet view may have been turned on after the jump was
+            // parked (the Coordinator starting quiet): check the fold again.
+            if let owner = focusOwner { revealIfFolded(seq: seq, owner: owner, landing: true) }
             Task { @MainActor [weak self] in await self?.focus(seq: seq) }
         }
     }
@@ -449,14 +452,11 @@ public final class ChatViewModel {
     /// also re-bucket without going through `applySnapshot`. Single
     /// pass — filter + bucket + first/last extraction in one walk so
     /// we don't traverse `items` four times.
-    /// The quiet view (the Coordinator's default): the user's messages, the
-    /// replies to them and the cards that need them, with every run of
-    /// other rows folded into one row (`QuietTimeline`). The view sets it;
-    /// a change rebuilds the rows.
-    /// The `UserDefaults` key both apps keep the Coordinator's quiet-view
-    /// choice under; quiet is the default.
-    public static let coordinatorQuietViewKey = "coordinator.quietView"
-
+    /// The quiet view (where the Coordinator starts in the Quiet display
+    /// mode): the user's messages, the replies to them and the cards that
+    /// need them, with every run of other rows folded into one row
+    /// (`QuietTimeline`). The view sets it from
+    /// `UserSettingsStore.coordinatorStartsQuiet`; a change rebuilds the rows.
     public var quietView: Bool = false {
         didSet {
             guard quietView != oldValue else { return }
@@ -468,12 +468,51 @@ public final class ChatViewModel {
     /// switches to Everything first (`focusOrPark`).
     @ObservationIgnored private var quietHiddenIDs: Set<String> = []
 
-    /// Leaves the quiet view through the saved choice, so the Quiet switch
-    /// on either app shows Everything too and reapplying it later doesn't
-    /// fold the row the user was taken to.
-    private func showEverything() {
-        UserDefaults.standard.set(false, forKey: Self.coordinatorQuietViewKey)
+    /// Leaves the quiet view for a jump that needs a folded or unloaded
+    /// row, and remembers it (`leftQuietForJump`), so the chat coming back
+    /// (from the milestone it opened, say) does not fold that row again.
+    /// Nothing is saved: a new display mode, or a new launch, starts from
+    /// the mode again.
+    private func showEverything(marking: Bool = true) {
         quietView = false
+        // Unmarked (a parked jump), the background events stay shown until
+        // the Coordinator next starts its quiet view; folding them under
+        // someone reading search results would be the bigger surprise.
+        if marking { markQuietJump() }
+    }
+
+    /// Whether a jump left the quiet view, or landed while it was off and
+    /// must not be folded by it coming on: `startQuietView` then keeps
+    /// everything shown until the display mode changes.
+    public private(set) var leftQuietForJump = false
+    /// The display mode revision (`UserSettingsStore.displayModeRevision`)
+    /// the jump happened under, and the one the view last started from.
+    private var quietJumpRevision: Int?
+    private var quietStartRevision = 0
+
+    /// Before the Coordinator has started its quiet view the revision isn't
+    /// known: the jump then belongs to whichever mode it next starts in.
+    private func markQuietJump() {
+        leftQuietForJump = true
+        quietJumpRevision = hasStartedQuietView ? quietStartRevision : nil
+    }
+    private var hasStartedQuietView = false
+
+    /// Where the Coordinator chat starts: the quiet view when the display
+    /// mode says so (`startsQuiet`), unless a jump showed everything under
+    /// this same mode (`revision`); a new mode, here or from another
+    /// device, starts from the mode again.
+    public func startQuietView(_ startsQuiet: Bool, revision: Int) {
+        quietStartRevision = revision
+        hasStartedQuietView = true
+        if leftQuietForJump, quietJumpRevision == nil || quietJumpRevision == revision {
+            quietJumpRevision = revision
+            quietView = false
+            return
+        }
+        leftQuietForJump = false
+        quietJumpRevision = nil
+        quietView = startsQuiet
     }
 
     private func applyDerivedRecompute() {
@@ -1440,19 +1479,33 @@ public final class ChatViewModel {
         // is always folded; a search match not loaded yet (or parked before
         // the first snapshot) may be. A loaded row that no view draws (an
         // item card's text mirror) leaves the view as it is.
-        if quietView {
-            let id = String(seq)
-            let notLoaded = !hasReceivedFirstSnapshot || !items.contains { $0.id == id }
-            if owner == .milestone || quietHiddenIDs.contains(id) || (owner == .search && notLoaded) {
-                showEverything()
-            }
-        }
         focusOwner = owner
         if hasReceivedFirstSnapshot, observationTask != nil {
+            revealIfFolded(seq: seq, owner: owner, landing: true)
             pendingChatSearchFocusSeq = nil
             await focus(seq: seq)
         } else {
+            // Parked: reveal now if the quiet view would hide the target,
+            // but mark the jump only when it lands (a dismissed search
+            // never does).
+            revealIfFolded(seq: seq, owner: owner, landing: false)
             pendingChatSearchFocusSeq = seq
+        }
+    }
+
+    /// Leaves the quiet view when `seq` is folded away in it (or may be, not
+    /// loaded yet), so a jump lands on it.
+    private func revealIfFolded(seq: Int64, owner: FocusOwner, landing: Bool) {
+        guard quietView else {
+            // Landing while the quiet view is off (before the Coordinator
+            // started it): it must not fold the target when it comes on.
+            if landing, owner == .milestone || owner == .search { markQuietJump() }
+            return
+        }
+        let id = String(seq)
+        let notLoaded = !hasReceivedFirstSnapshot || !items.contains { $0.id == id }
+        if owner == .milestone || quietHiddenIDs.contains(id) || (owner == .search && notLoaded) {
+            showEverything(marking: landing)
         }
     }
 

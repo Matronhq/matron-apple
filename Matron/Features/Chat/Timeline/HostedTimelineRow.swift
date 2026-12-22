@@ -19,6 +19,9 @@ struct ChatTimelineActions {
     /// A markdown file tapped (`MarkdownPreview.isPreviewable`) → the
     /// chat's markdown preview sheet. `nil` keeps today's download path.
     var previewMarkdown: ((MarkdownPreviewRequest) -> Void)? = nil
+    /// Reply with a quote: a text row, and the passage selected in it
+    /// (`nil` quotes the whole message). `nil` offers no Reply.
+    var quote: ((TextRowContent, String?) -> Void)? = nil
 
     static var inert: ChatTimelineActions {
         ChatTimelineActions(openSubChat: { _ in }, openSpawnRoom: nil, openItem: nil, openMission: nil,

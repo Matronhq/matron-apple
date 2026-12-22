@@ -49,6 +49,13 @@ struct MacComposerTextEditor: NSViewRepresentable {
     /// The tallest the caller lets the editor grow before it scrolls. The
     /// vertical scroll bar shows only past it (see `Coordinator.reportHeight`).
     var maxVisibleHeight: CGFloat = .greatestFiniteMagnitude
+    /// Esc: `true` when the caller used the key (the chat composer drops its
+    /// newest quote chip); `false` lets AppKit have it.
+    var onCancel: () -> Bool = { false }
+    /// `true` while something asks for the caret here (a Reply just added a
+    /// quote); `onFocusTaken` says it has been placed.
+    var wantsFocus = false
+    var onFocusTaken: () -> Void = {}
 
     /// Matches the `.padding(8)` the SwiftUI field carried, so the swap
     /// doesn't move the text. `MacComposerField.singleLineHeight`
@@ -134,6 +141,22 @@ struct MacComposerTextEditor: NSViewRepresentable {
         textView.attachablePasteboardTypes = onAttachablePasteboardTypes
         textView.focusChanged = onFocusChange
         textView.isChatComposer = isChatComposer
+        if wantsFocus, !context.coordinator.focusPending {
+            context.coordinator.focusPending = true
+            let taken = onFocusTaken
+            DispatchQueue.main.async { [weak coordinator = context.coordinator] in
+                coordinator?.focusPending = false
+                guard let window = textView.window else { return }
+                // Already typing here: the caret (and any input method's
+                // composition) stays where it is.
+                if window.firstResponder !== textView {
+                    window.makeFirstResponder(textView)
+                    // At the end of any draft, ready to type the answer.
+                    textView.setSelectedRange(NSRange(location: (textView.string as NSString).length, length: 0))
+                }
+                taken()
+            }
+        }
         if textView.string != text {
             // An external write (post-send clear, draft restore, history
             // recall, palette completion) replaces the text behind the undo
@@ -153,6 +176,8 @@ struct MacComposerTextEditor: NSViewRepresentable {
     @MainActor
     final class Coordinator: NSObject, NSTextViewDelegate {
         var parent: MacComposerTextEditor
+        /// A caret placement is on its way (`wantsFocus`).
+        var focusPending = false
         var frameObserver: (any NSObjectProtocol)?
         private var lastReportedHeight: CGFloat = -1
 
@@ -191,6 +216,10 @@ struct MacComposerTextEditor: NSViewRepresentable {
                 return parent.onMoveUp()
             case #selector(NSResponder.moveDown(_:)):
                 return parent.onMoveDown()
+            case #selector(NSResponder.cancelOperation(_:)):
+                // An input method's composition takes Esc first.
+                if textView.hasMarkedText() { return false }
+                return parent.onCancel()
             default:
                 return false
             }

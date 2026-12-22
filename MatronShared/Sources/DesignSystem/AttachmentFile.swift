@@ -85,6 +85,12 @@ public struct AttachmentFile: View {
 
     static let posterSize = CGSize(width: 320, height: 180)
 
+    /// A file card's width in a chat (`TimelineItemView`): a video's poster
+    /// with its 8 pt margins, so a file, a recording and a video all draw
+    /// one size, whatever the file is called, as pictures already do
+    /// (`AttachmentImage.maxSide`). Narrower only when the column is.
+    public static let cardWidth: CGFloat = posterSize.width + 16
+
     public var body: some View {
         if !isExpired, playback?.isVideo == true {
             VStack(alignment: .leading, spacing: 0) {

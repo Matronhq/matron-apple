@@ -909,6 +909,11 @@ struct MacChatView: View {
             await viewModel.markAsRead()
         }
         .onDisappear {
+            // Leaving the chat drops a Reply's wish for the caret (made while
+            // a voice note had the field, say): it must not land on a later
+            // visit. Here, not in the composer, which a pane opening can
+            // remount without the chat being left.
+            composerVM.fieldFocusTaken()
             // Read state: flush what this chat saw.
             seenRows.end()
             // Drops the selection and its local click monitor with the
@@ -1266,7 +1271,12 @@ struct MacChatView: View {
                                                 openConversation: openConversationLink,
                                                 openPageLink: openPageLink,
                                                 trackerNumberLinks: trackerNumberLinks,
-                                                conversationLinkHost: conversationLinkHost)
+                                                conversationLinkHost: conversationLinkHost),
+            // No message bar in an integration's feed: nothing to reply in.
+            quote: isIntegrationFeed ? nil : { [composerVM, roomID = viewModel.roomID, ownName = session?.userID] content, passage in
+                guard let quote = ChatQuote.from(content, convoID: roomID, ownName: ownName, passage: passage) else { return }
+                composerVM.addQuote(quote)
+            }
         )
     }
 

@@ -238,6 +238,16 @@ struct MacComposerView: View {
     /// `mediaAvailable`, mirroring iOS `ComposerView`.
     private var composerBar: some View {
         VStack(spacing: 0) {
+            // Reply with a quote: the quotes this message will open with.
+            QuoteChipTray(quotes: viewModel.quotes, lineLimit: 2) { viewModel.removeQuote($0) }
+            if let notice = viewModel.quoteNotice {
+                Text(notice)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 4)
+            }
             // Above the input, so what's about to be sent sits next to the
             // words being written about it. Same shared tray as iOS.
             AttachmentTray(attachments: viewModel.stagedAttachments) { id in
@@ -342,7 +352,12 @@ struct MacComposerView: View {
                         voiceBus?.claim(voiceComposerID, window: (hostWindow ?? window).map(ObjectIdentifier.init))
                     }
                 },
-                isChatComposer: true
+                isChatComposer: true,
+                // Esc drops the newest quote chip, when there is one.
+                onCancel: { viewModel.removeLastQuote() },
+                // A Reply puts the caret here, ready for the answer.
+                wantsFocus: viewModel.wantsFieldFocus,
+                onFocusTaken: { viewModel.fieldFocusTaken() }
             )
                 // Any user edit exits history navigation. The VM guards
                 // its own recall writes so this doesn't fire falsely.
