@@ -94,6 +94,21 @@ final class MacSidePanelRuleTests: XCTestCase {
         XCTAssertNil(store.panel(for: "c1"), "the oldest untouched chat is the one dropped")
     }
 
+    /// Back onto an older Coordinator's place with Tasks open carries Tasks
+    /// to the live Coordinator. Closing it there is the user's own choice
+    /// and clears the memory; only a close the restore itself made keeps it.
+    func testOnlyACloseTheRestoreMadeKeepsThePanelMemory() {
+        XCTAssertFalse(MacSidePanel.historyClosedThePane(route: nil, writtenByShell: false, landedFromHistory: true),
+                       "the user closed carried-over Tasks on a history landing: recorded")
+        XCTAssertTrue(MacSidePanel.historyClosedThePane(route: nil, writtenByShell: true, landedFromHistory: true),
+                      "Back landed with no pane: memory kept")
+        XCTAssertFalse(MacSidePanel.historyClosedThePane(route: nil, writtenByShell: true, landedFromHistory: false),
+                       "a link landing that closes the pane: recorded")
+        XCTAssertFalse(MacSidePanel.historyClosedThePane(route: .items(path: []), writtenByShell: true,
+                                                         landedFromHistory: true),
+                       "a pane opening is never a close")
+    }
+
     /// A page's Markdown width doesn't count towards the chat cap.
     func testAPageWidthPushesNoChatOut() throws {
         let defaults = try freshDefaults()

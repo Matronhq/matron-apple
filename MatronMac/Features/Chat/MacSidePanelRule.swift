@@ -27,6 +27,14 @@ enum MacSidePanel {
     /// an empty slot (no pane carried in, no Markdown preview over it), and
     /// not on a Back/Forward landing, which shows the place exactly as
     /// history recorded it.
+    /// Whether a pane closing in a chat is Back/Forward's doing, which
+    /// keeps the chat's remembered panel: the restore itself closed it
+    /// (the shell wrote the route) on a history landing. A close the user
+    /// makes is recorded, even on a place Back restored.
+    static func historyClosedThePane(route: MacChatPaneRoute?, writtenByShell: Bool, landedFromHistory: Bool) -> Bool {
+        route == nil && writtenByShell && landedFromHistory
+    }
+
     static func reopensRememberedPanel(paneCarriedIn: Bool, previewOpen: Bool, landedFromHistory: Bool) -> Bool {
         !paneCarriedIn && !previewOpen && !landedFromHistory
     }
