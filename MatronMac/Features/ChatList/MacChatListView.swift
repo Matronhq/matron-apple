@@ -667,9 +667,11 @@ struct MacChatListView: View {
     private var coordinatorPageChrome: MacCoordinatorPageChrome? {
         guard Self.headerCarriesNavigation(nav: nav, timelineShown: timelineShown,
                                            columnVisibility: columnVisibility) else { return nil }
+        let onCoordinator = nav == .coordinator
         return MacCoordinatorPageChrome(navigation: navigationActions,
                                         newChat: { showingNewChat = true },
-                                        requestsChatVM: nav == .coordinator ? coordinatorPageRequestsVM() : nil)
+                                        requestsChatVM: onCoordinator ? coordinatorPageRequestsVM() : nil,
+                                        userSettings: onCoordinator ? coordinatorPageUserSettings() : nil)
     }
 
     /// The page's Coordinator chat for Your requests, while its column is
@@ -677,6 +679,12 @@ struct MacChatListView: View {
     private func coordinatorPageRequestsVM() -> ChatViewModel? {
         guard let id = mainChatOnScreen(), let deps, let session else { return nil }
         return chatCache(for: id).viewModels(for: id, deps: deps, session: session).0
+    }
+
+    /// The user's journal settings, for where the page's chat starts.
+    private func coordinatorPageUserSettings() -> UserSettingsStore? {
+        guard let deps, let session else { return nil }
+        return deps.userSettings(for: session)
     }
 
     /// The Coordinator id in this user's cached setting (nil signed out).
