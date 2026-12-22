@@ -11,6 +11,7 @@ public final class ApprovalKeysScreenModel {
     public static let title = "Approval keys"
     public static let intro = "An approval key lives in this device's secure hardware and signs dangerous actions after Face ID or Touch ID. A stolen password or session can't approve them."
     public static let pinningNote = "A protected box trusts only the keys pinned on it. Pin a key from the fingerprint its own device shows here, never from this list alone."
+    public static let passkeysNote = "A passkey lets a web browser approve step-up questions. It is a lower kind of key: it can't add keys, approve consent or change the account, and it only exists while an app key stands behind it."
 
     /// One key of the account, as a row.
     public struct KeyRow: Identifiable, Equatable {
@@ -22,6 +23,8 @@ public final class ApprovalKeysScreenModel {
         public let state: String?
         public var id: String { key.keyID }
         public var isLive: Bool { key.isLive }
+        /// A suspended passkey this device may keep (Confirm) or remove.
+        public var isSuspended: Bool { key.isLive && key.isSuspended }
     }
 
     /// The form in front of the screen.
@@ -155,7 +158,9 @@ public final class ApprovalKeysScreenModel {
     public var needsAttention: Bool {
         switch center.status {
         case .needsAttach, .revoked, .invalidated, .noDeviceKey, .noAccountKey: return true
-        default: return !(center.state?.requests.isEmpty ?? true) && center.canSign
+        default:
+            guard center.canSign else { return false }
+            return !requests.isEmpty || !attachRequests.isEmpty || passkeyRows.contains(where: \.isSuspended)
         }
     }
 
@@ -167,25 +172,67 @@ public final class ApprovalKeysScreenModel {
         (center.state?.requests ?? []).filter { $0.keyID != center.deviceKeyID }
     }
 
-    public var rows: [KeyRow] {
-        (center.state?.keys ?? []).map { key in
-            let how: String
+    /// Browsers waiting for one of the account's passkeys to move to them.
+    public var attachRequests: [ApprovalKeyAttachRequestDTO] { center.state?.attachRequests ?? [] }
+
+    /// "Asked from Chrome · Web browser · signed in 22 Dec 2026 at 10:02".
+    public func deviceLine(_ request: ApprovalKeyRequestDTO) -> String? {
+        request.device.map { "Asked from " + $0.line() }
+    }
+
+    /// What a passkey request would add: "Passkey for https://chat.example · synced".
+    public func passkeyLine(origin: String?, synced: Bool) -> String {
+        "Passkey for \(origin ?? "an unknown origin") · " + (synced ? "synced passkey" : "this device only")
+    }
+
+    /// The app keys, oldest first.
+    public var rows: [KeyRow] { keyRows(passkeys: false) }
+
+    /// The passkeys: a lower kind, listed after the app keys.
+    public var passkeyRows: [KeyRow] { keyRows(passkeys: true) }
+
+    /// Any kind other than an app key is listed with the passkeys, as a
+    /// lower kind.
+    private func keyRows(passkeys: Bool) -> [KeyRow] {
+        (center.state?.keys ?? []).filter { ($0.kind != .enclave) == passkeys }.map { key in
+            var how: String
             switch key.enrolledVia {
             case .password: how = "Added with password and code"
             case .device: how = "Approved from another device"
             case nil: how = "Added"
             }
+            if key.isPasskey {
+                how = passkeyLine(origin: key.origin, synced: key.synced)
+            }
             let state: String?
             if let revokedAt = key.revokedAt {
                 state = "Removed \(dateFormatter.string(from: revokedAt))"
+            } else if key.isSuspended {
+                state = "Suspended: its signature counter went backwards, which can mean it was copied. Keep it or remove it."
             } else if key.deviceID == nil {
-                state = "Not attached to a signed-in device"
+                state = key.isPasskey ? "Not attached to a browser sign-in" : "Not attached to a signed-in device"
             } else {
                 state = nil
             }
             return KeyRow(key: key, isThisDevice: key.keyID == center.deviceKeyID,
                           detail: "\(how) · \(dateFormatter.string(from: key.createdAt))", state: state)
         }
+    }
+
+    /// The confirmation's words for removing `key`. Removing the account's
+    /// last app key removes every passkey too, and says which.
+    public func removalMessage(_ key: ApprovalKeyDTO) -> String {
+        var message = "It will no longer approve anything, and can't be added back."
+        if !key.isPasskey {
+            message += " Boxes that pin it keep trusting it until their key file is changed."
+        }
+        let passkeys = center.passkeysRemoved(with: key)
+        if !passkeys.isEmpty {
+            let names = passkeys.map { "\($0.name.isEmpty ? "Passkey" : $0.name) (\(FingerprintFormat.grouped($0.fingerprint)))" }
+            message += "\n\nIt's the last app key on the account, so these passkeys are removed with it: "
+                + names.joined(separator: ", ") + "."
+        }
+        return message
     }
 
     // MARK: Actions
@@ -261,6 +308,15 @@ public final class ApprovalKeysScreenModel {
         await run { try await self.center.attach() }
     }
 
+    public func approve(_ request: ApprovalKeyAttachRequestDTO) async {
+        await run { try await self.center.approveAttach(request) }
+    }
+
+    /// Keeps a suspended passkey.
+    public func confirm(_ key: ApprovalKeyDTO) async {
+        await run { try await self.center.confirmPasskey(key) }
+    }
+
     @discardableResult
     private func run(_ work: @escaping () async throws -> Void) async -> Bool {
         guard !isBusy else { return false }
@@ -281,5 +337,13 @@ public final class ApprovalKeysScreenModel {
     private func clearSecrets() {
         password = ""
         code = ""
+    }
+}
+
+/// A fingerprint as both devices show it: "7734f909" → "7734 f909".
+public enum FingerprintFormat {
+    public static func grouped(_ fingerprint: String) -> String {
+        guard fingerprint.count == 8 else { return fingerprint }
+        return fingerprint.prefix(4) + " " + fingerprint.suffix(4)
     }
 }

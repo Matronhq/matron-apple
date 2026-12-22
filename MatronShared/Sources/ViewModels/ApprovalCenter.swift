@@ -378,24 +378,92 @@ public final class ApprovalCenter {
     }
 
     /// Approves another device's request, signing for the fingerprint the
-    /// user has compared.
+    /// user has compared. A passkey's request is signed over the subject
+    /// the journal published, and only when that subject says exactly what
+    /// the sheet shows.
     public func approve(_ request: ApprovalKeyRequestDTO) async throws {
-        guard let approval = try await sign(ApprovalRequest(
-            kind: .account, subject: ApprovalSubjects.enrolKey(keyID: request.keyID),
-            headline: "Add an approval key for \(request.name)",
-            detail: "Check that \(request.name) shows the fingerprint \(request.fingerprint). Once added, that device can approve dangerous actions."))
-        else { throw ApprovalError.noKeyOnThisDevice }
+        let asked = request.device.map { "Asked from \($0.line())." }
+        let approval: SignedApproval?
+        if request.isPasskey {
+            guard let subject = ApprovalSubjects.passkeyEnrolment(
+                published: request.subject, keyID: request.keyID, name: request.name,
+                origin: request.origin, rpID: request.rpID)
+            else { throw ApprovalError.subjectMismatch(Self.unreadableRequest) }
+            let storage = request.synced ? "A synced passkey: it can be copied to the browser's cloud account." : "A passkey kept on this device only."
+            approval = try await sign(ApprovalRequest(
+                kind: .account, subject: subject,
+                headline: "Add a passkey for \(request.name)",
+                detail: [asked, "For \(request.origin ?? "")", storage,
+                         "Check that the browser shows the fingerprint \(request.fingerprint). A passkey can approve step-up questions in that browser; it can't add keys or change the account."]
+                    .compactMap { $0 }.joined(separator: "\n")))
+        } else {
+            guard let subject = ApprovalSubjects.enclaveEnrolment(published: request.subject, keyID: request.keyID)
+            else { throw ApprovalError.subjectMismatch(Self.unreadableRequest) }
+            approval = try await sign(ApprovalRequest(
+                kind: .account, subject: subject,
+                headline: "Add an approval key for \(request.name)",
+                detail: [asked, "Check that \(request.name) shows the fingerprint \(request.fingerprint). Once added, that device can approve dangerous actions."]
+                    .compactMap { $0 }.joined(separator: "\n")))
+        }
+        guard let approval else { throw ApprovalError.noKeyOnThisDevice }
         _ = try await api.approveApprovalKeyRequest(id: request.id, approval: approval)
         await refresh()
+    }
+
+    static let unreadableRequest = "This request can't be shown exactly as it would be signed, so it can't be approved here. Update the app, or approve it on another device."
+
+    /// Lets a passkey move to the browser sign-in that asked for it. A
+    /// passkey can't move itself: its own signature proves the
+    /// authenticator was there, not what the person saw.
+    public func approveAttach(_ request: ApprovalKeyAttachRequestDTO) async throws {
+        guard state?.key(request.keyID).map({ $0.isPasskey && $0.isLive }) ?? false,
+              let subject = ApprovalSubjects.passkeyAttach(published: request.subject, keyID: request.keyID,
+                                                          device: request.device.id)
+        else { throw ApprovalError.subjectMismatch(Self.unreadableRequest) }
+        guard let approval = try await sign(ApprovalRequest(
+            kind: .account, subject: subject,
+            headline: "Use the passkey \(request.name) in a new sign-in",
+            detail: ["Asked from \(request.device.line()).",
+                     request.origin.map { "For \($0)" },
+                     "Passkey fingerprint \(request.fingerprint). Approve only if you just signed in there yourself."]
+                .compactMap { $0 }.joined(separator: "\n")))
+        else { throw ApprovalError.noKeyOnThisDevice }
+        _ = try await api.approveAttachRequest(id: request.id, approval: approval)
+        await refresh()
+    }
+
+    /// Lifts a suspended passkey's suspension: its counter went backwards,
+    /// and the user says that was them.
+    public func confirmPasskey(_ key: ApprovalKeyDTO) async throws {
+        guard key.isPasskey, key.isLive, key.isSuspended else { return }
+        guard let approval = try await sign(ApprovalRequest(
+            kind: .account, subject: ApprovalSubjects.confirmKey(keyID: key.keyID),
+            headline: "Keep the passkey \(key.name)",
+            detail: "Fingerprint \(key.fingerprint). Its signature counter went backwards, which can mean it was copied. Keep it only if you know why, for example you restored its device or security key. If not, remove it."))
+        else { throw ApprovalError.noKeyOnThisDevice }
+        try await api.confirmApprovalKey(keyID: key.keyID, approval: approval)
+        await refresh()
+    }
+
+    /// The passkeys removed with `key` (the account's last app key): every
+    /// passkey exists because an app key vouched for it.
+    public func passkeysRemoved(with key: ApprovalKeyDTO) -> [ApprovalKeyDTO] {
+        key.revokesPasskeys.compactMap { id in state?.key(id) ?? ApprovalKeyDTO(keyID: id, name: "", deviceID: nil, kind: .passkey) }
     }
 
     /// Removes a key with this device's signature. A removed key can never
     /// be added again; when it is this device's own, it is deleted.
     public func revoke(_ key: ApprovalKeyDTO) async throws {
+        var detail = "Fingerprint \(key.fingerprint). It will no longer be able to approve anything, and can't be added back."
+        let passkeys = passkeysRemoved(with: key)
+        if !passkeys.isEmpty {
+            detail += "\nIt's the last app key, so these passkeys are removed with it: "
+                + passkeys.map { "\($0.name.isEmpty ? "Passkey" : $0.name) (\($0.fingerprint))" }.joined(separator: ", ") + "."
+        }
         guard let approval = try await sign(ApprovalRequest(
             kind: .account, subject: ApprovalSubjects.revokeKey(keyID: key.keyID),
-            headline: "Remove the approval key \(key.name)",
-            detail: "Fingerprint \(key.fingerprint). It will no longer be able to approve anything, and can't be added back."))
+            headline: key.isPasskey ? "Remove the passkey \(key.name)" : "Remove the approval key \(key.name)",
+            detail: detail))
         else { throw ApprovalError.noKeyOnThisDevice }
         try await api.revokeApprovalKey(keyID: key.keyID, approval: approval)
         finishRevoke(key)

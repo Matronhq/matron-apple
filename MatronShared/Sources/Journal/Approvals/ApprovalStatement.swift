@@ -361,6 +361,50 @@ public enum ApprovalSubjects {
     public static func enrolKey(keyID: String) -> ApprovalSubject { ["op": "enrol_key", "key_id": keyID] }
     public static func revokeKey(keyID: String) -> ApprovalSubject { ["op": "revoke_key", "key_id": keyID] }
     public static func attachKey(keyID: String) -> ApprovalSubject { ["op": "attach_key", "key_id": keyID] }
+    /// Moves a passkey to another sign-in: signed by an app key, naming the
+    /// device it moves to.
+    public static func attachKey(keyID: String, device: Int64) -> ApprovalSubject {
+        ["op": "attach_key", "key_id": keyID, "device": String(device)]
+    }
+    /// Lifts a passkey's suspension.
+    public static func confirmKey(keyID: String) -> ApprovalSubject { ["op": "confirm_key", "key_id": keyID] }
+
+    /// The subject that approves a passkey's enrolment, when the one the
+    /// journal published says exactly what the request around it says:
+    /// this key, a passkey, the same name, origin and relying-party id (the
+    /// origin's own host), and a credential hash. The journal publishes
+    /// the subject because only it holds the credential id; the app still
+    /// refuses to sign one whose words don't match what it shows.
+    public static func passkeyEnrolment(published: ApprovalSubject?, keyID: String, name: String,
+                                        origin: String?, rpID: String?) -> ApprovalSubject? {
+        guard let published, let origin, let rpID, let url = URL(string: origin), url.host == rpID else { return nil }
+        // Built by the journal's own rule: a value over 200 characters goes
+        // in as its hash.
+        var expected = build("enrol_key", [("key_id", keyID), ("kind", "passkey"), ("rp_id", rpID),
+                                           ("origin", origin), ("name", name)])
+        guard let hash = published["credential_id_sha256"], isHex64(hash) else { return nil }
+        expected["credential_id_sha256"] = hash
+        return published == expected ? published : nil
+    }
+
+    /// An app key's enrolment subject, when the journal published none
+    /// (one from before kinds) or published exactly this one.
+    public static func enclaveEnrolment(published: ApprovalSubject?, keyID: String) -> ApprovalSubject? {
+        let expected = enrolKey(keyID: keyID)
+        guard published == nil || published == expected else { return nil }
+        return expected
+    }
+
+    /// The subject that moves a passkey to a device, when the one the
+    /// journal published is exactly it.
+    public static func passkeyAttach(published: ApprovalSubject?, keyID: String, device: Int64) -> ApprovalSubject? {
+        let expected = attachKey(keyID: keyID, device: device)
+        return published == expected ? expected : nil
+    }
+
+    private static func isHex64(_ text: String) -> Bool {
+        text.utf8.count == 64 && text.utf8.allSatisfy { (0x30...0x39).contains($0) || (0x61...0x66).contains($0) }
+    }
 
     /// Unlocks the account, from a device the lock froze. `since` (the
     /// lock's start, epoch ms, in decimal) ties the statement to this lock.

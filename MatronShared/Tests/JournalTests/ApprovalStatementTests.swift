@@ -195,4 +195,24 @@ final class ApprovalStatementTests: XCTestCase {
         XCTAssertFalse(ApprovalSubjects.isDisplayable(["ta\u{2066}ble": "orders"]))
         XCTAssertFalse(ApprovalSubjects.isDisplayable(["table": "orders\u{07}"]))
     }
+
+    // MARK: Passkey subjects
+
+    func test_passkeyEnrolment_longOriginIsHashed_likeTheJournal() {
+        let host = String(repeating: "a", count: 63) + "." + String(repeating: "b", count: 63) + "." + String(repeating: "c", count: 63) + ".example"
+        let origin = "https://" + host
+        let hash = String(repeating: "0a", count: 32)
+        let published: ApprovalSubject = [
+            "op": "enrol_key", "key_id": "k", "kind": "passkey", "rp_id": host,
+            "origin_sha256": ApprovalSubjects.sha256(origin), "credential_id_sha256": hash, "name": "n"]
+        XCTAssertEqual(ApprovalSubjects.passkeyEnrolment(published: published, keyID: "k", name: "n", origin: origin, rpID: host),
+                       published)
+    }
+
+    func test_enclaveEnrolment_acceptsNoneOrTheShortForm() {
+        XCTAssertEqual(ApprovalSubjects.enclaveEnrolment(published: nil, keyID: "k"), ["op": "enrol_key", "key_id": "k"])
+        XCTAssertEqual(ApprovalSubjects.enclaveEnrolment(published: ["op": "enrol_key", "key_id": "k"], keyID: "k"),
+                       ["op": "enrol_key", "key_id": "k"])
+        XCTAssertNil(ApprovalSubjects.enclaveEnrolment(published: ["op": "enrol_key", "key_id": "other"], keyID: "k"))
+    }
 }
