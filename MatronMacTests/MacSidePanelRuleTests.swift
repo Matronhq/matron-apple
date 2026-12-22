@@ -69,6 +69,21 @@ final class MacSidePanelRuleTests: XCTestCase {
         XCTAssertEqual(store.panel(for: "c\(MacSidePanelMemory.limit + 4)"), .tasks)
     }
 
+    /// A visit that leaves the panel unsettled (a subagent still to be
+    /// listed, a preview over the slot) keeps the panel and the chat.
+    func testATouchKeepsThePanelAndTheChatAmongTheNewest() throws {
+        let defaults = try freshDefaults()
+        memory(defaults, at: 0).setPanel(.subagent("sub-1"), for: "old")
+        for n in 1..<MacSidePanelMemory.limit {
+            memory(defaults, at: TimeInterval(n)).setPanel(.tasks, for: "c\(n)")
+        }
+        memory(defaults, at: 1_000).touch("old")
+        memory(defaults, at: 1_001).setPanel(.tasks, for: "new")
+        let store = memory(defaults)
+        XCTAssertEqual(store.panel(for: "old"), .subagent("sub-1"), "touched: kept, with its panel")
+        XCTAssertNil(store.panel(for: "c1"), "the oldest untouched chat is the one dropped")
+    }
+
     /// A visit counts as recent even when the panel didn't change.
     func testARevisitedChatStaysAmongTheNewest() throws {
         let defaults = try freshDefaults()

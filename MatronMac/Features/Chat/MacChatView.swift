@@ -347,11 +347,18 @@ struct MacChatView: View {
             routeApplied = true
             // The chat's first route is in: reopen what it remembers (only
             // into an empty slot), then hold the rule for what it shows now.
+            let previewHoldsTheSlot = localRoute == nil && markdownPreview?.isOpen == true
             restoreSidePanel()
             if localRoute != nil { markdownPreview?.close() }
             // A subagent still waiting for the strip to list it stays
-            // remembered: recording the empty slot now would forget it.
-            if pendingSubagentRestore == nil { recordSidePanel(localRoute) }
+            // remembered: recording the empty slot now would forget it. So
+            // does the panel a preview already open on arrival kept from
+            // reopening: the preview covers the slot only for now.
+            if pendingSubagentRestore == nil && !previewHoldsTheSlot {
+                recordSidePanel(localRoute)
+            } else {
+                sidePanelMemory?.touch(viewModel.roomID)
+            }
         }
     }
 
@@ -753,7 +760,9 @@ struct MacChatView: View {
         .onChange(of: markdownPreview?.isOpen ?? false) { _, open in
             guard open else { return }
             // The newer panel wins, over a subagent still waiting to reopen
-            // too.
+            // too. With no pane open, closing changes no route, so forget
+            // the waiting subagent here, as closing an open one would.
+            if pendingSubagentRestore != nil, localRoute == nil { recordSidePanel(nil) }
             pendingSubagentRestore = nil
             closeSidePanel()
         }
