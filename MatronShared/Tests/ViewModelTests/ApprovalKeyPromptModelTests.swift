@@ -123,6 +123,8 @@ private actor GatedApprovalKeysAPI: ApprovalKeysProviding {
     func revokeApprovalKey(keyID: String, approval: SignedApproval) async throws {}
     func revokeApprovalKey(keyID: String, password: String, code: String) async throws {}
     func attachApprovalKey(approval: SignedApproval) async throws -> ApprovalKeyDTO { throw CancellationError() }
+    func approveAttachRequest(id: String, approval: SignedApproval) async throws -> ApprovalKeyDTO? { throw CancellationError() }
+    func confirmApprovalKey(keyID: String, approval: SignedApproval) async throws { throw CancellationError() }
 }
 
 @MainActor

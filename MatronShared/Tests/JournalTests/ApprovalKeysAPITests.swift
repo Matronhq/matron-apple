@@ -49,6 +49,84 @@ final class ApprovalKeysAPITests: XCTestCase {
         XCTAssertEqual(path(), "/approval-keys")
     }
 
+    func test_approvalKeys_decodesKindsPasskeysDevicesAndAttachRequests() async throws {
+        let passkey = String(repeating: "ef", count: 32)
+        let device: [String: Any] = ["id": 21, "name": "Chrome", "platform": "web", "signed_in_at": 1_790_000_000_000]
+        let state = try await api(body: [
+            "enabled": true, "journal": "journal.example", "kinds": ["enclave", "passkey"],
+            "keys": [
+                ["key_id": ApprovalVectors.keyID, "public_key": ApprovalVectors.publicKey, "name": "alice's iPhone",
+                 "device_id": 3, "kind": "enclave", "created_at": 1_790_000_000_000, "revoked_at": NSNull(),
+                 "revokes_passkeys": [passkey]],
+                ["key_id": passkey, "public_key": "x", "name": "Work laptop", "device_id": 21, "kind": "passkey",
+                 "rp_id": "chat.example", "origin": "https://chat.example", "synced": true, "backed_up": false,
+                 "suspended_at": 1_790_000_100_000, "created_at": 1_790_000_000_000, "revoked_at": NSNull()],
+            ],
+            "requests": [["id": "kr_1", "key_id": String(repeating: "cd", count: 32), "name": "Home", "created_at": 1,
+                          "kind": "passkey", "device": device, "rp_id": "chat.example", "origin": "https://chat.example",
+                          "synced": false, "subject": ["op": "enrol_key", "key_id": String(repeating: "cd", count: 32)]],
+                         ["id": "kr_2", "key_id": String(repeating: "12", count: 32), "name": "Odd", "created_at": 1,
+                          "kind": "enclave", "device": device, "subject": ["op": "enrol_key", "n": 1]]],
+            "attach_requests": [["id": "ar_1", "key_id": passkey, "name": "Work laptop", "origin": "https://chat.example",
+                                 "created_at": 2, "device": device,
+                                 "subject": ["op": "attach_key", "key_id": passkey, "device": "21"]]],
+        ]).approvalKeys()
+        XCTAssertEqual(state.kinds, [.enclave, .passkey])
+        XCTAssertEqual(state.keys[0].kind, .enclave)
+        XCTAssertEqual(state.keys[0].revokesPasskeys, [passkey])
+        let pk = state.keys[1]
+        XCTAssertTrue(pk.isPasskey)
+        XCTAssertEqual(pk.origin, "https://chat.example")
+        XCTAssertEqual(pk.rpID, "chat.example")
+        XCTAssertTrue(pk.synced)
+        XCTAssertTrue(pk.isSuspended)
+        XCTAssertTrue(state.hasActiveKey, "the enclave key counts")
+        let request = try XCTUnwrap(state.requests.first)
+        XCTAssertTrue(request.isPasskey)
+        XCTAssertEqual(request.device, ApprovalKeyDevice(id: 21, name: "Chrome", platform: "web",
+                                                         signedInAt: Date(timeIntervalSince1970: 1_790_000_000)))
+        XCTAssertEqual(request.device?.platformName, "Web browser")
+        XCTAssertEqual(request.subject?["op"], "enrol_key")
+        XCTAssertFalse(request.synced)
+        XCTAssertNil(state.requests[1].subject, "a subject that is not all strings is no subject")
+        let attach = try XCTUnwrap(state.attachRequests.first)
+        XCTAssertEqual(attach.device.id, 21)
+        XCTAssertEqual(attach.subject, ["op": "attach_key", "key_id": passkey, "device": "21"])
+    }
+
+    func test_approvalKeys_fromAJournalBeforeKinds_isAllEnclave() async throws {
+        let state = try await api(body: [
+            "enabled": true, "journal": "journal.example",
+            "keys": [["key_id": "aa", "name": "iPhone", "device_id": 3, "created_at": 1]],
+            "requests": [["id": "kr_1", "key_id": "bb", "name": "Mac", "created_at": 1]],
+        ]).approvalKeys()
+        XCTAssertEqual(state.keys[0].kind, .enclave)
+        XCTAssertEqual(state.requests[0].kind, .enclave)
+        XCTAssertNil(state.requests[0].device)
+        XCTAssertNil(state.requests[0].subject)
+        XCTAssertEqual(state.kinds, [.enclave])
+        XCTAssertTrue(state.attachRequests.isEmpty)
+    }
+
+    func test_onlyAPasskeyLive_isNoActiveKey() {
+        let state = ApprovalKeysState(enabled: true, journal: "j", keys: [
+            ApprovalKeyDTO(keyID: "aa", name: "gone", deviceID: nil, revokedAt: Date()),
+            ApprovalKeyDTO(keyID: "bb", name: "laptop", deviceID: 21, kind: .passkey),
+        ])
+        XCTAssertFalse(state.hasActiveKey)
+    }
+
+    func test_approveAttachRequest_andConfirm_postTheApproval() async throws {
+        let api = api(body: ["key": ["key_id": "ef", "name": "laptop", "device_id": 21, "kind": "passkey", "created_at": 1]])
+        let key = try await api.approveAttachRequest(id: "ar_1", approval: approval)
+        XCTAssertEqual(path(), "/approval-keys/attach-requests/ar_1/approve")
+        XCTAssertEqual(try sentBody()["approval"] as? [String: String], ["statement": "{\"v\":1}", "signature": "sig"])
+        XCTAssertEqual(key?.deviceID, 21)
+        try await api.confirmApprovalKey(keyID: "ef", approval: approval)
+        XCTAssertEqual(path(), "/approval-keys/ef/confirm")
+        XCTAssertNotNil(try sentBody()["approval"])
+    }
+
     func test_approvalKeys_disabledJournal() async throws {
         let state = try await api(body: ["enabled": false, "journal": NSNull(), "keys": [], "requests": []]).approvalKeys()
         XCTAssertFalse(state.enabled)
