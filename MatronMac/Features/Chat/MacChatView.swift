@@ -758,7 +758,14 @@ struct MacChatView: View {
             // Any change of pane settles a subagent still waiting to reopen.
             pendingSubagentRestore = nil
             if route != nil { markdownPreview?.close() }
-            recordSidePanel(route)
+            // Back/Forward onto this chat with no pane closes what was open
+            // here, but that's history's doing, not the user's: keep the
+            // remembered panel, as a fresh landing does.
+            if route == nil, panelRestore?.landedFromHistory(viewModel.roomID) == true {
+                sidePanelMemory?.touch(viewModel.roomID)
+            } else {
+                recordSidePanel(route)
+            }
         }
         .onChange(of: markdownPreview?.isOpen ?? false) { _, open in
             guard open else { return }

@@ -118,6 +118,16 @@ final class MacHistoryEverywhereTests: XCTestCase {
         XCTAssertTrue(history.canGoForward)
     }
 
+    /// Back onto c1 with Tasks open: closing Tasks there is the user's
+    /// own choice, so it isn't a history landing that keeps the memory.
+    func test_aRestoredPlaceWithAPaneOpen_isNotAnEmptyHistoryLanding() {
+        let history = MacNavigationHistory()
+        for place in [tasks, other] { MacChatListView.record(place, in: history) }
+        let restored = history.goBack()
+        XCTAssertEqual(restored, tasks)
+        XCTAssertFalse(MacChatListView.landedFromHistory("c1", history: history, lastRestored: restored))
+    }
+
     /// Once the user moves on from a restored place, a later landing on
     /// that chat is not a Back/Forward landing.
     func test_aLandingAfterMovingOn_isNotFromHistory() {

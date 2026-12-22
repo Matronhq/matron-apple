@@ -94,6 +94,18 @@ final class MacSidePanelRuleTests: XCTestCase {
         XCTAssertNil(store.panel(for: "c1"), "the oldest untouched chat is the one dropped")
     }
 
+    /// A page's Markdown width doesn't count towards the chat cap.
+    func testAPageWidthPushesNoChatOut() throws {
+        let defaults = try freshDefaults()
+        for n in 0..<MacSidePanelMemory.limit {
+            memory(defaults, at: TimeInterval(n)).setPanel(.tasks, for: "c\(n)")
+        }
+        memory(defaults, at: 1_000).setWidth(450, for: "page:decisions")
+        let store = memory(defaults)
+        XCTAssertEqual(store.panel(for: "c0"), .tasks, "the oldest chat is still remembered")
+        XCTAssertEqual(store.width(for: "page:decisions"), 450)
+    }
+
     /// A visit counts as recent even when the panel didn't change.
     func testARevisitedChatStaysAmongTheNewest() throws {
         let defaults = try freshDefaults()

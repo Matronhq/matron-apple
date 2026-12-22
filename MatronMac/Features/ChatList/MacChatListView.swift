@@ -1556,13 +1556,15 @@ struct MacChatListView: View {
         restored == place ? restored : nil
     }
 
-    /// Whether `convoID` is on screen because Back/Forward restored the
-    /// current place (not a link, a search or a click since).
+    /// Whether `convoID` is on screen with no pane because Back/Forward
+    /// restored the current place that way (not a link, a search or a
+    /// click since). A restored place with a pane open isn't one: closing
+    /// that pane is the user's own choice.
     /// A restored Coordinator place shows the Coordinator there is now,
     /// even when the place recorded an older one (`staleCoordinatorPlace`).
     static func landedFromHistory(_ convoID: String, history: MacNavigationHistory, lastRestored: MacPlace?,
                                   liveCoordinatorID: String? = nil) -> Bool {
-        guard let lastRestored, history.current == lastRestored else { return false }
+        guard let lastRestored, lastRestored.pane == nil, history.current == lastRestored else { return false }
         if case .coordinator = lastRestored.detail, convoID == liveCoordinatorID { return true }
         return lastRestored.displayedConversationID == convoID
     }
@@ -1733,8 +1735,9 @@ struct MacChatListView: View {
     private func openSearchResult(_ target: GlobalSearchTarget) {
         // Whatever is picked from Search is a move of its own, even the
         // chat Back restored. Closing Search with nothing picked is not:
-        // the chat it covered comes back as Back left it.
-        lastRestoredPlace = nil
+        // the chat it covered comes back as Back left it. A number counts
+        // once it opens (`openNumber`).
+        if case .number = target {} else { lastRestoredPlace = nil }
         switch target {
         case .number(let num):
             openNumber(num)
@@ -1808,6 +1811,7 @@ struct MacChatListView: View {
         let resolver = deps.goToNumberResolver(for: session)
         Task { @MainActor in
             if case .open(let target, _) = await resolver.resolve(num: num) {
+                lastRestoredPlace = nil
                 searchPageShown = false
                 openNumberTarget(target)
             } else {
@@ -2215,7 +2219,10 @@ struct MacChatListView: View {
 
     private func showConversation(_ convoID: String) {
         // A move of its own, even onto the place Back/Forward restored.
+        // The chat is what was asked for, so the Search page steps aside
+        // even when the chat is already selected (no selection change).
         lastRestoredPlace = nil
+        searchPageShown = false
         let landing = Self.landingForShowingConversation(convoID, selected: selectedSummaryID,
                                                          coordinatorConvoID: coordinatorConvoID, pinnedIDs: pinnedIDs)
         nav = landing.nav

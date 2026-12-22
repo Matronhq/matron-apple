@@ -118,11 +118,18 @@ final class MacSidePanelMemory {
         return stored
     }
 
+    /// A key for a page rather than a chat (`MacChatListView.markdownWidthKey`).
+    static func isPageKey(_ key: String) -> Bool { key.hasPrefix("page:") }
+
     private func save(_ stored: Stored) {
         var stored = stored
-        if stored.chats.count > Self.limit {
-            let keep = stored.chats.sorted { $0.value.touched > $1.value.touched }.prefix(Self.limit)
-            stored.chats = Dictionary(uniqueKeysWithValues: keep.map { ($0.key, $0.value) })
+        // The cap counts chats only: a page's Markdown width (`page:…`)
+        // is kept apart and never pushes a chat out.
+        let pages = stored.chats.filter { Self.isPageKey($0.key) }
+        let chats = stored.chats.filter { !Self.isPageKey($0.key) }
+        if chats.count > Self.limit {
+            let keep = chats.sorted { $0.value.touched > $1.value.touched }.prefix(Self.limit)
+            stored.chats = pages.merging(keep.map { ($0.key, $0.value) }) { page, _ in page }
         }
         guard let data = try? JSONEncoder().encode(stored) else { return }
         defaults.set(data, forKey: key)
