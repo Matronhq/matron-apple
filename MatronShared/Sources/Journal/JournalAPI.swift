@@ -514,8 +514,21 @@ public actor JournalAPI {
         return signed
     }
 
+    /// What this app tells the journal it is signing in from, on
+    /// `POST /login` and `POST /link/claim`. The journal keeps it with the
+    /// device and never changes it: it is how the journal tells an app,
+    /// which can hold a key in secure hardware, from a browser session.
+    public static var platform: String {
+        #if os(macOS)
+        return "macos"
+        #else
+        return "ios"
+        #endif
+    }
+
     public func login(username: String, password: String, deviceName: String) async throws -> LoginResponse {
-        let body = ["username": username, "password": password, "device_name": deviceName]
+        let body = ["username": username, "password": password, "device_name": deviceName,
+                    "platform": Self.platform]
         let (data, response) = try await rawRequest(path: "/login", method: "POST", body: body,
                                                     authenticated: false)
         guard response.statusCode == 200 else {
@@ -1101,7 +1114,8 @@ public actor JournalAPI {
     /// `.conflict` = code already used; `.notFound` = unknown/expired.
     public func linkClaim(code: String, deviceName: String) async throws -> LinkClaim {
         let obj = try await request(path: "/link/claim", method: "POST",
-                                    body: ["link_code": code, "device_name": deviceName],
+                                    body: ["link_code": code, "device_name": deviceName,
+                                           "platform": Self.platform],
                                     authenticated: false)
         guard let token = obj["claim_token"] as? String,
               let expiresIn = (obj["expires_in"] as? NSNumber)?.intValue
