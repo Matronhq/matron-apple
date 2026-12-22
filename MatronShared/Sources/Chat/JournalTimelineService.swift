@@ -581,10 +581,15 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
             discardedSendIDs.formIntersection(remaining)
         }
 
-        /// Takes the oldest unclaimed own row with `row`'s text. No time
-        /// check: journal times are the server's and `createdAt` is the
-        /// device's, so a clock difference would make one wrong.
+        /// Takes the oldest unclaimed own row with `row`'s text. Rows past
+        /// the staleness are dropped first: the outbox can report before
+        /// the next reconcile sweeps them (a chat closed and opened again).
+        /// That age is the device's own clock on both sides; the journal
+        /// time is never compared with `createdAt`, since journal times
+        /// are the server's and `createdAt` is the device's.
         private func claimUnclaimedOwnRow(for row: OutboxRecord) -> Bool {
+            let cutoff = Date().addingTimeInterval(-staleness)
+            unclaimedOwnRows.removeAll { $0.seen <= cutoff }
             guard let index = unclaimedOwnRows.firstIndex(where: { row.matches(journalBody: $0.body) })
             else { return false }
             unclaimedOwnRows.remove(at: index)
