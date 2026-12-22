@@ -596,13 +596,16 @@ struct MacChatListView: View {
                 detailContent
                     .environment(\.macChatColumnPresence, mainColumnPresence)
                     .environment(\.macPanelRestore, panelRestore)
+                    // Search covers the column: whatever is picked from it
+                    // is a move of its own, even the chat Back restored.
+                    .onChange(of: searchPageShown) { _, shown in if shown { lastRestoredPlace = nil } }
             }
             .modifier(MacVoiceNoteIndicatorBar(session: voiceNotes, onOpen: openVoiceNoteTarget))
             .modifier(MacMarkdownPreviewInspector(
                 model: markdownPreview,
                 // The open chat's own panel width (the side-panel rule);
                 // the Coordinator page and other pages share one entry.
-                widthMemory: session.map { MacSidePanelMemory(account: "\($0.homeserverURL.host ?? "")|\($0.userID)") },
+                widthMemory: session.map { MacSidePanelMemory(account: MacSidePanelMemory.account(for: $0)) },
                 widthKey: Self.markdownWidthKey(nav: nav, coordinatorConvoID: coordinatorConvoID,
                                                 selectedSummaryID: selectedSummaryID,
                                                 searchPageShown: searchPageShown)))
@@ -1542,7 +1545,10 @@ struct MacChatListView: View {
         // Read when asked, not when the body ran: a chat asks on its first
         // route apply, in the same update a restore set these.
         MacPanelRestore(
-            landedFromHistory: { Self.landedFromHistory($0, history: history, lastRestored: lastRestoredPlace) },
+            landedFromHistory: {
+                Self.landedFromHistory($0, history: history, lastRestored: lastRestoredPlace,
+                                       liveCoordinatorID: coordinatorConvoID)
+            },
             willReopen: { panelReopen = $0 })
     }
 
@@ -1555,8 +1561,12 @@ struct MacChatListView: View {
 
     /// Whether `convoID` is on screen because Back/Forward restored the
     /// current place (not a link, a search or a click since).
-    static func landedFromHistory(_ convoID: String, history: MacNavigationHistory, lastRestored: MacPlace?) -> Bool {
+    /// A restored Coordinator place shows the Coordinator there is now,
+    /// even when the place recorded an older one (`staleCoordinatorPlace`).
+    static func landedFromHistory(_ convoID: String, history: MacNavigationHistory, lastRestored: MacPlace?,
+                                  liveCoordinatorID: String? = nil) -> Bool {
         guard let lastRestored, history.current == lastRestored else { return false }
+        if case .coordinator = lastRestored.detail, convoID == liveCoordinatorID { return true }
         return lastRestored.displayedConversationID == convoID
     }
 
@@ -2202,6 +2212,8 @@ struct MacChatListView: View {
     }
 
     private func showConversation(_ convoID: String) {
+        // A move of its own, even onto the place Back/Forward restored.
+        lastRestoredPlace = nil
         let landing = Self.landingForShowingConversation(convoID, selected: selectedSummaryID,
                                                          coordinatorConvoID: coordinatorConvoID, pinnedIDs: pinnedIDs)
         nav = landing.nav

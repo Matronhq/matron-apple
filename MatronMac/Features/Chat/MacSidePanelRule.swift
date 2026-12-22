@@ -1,5 +1,6 @@
 import SwiftUI
 import AppKit
+import MatronModels
 
 /// One rule for the panels beside a chat (Tasks, a subagent, a room, the
 /// Markdown preview): one at a time, 320–520 pt wide and 380 to start, the
@@ -92,6 +93,18 @@ final class MacSidePanelMemory {
     private let defaults: UserDefaults
     private let key: String
     private let now: () -> Date
+
+    /// The key one signed-in account's memory is kept under: the whole
+    /// server address (host, port and path) and the user.
+    static func account(for session: UserSession) -> String {
+        account(server: session.homeserverURL, userID: session.userID)
+    }
+
+    static func account(server: URL, userID: String) -> String {
+        let port = server.port.map { ":\($0)" } ?? ""
+        let path = server.path == "/" ? "" : server.path
+        return "\(server.host ?? "")\(port)\(path)|\(userID)"
+    }
 
     init(account: String, defaults: UserDefaults = .standard, now: @escaping () -> Date = Date.init) {
         self.defaults = defaults

@@ -140,6 +140,20 @@ final class MacHistoryEverywhereTests: XCTestCase {
                                                           landedFromHistory: false))
     }
 
+    /// Back onto a Coordinator place recorded under an older Coordinator
+    /// shows today's: that chat is the one landed on from history.
+    func test_backOntoAStaleCoordinatorPlace_isAHistoryLandingForTheLiveCoordinator() {
+        let history = MacNavigationHistory()
+        let oldCoordinator = MacPlace(detail: .coordinator(id: "coord-old", pane: nil))
+        MacChatListView.record(oldCoordinator, in: history)
+        MacChatListView.record(other, in: history)
+        let restored = history.goBack()
+        XCTAssertTrue(MacChatListView.landedFromHistory("coord-new", history: history, lastRestored: restored,
+                                                        liveCoordinatorID: "coord-new"))
+        XCTAssertFalse(MacChatListView.landedFromHistory("c2", history: history, lastRestored: restored,
+                                                         liveCoordinatorID: "coord-new"))
+    }
+
     /// A link or search landing on c1, which then reopens its remembered
     /// Tasks: one step in the history, showing Tasks.
     func test_aLinkLandingThatReopensTasks_isOneHistoryStep() {

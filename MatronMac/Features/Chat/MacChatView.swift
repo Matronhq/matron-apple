@@ -349,13 +349,16 @@ struct MacChatView: View {
             // The chat's first route is in: reopen what it remembers (only
             // into an empty slot), then hold the rule for what it shows now.
             let previewHoldsTheSlot = localRoute == nil && markdownPreview?.isOpen == true
+            let emptyHistoryLanding = localRoute == nil
+                && panelRestore?.landedFromHistory(viewModel.roomID) == true
             restoreSidePanel()
             if localRoute != nil { markdownPreview?.close() }
             // A subagent still waiting for the strip to list it stays
             // remembered: recording the empty slot now would forget it. So
             // does the panel a preview already open on arrival kept from
-            // reopening: the preview covers the slot only for now.
-            if pendingSubagentRestore == nil && !previewHoldsTheSlot {
+            // reopening (the preview covers the slot only for now), and the
+            // panel a Back/Forward landing with no pane leaves closed.
+            if pendingSubagentRestore == nil && !previewHoldsTheSlot && !emptyHistoryLanding {
                 recordSidePanel(localRoute)
             } else {
                 sidePanelMemory?.touch(viewModel.roomID)
@@ -567,7 +570,7 @@ struct MacChatView: View {
     /// Where this account's chats remember their side panels; `nil` signed
     /// out (previews, tests).
     private var sidePanelMemory: MacSidePanelMemory? {
-        session.map { MacSidePanelMemory(account: "\($0.homeserverURL.host ?? "")|\($0.userID)") }
+        session.map { MacSidePanelMemory(account: MacSidePanelMemory.account(for: $0)) }
     }
 
     /// Keeps the subagent or room pane at this chat's remembered width
@@ -992,6 +995,11 @@ struct MacChatView: View {
                     onClose: { viewModel.endChatSearch() }
                 )
                 .onAppear { chatSearchQuery = searchState.query }
+                // The bar's close button owns Esc while the bar is on
+                // screen; the window's Markdown panel and the chat's pane
+                // stand back meanwhile. A pane that covers the chat column
+                // takes the bar off screen, and Esc closes that pane again.
+                .modifier(MacMarkdownPreviewEscapeHolder(holder: "chat-search:\(viewModel.roomID)", holds: true))
                 .onChange(of: searchState.query) { _, newQuery in
                     // A second global-search tap while the bar is up
                     // replaces the session — mirror the new query.
@@ -1212,10 +1220,6 @@ struct MacChatView: View {
                 viewModel.handleForeground()
             }
         }
-        // The search bar's close button owns Esc while it's up; the
-        // window's markdown panel stands back meanwhile.
-        .modifier(MacMarkdownPreviewEscapeHolder(holder: "chat-search:\(viewModel.roomID)",
-                                                 holds: viewModel.chatSearch != nil))
     }
 
     /// The table timeline (spec 2026-09-28). `MacTimelineController` owns

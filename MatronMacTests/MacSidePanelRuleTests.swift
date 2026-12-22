@@ -53,6 +53,16 @@ final class MacSidePanelRuleTests: XCTestCase {
         XCTAssertNil(again.panel(for: "c1"))
     }
 
+    func testTheAccountKeyKeepsTheWholeServerAddress() throws {
+        let a = MacSidePanelMemory.account(server: try XCTUnwrap(URL(string: "https://example.com:8443")), userID: "alice")
+        let b = MacSidePanelMemory.account(server: try XCTUnwrap(URL(string: "https://example.com:9443")), userID: "alice")
+        let c = MacSidePanelMemory.account(server: try XCTUnwrap(URL(string: "https://example.com/journal")), userID: "alice")
+        XCTAssertEqual(Set([a, b, c]).count, 3, "another port or path is another server")
+        XCTAssertEqual(a, "example.com:8443|alice")
+        XCTAssertEqual(MacSidePanelMemory.account(server: try XCTUnwrap(URL(string: "https://example.com/")), userID: "bob"),
+                       "example.com|bob")
+    }
+
     func testAccountsKeepTheirOwn() throws {
         let defaults = try freshDefaults()
         memory(defaults).setPanel(.tasks, for: "c1")
