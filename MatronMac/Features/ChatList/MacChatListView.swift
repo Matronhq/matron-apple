@@ -596,9 +596,6 @@ struct MacChatListView: View {
                 detailContent
                     .environment(\.macChatColumnPresence, mainColumnPresence)
                     .environment(\.macPanelRestore, panelRestore)
-                    // Search covers the column: whatever is picked from it
-                    // is a move of its own, even the chat Back restored.
-                    .onChange(of: searchPageShown) { _, shown in if shown { lastRestoredPlace = nil } }
             }
             .modifier(MacVoiceNoteIndicatorBar(session: voiceNotes, onOpen: openVoiceNoteTarget))
             .modifier(MacMarkdownPreviewInspector(
@@ -1725,6 +1722,7 @@ struct MacChatListView: View {
                                      chats: { [viewModel] in viewModel.allSummaries },
                                      resolver: deps.goToNumberResolver(for: session),
                                      openNumber: { target in
+                                         lastRestoredPlace = nil
                                          searchPageShown = false
                                          openNumberTarget(target)
                                      })
@@ -1733,6 +1731,10 @@ struct MacChatListView: View {
     /// A Search row, opened where the same thing opens anywhere else. The
     /// page steps aside for it.
     private func openSearchResult(_ target: GlobalSearchTarget) {
+        // Whatever is picked from Search is a move of its own, even the
+        // chat Back restored. Closing Search with nothing picked is not:
+        // the chat it covered comes back as Back left it.
+        lastRestoredPlace = nil
         switch target {
         case .number(let num):
             openNumber(num)

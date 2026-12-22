@@ -208,17 +208,22 @@ extension EnvironmentValues {
 
 /// Registers a view that binds Esc itself while `holds` is true (the
 /// chat's search bar), so the window's markdown panel gives Esc up
-/// meanwhile instead of competing for it.
+/// meanwhile instead of competing for it. Each mounted copy registers
+/// under its own key, so a rebuilt view's old copy leaving cannot clear
+/// the new copy's hold.
 struct MacMarkdownPreviewEscapeHolder: ViewModifier {
     let holder: String
     let holds: Bool
     @Environment(MarkdownPreviewModel.self) private var markdownPreview: MarkdownPreviewModel?
+    @State private var instance = UUID()
+
+    private var key: String { "\(holder)#\(instance.uuidString)" }
 
     func body(content: Content) -> some View {
         content
             .onChange(of: holds, initial: true) { _, holds in
-                markdownPreview?.holdEscape(holder, holds)
+                markdownPreview?.holdEscape(key, holds)
             }
-            .onDisappear { markdownPreview?.holdEscape(holder, false) }
+            .onDisappear { markdownPreview?.holdEscape(key, false) }
     }
 }
