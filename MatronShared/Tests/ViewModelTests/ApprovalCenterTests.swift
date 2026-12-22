@@ -596,6 +596,22 @@ final class ApprovalCenterTests: XCTestCase {
         XCTAssertTrue(shown.detail?.contains("Work laptop (\(passkeyID.prefix(8)))") ?? false, shown.detail ?? "")
     }
 
+    func test_passkeysRemovedWith_readsTheLatestState_notTheCopyGiven() async throws {
+        let stored = try await giveDeviceAKey()
+        await center.refresh()
+        let before = try XCTUnwrap(center.state?.key(stored.keyID))
+        XCTAssertTrue(center.passkeysRemoved(with: before).isEmpty)
+        // Another app key went meanwhile: this one is now the last.
+        await api.set(keys: [ApprovalKeyDTO(keyID: stored.keyID, publicKey: ApprovalKeyEncoding.base64URL(stored.publicKey),
+                                            name: "alice's iPhone", deviceID: 3, revokesPasskeys: [passkeyID]),
+                             ApprovalKeyDTO(keyID: passkeyID, name: "Work laptop", deviceID: 21, kind: .passkey)])
+        await center.refresh()
+        XCTAssertEqual(center.passkeysRemoved(with: before).map(\.name), ["Work laptop"])
+        let center = self.center!
+        let shown = try await confirming { try await center.revoke(before) }
+        XCTAssertTrue(shown.detail?.contains("Work laptop") ?? false)
+    }
+
     func test_aPasskeyAlone_neverCountsAsTheAccountHavingAKey() async throws {
         await api.set(keys: [ApprovalKeyDTO(keyID: passkeyID, name: "Work laptop", deviceID: 21, kind: .passkey)])
         await center.refresh()

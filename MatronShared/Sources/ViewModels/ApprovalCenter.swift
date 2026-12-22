@@ -447,13 +447,19 @@ public final class ApprovalCenter {
 
     /// The passkeys removed with `key` (the account's last app key): every
     /// passkey exists because an app key vouched for it.
+    /// Read from the latest state, not the copy of `key` a dialog holds:
+    /// another app key removed meanwhile can make this one the last.
     public func passkeysRemoved(with key: ApprovalKeyDTO) -> [ApprovalKeyDTO] {
-        key.revokesPasskeys.compactMap { id in state?.key(id) ?? ApprovalKeyDTO(keyID: id, name: "", deviceID: nil, kind: .passkey) }
+        let ids = state.map { $0.key(key.keyID)?.revokesPasskeys ?? [] } ?? key.revokesPasskeys
+        return ids.compactMap { id in state?.key(id) ?? ApprovalKeyDTO(keyID: id, name: "", deviceID: nil, kind: .passkey) }
     }
 
     /// Removes a key with this device's signature. A removed key can never
     /// be added again; when it is this device's own, it is deleted.
     public func revoke(_ key: ApprovalKeyDTO) async throws {
+        // The warning names the passkeys going with it as the journal sees
+        // them now.
+        await refresh()
         var detail = "Fingerprint \(key.fingerprint). It will no longer be able to approve anything, and can't be added back."
         let passkeys = passkeysRemoved(with: key)
         if !passkeys.isEmpty {

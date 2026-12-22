@@ -555,7 +555,9 @@ final class ApprovalKeysServerTests: XCTestCase {
         defer { harness.stop() }
         let phone = try await signIn(harness, name: "alice's iPhone", store: keyStore(harness), authenticator: nil)
         await phone.center.refresh()
-        if !(phone.center.state?.kinds.contains(.passkey) ?? false) {
+        // A failed read must fail the test, never pass for "no passkeys".
+        let first = try XCTUnwrap(phone.center.state, "keys not read: \(phone.center.loadError ?? "")")
+        if !first.kinds.contains(.passkey) {
             throw XCTSkip("this journal checkout has no passkeys; point MATRON_JOURNAL_PATH at one that does")
         }
         let authenticator = try await turnOnTwoFactor(phone.api)
