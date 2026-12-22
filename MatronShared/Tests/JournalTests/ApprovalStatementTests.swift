@@ -204,9 +204,12 @@ final class ApprovalStatementTests: XCTestCase {
         let hash = String(repeating: "0a", count: 32)
         let published: ApprovalSubject = [
             "op": "enrol_key", "key_id": "k", "kind": "passkey", "rp_id": host,
-            "origin_sha256": ApprovalSubjects.sha256(origin), "credential_id_sha256": hash, "name": "n"]
-        XCTAssertEqual(ApprovalSubjects.passkeyEnrolment(published: published, keyID: "k", name: "n", origin: origin, rpID: host),
+            "origin_sha256": ApprovalSubjects.sha256(origin), "credential_id_sha256": hash, "name": "n", "synced": "false"]
+        XCTAssertEqual(ApprovalSubjects.passkeyEnrolment(published: published, keyID: "k", name: "n", origin: origin, rpID: host,
+                                                         synced: false),
                        published)
+        XCTAssertNil(ApprovalSubjects.passkeyEnrolment(published: published, keyID: "k", name: "n", origin: origin, rpID: host,
+                                                       synced: true), "the sheet would say synced; the subject says not")
     }
 
     func test_enclaveEnrolment_acceptsNoneOrTheShortForm() {

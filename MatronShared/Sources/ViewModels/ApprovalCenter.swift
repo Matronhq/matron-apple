@@ -387,7 +387,7 @@ public final class ApprovalCenter {
         if request.isPasskey {
             guard let subject = ApprovalSubjects.passkeyEnrolment(
                 published: request.subject, keyID: request.keyID, name: request.name,
-                origin: request.origin, rpID: request.rpID)
+                origin: request.origin, rpID: request.rpID, synced: request.synced)
             else { throw ApprovalError.subjectMismatch(Self.unreadableRequest) }
             let storage = request.synced ? "A synced passkey: it can be copied to the browser's cloud account." : "A passkey kept on this device only."
             approval = try await sign(ApprovalRequest(

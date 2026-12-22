@@ -438,7 +438,8 @@ final class ApprovalCenterTests: XCTestCase {
 
     private var passkeySubject: ApprovalSubject {
         ["op": "enrol_key", "key_id": passkeyID, "kind": "passkey", "rp_id": "chat.example",
-         "origin": "https://chat.example", "credential_id_sha256": credentialHash, "name": "Work laptop"]
+         "origin": "https://chat.example", "credential_id_sha256": credentialHash, "name": "Work laptop",
+         "synced": "true"]
     }
 
     private func passkeyRequest(subject: ApprovalSubject?) -> ApprovalKeyRequestDTO {
@@ -481,6 +482,8 @@ final class ApprovalCenterTests: XCTestCase {
         forged["another origin"] = passkeySubject.merging(["origin": "https://evil.example"]) { $1 }
         forged["rp id not the origin's host"] = passkeySubject.merging(["rp_id": "example"]) { $1 }
         forged["another name"] = passkeySubject.merging(["name": "Phone"]) { $1 }
+        forged["synced, where the card says so"] = passkeySubject.merging(["synced": "false"]) { $1 }
+        forged["no synced member"] = passkeySubject.filter { $0.key != "synced" }
         forged["an extra member"] = passkeySubject.merging(["extra": "1"]) { $1 }
         forged["an enclave kind"] = passkeySubject.merging(["kind": "enclave"]) { $1 }
         forged["a short form"] = ["op": "enrol_key", "key_id": passkeyID]

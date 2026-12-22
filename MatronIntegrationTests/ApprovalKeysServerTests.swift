@@ -577,6 +577,7 @@ final class ApprovalKeysServerTests: XCTestCase {
         XCTAssertEqual(request.device?.name, "Chrome")
         let (_, shown) = try await confirming([phone.center]) { try await phone.center.approve(request) }
         XCTAssertEqual(shown.first?.subject["kind"], "passkey")
+        XCTAssertEqual(shown.first?.subject["synced"], "false")
         XCTAssertEqual(shown.first?.subject["credential_id_sha256"],
                        ApprovalSubjects.sha256(browser.credentialID))
         let passkey = try XCTUnwrap(phone.center.state?.key(browser.keyID))

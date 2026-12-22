@@ -120,7 +120,7 @@ enum ApprovalFixtures {
                                               signedInAt: day.addingTimeInterval(-120)),
                     subject: ["op": "enrol_key", "key_id": passkeyRequestKeyID, "kind": "passkey", "rp_id": "chat.example",
                               "origin": origin, "credential_id_sha256": String(repeating: "3c", count: 32),
-                              "name": "Home desktop"],
+                              "name": "Home desktop", "synced": "false"],
                     origin: origin, rpID: "chat.example", synced: false)],
                 attachRequests: [ApprovalKeyAttachRequestDTO(
                     id: "ar_1", keyID: passkeyKeyID, name: "Work laptop", origin: origin, createdAt: day,

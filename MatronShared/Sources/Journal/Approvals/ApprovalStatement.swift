@@ -372,16 +372,17 @@ public enum ApprovalSubjects {
     /// The subject that approves a passkey's enrolment, when the one the
     /// journal published says exactly what the request around it says:
     /// this key, a passkey, the same name, origin and relying-party id (the
-    /// origin's own host), and a credential hash. The journal publishes
+    /// origin's own host), synced or kept on one device as the sheet says,
+    /// and a credential hash. The journal publishes
     /// the subject because only it holds the credential id; the app still
     /// refuses to sign one whose words don't match what it shows.
     public static func passkeyEnrolment(published: ApprovalSubject?, keyID: String, name: String,
-                                        origin: String?, rpID: String?) -> ApprovalSubject? {
+                                        origin: String?, rpID: String?, synced: Bool) -> ApprovalSubject? {
         guard let published, let origin, let rpID, let url = URL(string: origin), url.host == rpID else { return nil }
         // Built by the journal's own rule: a value over 200 characters goes
         // in as its hash.
         var expected = build("enrol_key", [("key_id", keyID), ("kind", "passkey"), ("rp_id", rpID),
-                                           ("origin", origin), ("name", name)])
+                                           ("origin", origin), ("name", name), ("synced", flag(synced))])
         guard let hash = published["credential_id_sha256"], isHex64(hash) else { return nil }
         expected["credential_id_sha256"] = hash
         return published == expected ? published : nil
