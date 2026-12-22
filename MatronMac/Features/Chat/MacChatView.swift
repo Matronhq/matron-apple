@@ -338,6 +338,8 @@ struct MacChatView: View {
         // LOCAL flag, not `showItemsPane`: before the first apply that reads
         // the handed-in route, so a restore that remounts this chat already
         // on an item looked open and skipped the flag (Bugbot, #233).
+        let before = localRoute
+        defer { if localRoute != before { routeWrittenByShell = true } }
         let wasOpen = routeApplied && localItemsOpen
         if !wasOpen, next.itemsOpen, !next.path.isEmpty { itemsPaneState.openedOnItem = true }
         if localItemsOpen != next.itemsOpen { localItemsOpen = next.itemsOpen }
@@ -591,6 +593,9 @@ struct MacChatView: View {
     /// A subagent this chat had open, waiting for the strip to list it
     /// before it opens again (it may have gone since).
     @State private var pendingSubagentRestore: String?
+    /// The last pane change came from the shell (a restore, a link), not
+    /// from the user in this chat. Read and cleared by the route observer.
+    @State private var routeWrittenByShell = false
 
     /// Closes whichever pane is open.
     private func closeSidePanel() {
@@ -760,8 +765,13 @@ struct MacChatView: View {
             if route != nil { markdownPreview?.close() }
             // Back/Forward onto this chat with no pane closes what was open
             // here, but that's history's doing, not the user's: keep the
-            // remembered panel, as a fresh landing does.
-            if route == nil, panelRestore?.landedFromHistory(viewModel.roomID) == true {
+            // remembered panel, as a fresh landing does. A close the user
+            // makes, even on a place Back restored, is recorded.
+            let fromShell = routeWrittenByShell
+            routeWrittenByShell = false
+            if MacSidePanel.historyClosedThePane(
+                route: route, writtenByShell: fromShell,
+                landedFromHistory: panelRestore?.landedFromHistory(viewModel.roomID) == true) {
                 sidePanelMemory?.touch(viewModel.roomID)
             } else {
                 recordSidePanel(route)
