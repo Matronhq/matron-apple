@@ -554,6 +554,10 @@ final class ApprovalKeysServerTests: XCTestCase {
         let harness = try await startHarness(webOrigins: ["http://localhost:5173"])
         defer { harness.stop() }
         let phone = try await signIn(harness, name: "alice's iPhone", store: keyStore(harness), authenticator: nil)
+        await phone.center.refresh()
+        if !(phone.center.state?.kinds.contains(.passkey) ?? false) {
+            throw XCTSkip("this journal checkout has no passkeys; point MATRON_JOURNAL_PATH at one that does")
+        }
         let authenticator = try await turnOnTwoFactor(phone.api)
         try await phone.center.enrol(password: password, code: try await authenticator.nextCode())
         let phoneKeyID = try XCTUnwrap(phone.center.deviceKeyID)
