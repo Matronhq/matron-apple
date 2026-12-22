@@ -58,11 +58,19 @@ final class MacApprovalRenderHarness: XCTestCase {
         // Settings ▸ Approval keys, in each state.
         let scenes: [(String, ApprovalFixtures.Scene)] = [
             ("keys-not-set-up", .notSetUp), ("keys-ready", .ready), ("keys-waiting", .waiting), ("keys-reattach", .needsAttach),
+            ("keys-passkeys", .passkeys),
         ]
         for (name, scene) in scenes {
             let model = await ApprovalFixtures.screenModel(scene, thisDevice: "alice's Mac Studio", method: method)
-            try write(ApprovalKeysScreen(model: model).frame(width: 560, height: scene == .ready ? 760 : 520),
-                      name, to: directory, dark: scene == .ready)
+            let height: CGFloat = scene == .passkeys ? 1420 : scene == .ready ? 760 : 520
+            try write(ApprovalKeysScreen(model: model).frame(width: 560, height: height),
+                      name, to: directory, dark: scene == .ready || scene == .passkeys)
+            if scene == .passkeys {
+                for (sheetName, confirm) in await ApprovalFixtures.passkeyConfirmModels(model) {
+                    try write(ApprovalConfirmView(model: confirm, onConfirm: {}, onCancel: {})
+                        .frame(width: size.width, height: size.height), sheetName, to: directory)
+                }
+            }
         }
         let setUp = await ApprovalFixtures.screenModel(.notSetUp, thisDevice: "alice's Mac Studio", method: method)
         try write(ApprovalKeyPasswordForm(model: setUp, form: .setUp), "keys-set-up-form", to: directory)
