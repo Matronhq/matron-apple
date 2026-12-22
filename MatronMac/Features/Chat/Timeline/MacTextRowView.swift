@@ -70,8 +70,10 @@ final class MacTextRowView: NSTableCellView {
     override var isFlipped: Bool { true }
 
     func configure(render: MacTextRowRender, selectionController: MessageSelectionController?,
-                   linkRouting: MacTimelineLinkRouting,
+                   linkRouting: MacTimelineLinkRouting, reply: ((String?) -> Void)? = nil,
                    pills: () -> AnyView?, sendState: () -> AnyView?) {
+        self.reply = reply
+        body.onReply = reply
         // No retry action: the `sendState` footer carries its own.
         self.render = render
         self.selectionController = selectionController
@@ -156,12 +158,24 @@ final class MacTextRowView: NSTableCellView {
             menu.addItem(item)
             menu.addItem(.separator())
         }
+        if reply != nil {
+            let item = NSMenuItem(title: "Reply", action: #selector(replyToMessage(_:)), keyEquivalent: "")
+            item.target = self
+            item.image = NSImage(systemSymbolName: "arrowshape.turn.up.left", accessibilityDescription: nil)
+            menu.addItem(item)
+        }
         let copy = NSMenuItem(title: "Copy", action: #selector(copyMessage(_:)), keyEquivalent: "")
         copy.target = self
         copy.representedObject = render.content.body
         menu.addItem(copy)
         return menu
     }
+
+    /// Reply with a quote of this message (`MacTimelineActions.quote`);
+    /// `nil` offers no Reply.
+    private var reply: ((String?) -> Void)?
+
+    @objc private func replyToMessage(_ sender: NSMenuItem) { reply?(nil) }
 
     @objc private func copyMessage(_ sender: NSMenuItem) {
         guard let text = sender.representedObject as? String else { return }
@@ -183,6 +197,8 @@ final class MacTextRowView: NSTableCellView {
         }
         render = nil
         selectionController = nil
+        reply = nil
+        body.onReply = nil
     }
 
     // MARK: Testing

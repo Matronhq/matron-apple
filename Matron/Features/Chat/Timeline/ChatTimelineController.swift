@@ -790,8 +790,16 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate, 
            cell.isTextHit(collectionView.convert(point, to: cell)) {
             return nil
         }
+        // Reply quotes the whole message: a sent one (its id is its seq), not
+        // a local echo or the streaming row.
+        var reply: [UIMenuElement] = []
+        if let quote = factory.actions.quote, case .text(let content)? = contents[id], Int64(content.itemID) != nil {
+            reply = [UIAction(title: "Reply", image: UIImage(systemName: "arrowshape.turn.up.left")) { _ in
+                quote(content, nil)
+            }]
+        }
         return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { _ in
-            UIMenu(children: [UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
+            UIMenu(children: reply + [UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
                 Pasteboard.copy(body)
             }])
         }

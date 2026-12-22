@@ -99,6 +99,7 @@ final class TextMessageCell: UICollectionViewCell, UITextViewDelegate {
                    onRetry: @escaping (String) -> Void) {
         self.render = render
         router = factory.router
+        quoteAction = factory.actions.quote
         let content = render.content
         bubble.backgroundColor = content.isOwn ? .matronBubbleMe : .matronBubbleBot
         timestampLabel.textColor = content.isOwn ? .matronTextSecondaryOnOwnBubble : .matronTextSecondary
@@ -238,6 +239,11 @@ final class TextMessageCell: UICollectionViewCell, UITextViewDelegate {
         case .code:
             let view = CodeBlockSegmentView()
             view.messageBodyForEditMenu = { [weak self] in self?.render?.content.body }
+            view.quoteSelection = { [weak self] in
+                guard let self, let quoteAction = self.quoteAction, let content = self.render?.content,
+                      Int64(content.itemID) != nil else { return nil }
+                return { passage in quoteAction(content, passage) }
+            }
             // The body text view reads the code where it sits.
             view.hidesCodeFromAccessibility()
             return view
@@ -349,12 +355,35 @@ final class TextMessageCell: UICollectionViewCell, UITextViewDelegate {
     /// source — what the SwiftUI path's Copy menu put on the pasteboard.
     func textView(_ textView: UITextView, editMenuForTextIn range: NSRange,
                   suggestedActions: [UIMenuElement]) -> UIMenu? {
-        guard let body = render?.content.body else { return nil }
+        guard let content = render?.content else { return nil }
+        let body = content.body
         let copyMessage = UIAction(title: "Copy Message", image: UIImage(systemName: "doc.on.doc")) { _ in
             Pasteboard.copy(body)
         }
-        return UIMenu(children: suggestedActions + [copyMessage])
+        // Reply quotes the selected passage, first in the menu.
+        var reply: [UIMenuElement] = []
+        if let quoteAction, range.length > 0, Int64(content.itemID) != nil {
+            let passage = selectedText(in: range)
+            reply = [UIAction(title: "Reply", image: UIImage(systemName: "arrowshape.turn.up.left")) { [weak self] _ in
+                quoteAction(content, passage)
+                self?.bodyView.selectedRange = NSRange(location: 0, length: 0)
+            }]
+        }
+        return UIMenu(children: reply + suggestedActions + [copyMessage])
     }
+
+    /// The selection as its text reads: what Copy puts on the pasteboard.
+    private func selectedText(in range: NSRange) -> String {
+        let body = bodyView.body
+        if body.blocks.contains(where: { NSLocationInRange($0.location, range) }) { return body.copyText(in: range) }
+        let string = body.text.string as NSString
+        guard NSMaxRange(range) <= string.length else { return "" }
+        return string.substring(with: range)
+    }
+
+    /// Reply with a quote (`ChatTimelineActions.quote`), from the factory
+    /// the cell was configured with.
+    private var quoteAction: ((TextRowContent, String?) -> Void)?
 
     /// The text view, while it holds a selection (`TimelineSelectionAutoscroller`).
     var selectingTextView: UITextView? {

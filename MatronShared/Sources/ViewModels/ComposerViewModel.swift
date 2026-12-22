@@ -81,6 +81,51 @@ public final class ComposerViewModel {
     /// simply "is there text".
     public var canSend: Bool {
         !input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || !stagedAttachments.isEmpty
+            || !quotes.isEmpty
+    }
+
+    /// Where this chat's quotes wait (reply with a quote). The app's one
+    /// store unless a test gives its own.
+    public var quoteStore: ChatQuoteStore = .shared
+
+    /// The quotes waiting above the message bar, oldest first. A send puts
+    /// them in front of the typed text (`ChatQuote.join`).
+    public var quotes: [ChatQuote] { quoteStore.quotes(in: roomID) }
+
+    /// Removes one quote (its chip's ✕).
+    public func removeQuote(_ quote: ChatQuote) {
+        quoteStore.remove(quote)
+        quoteNotice = nil
+    }
+
+    /// Why the last Reply added no chip ("3 quotes at most…"), shown under
+    /// the chips until the next change to them.
+    public private(set) var quoteNotice: String?
+
+    /// Set by every Reply, added or not, until the message field takes the
+    /// caret (`fieldFocusTaken`): a Reply made while the field is away (a
+    /// voice note recording) still lands the caret when it comes back.
+    public private(set) var wantsFieldFocus = false
+
+    /// The message field has the caret a Reply asked for.
+    public func fieldFocusTaken() { wantsFieldFocus = false }
+
+    /// Reply with a quote: adds a chip above the message bar, unless the
+    /// chat already holds the most a message carries.
+    public func addQuote(_ quote: ChatQuote) {
+        switch quoteStore.add(quote) {
+        case .added, .duplicate: quoteNotice = nil
+        case .full: quoteNotice = "\(ChatQuote.maxPerMessage) quotes at most. Remove one first."
+        }
+        wantsFieldFocus = true
+    }
+
+    /// Esc in the message field: the newest chip goes. False when there is
+    /// none, so the key does its usual job.
+    @discardableResult
+    public func removeLastQuote() -> Bool {
+        quoteNotice = nil
+        return quoteStore.removeLast(in: roomID)
     }
 
     /// Mac slash palette is also openable via `⌘K`; iOS toggles purely via `/` typing.
@@ -463,6 +508,14 @@ public final class ComposerViewModel {
     private func sendComposer(leading: StagedAttachment?) async -> ComposerSendFailure? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let attachments = (leading.map { [$0] } ?? []) + stagedAttachments
+        // The waiting quotes go in front of the typed text, and on the
+        // caption when files go with it. A voice note never carries them:
+        // its chips stay for the next typed message, as does a slash
+        // command's.
+        let carriesVoiceNote = leading != nil || attachments.contains(where: Self.isVoiceNote)
+        let quoted = carriesVoiceNote ? QuotedSend(text: trimmed, sent: []) : quoteStore.send(trimmed, in: roomID)
+        let quoteGeneration = quoteStore.generation
+        let outgoing = quoted.text
         sendsInFlight += 1
         defer { sendsInFlight -= 1 }
 
@@ -478,10 +531,12 @@ public final class ComposerViewModel {
 
         do {
             if attachments.isEmpty {
-                try await timeline.sendText(trimmed)
+                try await timeline.sendText(outgoing)
             } else {
-                try await sendAttachments(attachments, caption: trimmed)
+                try await sendAttachments(attachments, caption: outgoing)
             }
+            quoteStore.clear(quoted.sent, in: roomID, generation: quoteGeneration)
+            if !quoted.sent.isEmpty { quoteNotice = nil }
             // Record the sent line for Up/Down recall. `record` also ends
             // any in-progress walk. An empty caption isn't a sent line.
             if !trimmed.isEmpty { history.record(trimmed, room: roomID) }
@@ -498,6 +553,8 @@ public final class ComposerViewModel {
             // If the caption's own attachment made it, the text HAS been
             // delivered — restoring it would leave the user staring at
             // words they already sent, and re-sending would duplicate them.
+            // The quotes rode on the caption: delivered with it, they go.
+            if failure.captionDelivered { quoteStore.clear(quoted.sent, in: roomID, generation: quoteGeneration) }
             if !handBack(failure.unsent, text: failure.captionDelivered ? "" : pending) {
                 stagedAttachments = failure.unsent + stagedAttachments
                 if !failure.captionDelivered { restoreInput(pending) }
@@ -784,6 +841,15 @@ public final class ComposerViewModel {
 
     /// What a voice note travels as, whatever the recorder named its file.
     static let voiceNoteFilename = "voice-note.m4a"
+
+    /// Puts attachments in the tray as a failed send leaves them, for tests.
+    func restoreStagedForTesting(_ attachments: [StagedAttachment]) { stagedAttachments = attachments }
+
+    /// A voice note back in the tray after a failed send: its retry, like
+    /// the note itself, carries no quotes.
+    static func isVoiceNote(_ attachment: StagedAttachment) -> Bool {
+        attachment.filename == voiceNoteFilename && attachment.mimeType == voiceNoteMimeType
+    }
     static let voiceNoteMimeType = "audio/mp4"
 
     /// Moves a finished recording into the staging directory as a voice
