@@ -20,6 +20,8 @@ actor FakeApprovalKeysAPI: ApprovalKeysProviding {
     var confirmed: [(keyID: String, approval: SignedApproval)] = []
     var enrolError: Error?
     var keysError: Error?
+    /// The next reads that fail once each, as a dropped connection would.
+    var failingReads = 0
     /// The device the calling app is signed in as.
     var callerDeviceID: Int64 = 3
 
@@ -30,9 +32,11 @@ actor FakeApprovalKeysAPI: ApprovalKeysProviding {
     func set(enabled: Bool) { self.enabled = enabled; journal = enabled ? "journal.example" : nil }
     func set(enrolError: Error?) { self.enrolError = enrolError }
     func set(keysError: Error?) { self.keysError = keysError }
+    func failNextRead() { failingReads += 1 }
 
     func approvalKeys() async throws -> ApprovalKeysState {
         if let keysError { throw keysError }
+        if failingReads > 0 { failingReads -= 1; throw URLError(.timedOut) }
         return ApprovalKeysState(enabled: enabled, journal: journal, keys: keys, requests: requests,
                                  attachRequests: attachRequests, kinds: [.enclave, .passkey])
     }
@@ -610,6 +614,30 @@ final class ApprovalCenterTests: XCTestCase {
         let center = self.center!
         let shown = try await confirming { try await center.revoke(before) }
         XCTAssertTrue(shown.detail?.contains("Work laptop") ?? false)
+    }
+
+    func test_removeWarning_comesFromTheReadItIsSignedAgainst() async throws {
+        let stored = try await giveDeviceAKey()
+        await center.refresh()
+        let before = try XCTUnwrap(center.state?.key(stored.keyID))
+        // This key became the last app key, and the next read fails: no
+        // sheet may be shown that leaves out the passkeys going with it.
+        await api.set(keys: [ApprovalKeyDTO(keyID: stored.keyID, publicKey: ApprovalKeyEncoding.base64URL(stored.publicKey),
+                                            name: "alice's iPhone", deviceID: 3, revokesPasskeys: [passkeyID]),
+                             ApprovalKeyDTO(keyID: passkeyID, name: "Work laptop", deviceID: 21, kind: .passkey)])
+        await api.failNextRead()
+        let center = self.center!
+        let task = Task { try await center.revoke(before) }
+        var finished = false
+        Task { _ = try? await task.value; finished = true }
+        while center.prompt == nil && !finished { try await Task.sleep(nanoseconds: 2_000_000) }
+        if let shown = center.prompt?.request {
+            XCTAssertTrue(shown.detail?.contains("Work laptop") ?? false, shown.detail ?? "")
+            center.cancel()
+        }
+        _ = try? await task.value
+        let revoked = await api.revoked
+        XCTAssertTrue(revoked.isEmpty)
     }
 
     func test_aPasskeyAlone_neverCountsAsTheAccountHavingAKey() async throws {

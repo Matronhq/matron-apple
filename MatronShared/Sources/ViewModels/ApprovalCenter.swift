@@ -191,7 +191,15 @@ public final class ApprovalCenter {
     /// device cannot sign, and the read's own error when the keys cannot
     /// be read (never silently unsigned).
     public func sign(_ request: ApprovalRequest) async throws -> SignedApproval? {
+        try await sign { _ in request }
+    }
+
+    /// Signs a request whose wording depends on the keys: `build` gets the
+    /// same read the signature is checked against, so the sheet can't
+    /// describe an older state than the one it signs for.
+    private func sign(_ build: (ApprovalKeysState) -> ApprovalRequest) async throws -> SignedApproval? {
         let state = try await load()
+        let request = build(state)
         guard state.hasActiveKey else { return nil }
         guard state.enabled, let journal = state.journal else { throw ApprovalError.disabled }
         guard let stored = store.load(), let listed = state.key(stored.keyID) else {
@@ -450,6 +458,10 @@ public final class ApprovalCenter {
     /// Read from the latest state, not the copy of `key` a dialog holds:
     /// another app key removed meanwhile can make this one the last.
     public func passkeysRemoved(with key: ApprovalKeyDTO) -> [ApprovalKeyDTO] {
+        Self.passkeysRemoved(with: key, in: state)
+    }
+
+    static func passkeysRemoved(with key: ApprovalKeyDTO, in state: ApprovalKeysState?) -> [ApprovalKeyDTO] {
         let ids = state.map { $0.key(key.keyID)?.revokesPasskeys ?? [] } ?? key.revokesPasskeys
         return ids.compactMap { id in state?.key(id) ?? ApprovalKeyDTO(keyID: id, name: "", deviceID: nil, kind: .passkey) }
     }
@@ -457,19 +469,20 @@ public final class ApprovalCenter {
     /// Removes a key with this device's signature. A removed key can never
     /// be added again; when it is this device's own, it is deleted.
     public func revoke(_ key: ApprovalKeyDTO) async throws {
-        // The warning names the passkeys going with it as the journal sees
-        // them now.
-        await refresh()
-        var detail = "Fingerprint \(key.fingerprint). It will no longer be able to approve anything, and can't be added back."
-        let passkeys = passkeysRemoved(with: key)
-        if !passkeys.isEmpty {
-            detail += "\nIt's the last app key, so these passkeys are removed with it: "
-                + passkeys.map { "\($0.name.isEmpty ? "Passkey" : $0.name) (\($0.fingerprint))" }.joined(separator: ", ") + "."
-        }
-        guard let approval = try await sign(ApprovalRequest(
-            kind: .account, subject: ApprovalSubjects.revokeKey(keyID: key.keyID),
-            headline: key.isPasskey ? "Remove the passkey \(key.name)" : "Remove the approval key \(key.name)",
-            detail: detail))
+        // The warning names the passkeys going with it from the same read
+        // the signature is made against.
+        guard let approval = try await sign({ state in
+            var detail = "Fingerprint \(key.fingerprint). It will no longer be able to approve anything, and can't be added back."
+            let passkeys = Self.passkeysRemoved(with: key, in: state)
+            if !passkeys.isEmpty {
+                detail += "\nIt's the last app key, so these passkeys are removed with it: "
+                    + passkeys.map { "\($0.name.isEmpty ? "Passkey" : $0.name) (\($0.fingerprint))" }.joined(separator: ", ") + "."
+            }
+            return ApprovalRequest(
+                kind: .account, subject: ApprovalSubjects.revokeKey(keyID: key.keyID),
+                headline: key.isPasskey ? "Remove the passkey \(key.name)" : "Remove the approval key \(key.name)",
+                detail: detail)
+        })
         else { throw ApprovalError.noKeyOnThisDevice }
         try await api.revokeApprovalKey(keyID: key.keyID, approval: approval)
         finishRevoke(key)
