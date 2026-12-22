@@ -114,7 +114,7 @@ public final class MissionsDashboardViewModel {
     #if DEBUG
     @ObservationIgnored private(set) var rebuildTrace: [String] = []
     /// The inputs that changed since the last assemble, for its trace line.
-    @ObservationIgnored private var changesSinceRebuild: [String] = []
+    @ObservationIgnored private(set) var changesSinceRebuild: [String] = []
     #endif
 
     @ObservationIgnored private var inputs = MissionsDashboardInputs()
@@ -128,6 +128,10 @@ public final class MissionsDashboardViewModel {
     /// Where store and summary changes publish through, if anywhere (the
     /// Mac window passes the shared gate); `nil` rebuilds on the next turn.
     @ObservationIgnored private let gate: LiveUpdateGate?
+    /// What a hand-over to the gate waits on before submitting
+    /// (`inputsChanged`): `burstSettle` in the app; a test can wait on the
+    /// burst itself instead of the clock.
+    @ObservationIgnored private let settle: @Sendable () async -> Void
     @ObservationIgnored private var tasks: [Task<Void, Never>] = []
     @ObservationIgnored private var listRefreshTask: Task<Void, Never>?
     @ObservationIgnored private var rosterTask: Task<Void, Never>?
@@ -203,8 +207,10 @@ public final class MissionsDashboardViewModel {
                 send: @escaping @Sendable (_ convoID: String, _ body: String) async throws -> Void,
                 rosterInterval: Duration = .seconds(60),
                 now: @escaping @Sendable () -> Date = { Date() },
-                projects: (any ProjectsSyncing)? = nil, gate: LiveUpdateGate? = nil) {
+                projects: (any ProjectsSyncing)? = nil, gate: LiveUpdateGate? = nil,
+                settle: @escaping @Sendable () async -> Void = { try? await Task.sleep(for: MissionsDashboardViewModel.burstSettle) }) {
         self.gate = gate
+        self.settle = settle
         self.store = store; self.sync = sync; self.summariesSource = summaries
         self.rosterSource = roster; self.send = send; self.rosterInterval = rosterInterval; self.now = now
         self.projects = projects
@@ -320,19 +326,20 @@ public final class MissionsDashboardViewModel {
     /// Only while a dashboard, project or mission page shows: nothing else
     /// reads the snapshot, and an assemble walks every mission, session and
     /// summary. Otherwise the inputs are marked dirty for the next page.
+    /// How long a hand-over to the gate waits for the rest of a burst by
+    /// default: about a frame, too short to see.
+    public nonisolated static let burstSettle: Duration = .milliseconds(20)
+
     /// An input moved: refresh the badge and the visible pages — through
     /// the gate when there is one, so they land with the window's other
     /// live updates and wait while the user scrolls. The inputs are read
     /// when the gate flushes, so a parked update publishes the newest.
-    /// The hand-over waits a moment (`burstSettle`): the gate's first flush
-    /// is immediate, and a burst of streams (launch, reconnect) must all
+    /// The hand-over waits a moment (`settle`): the gate's first flush
+    /// is immediate, and a burst of streams (launch, reconnect) should all
     /// land before the dashboard assembles from them. Each stream is read
     /// by its own task, so one main-actor turn isn't enough: under load a
-    /// later stream's task can run after the hand-over did.
-    /// How long a hand-over to the gate waits for the rest of a burst:
-    /// about a frame, too short to see.
-    static let burstSettle: Duration = .milliseconds(20)
-
+    /// later stream's task can run after the hand-over did. A stream later
+    /// than the wait only costs a second, harmless assemble.
     private func inputsChanged(_ source: @autoclosure () -> String) {
         #if DEBUG
         changesSinceRebuild.append(source())
@@ -344,7 +351,7 @@ public final class MissionsDashboardViewModel {
         }
         guard pendingGateSubmit == nil else { return }
         pendingGateSubmit = Task { @MainActor [weak self] in
-            try? await Task.sleep(for: Self.burstSettle)
+            await settle()
             guard let self, !Task.isCancelled else { return }
             self.pendingGateSubmit = nil
             gate.submit(self, "missions") { [weak self] in
