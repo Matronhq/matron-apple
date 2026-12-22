@@ -1520,6 +1520,7 @@ struct MacChatListView: View {
     private func recordPlace(_ place: MacPlace) {
         let owned = Self.paneRoute(paneRoute, landingOn: place)
         if owned != paneRoute { paneRoute = owned }
+        lastRestoredPlace = Self.restoredPlace(lastRestoredPlace, after: place)
         let reopen = panelReopen
         // Spent once its panel shows, or once the window is elsewhere.
         if let reopen, place.displayedConversationID != reopen.convoID
@@ -1535,6 +1536,13 @@ struct MacChatListView: View {
         MacPanelRestore(
             landedFromHistory: { Self.landedFromHistory($0, history: history, lastRestored: lastRestoredPlace) },
             willReopen: { panelReopen = $0 })
+    }
+
+    /// The restored place still in force after the window lands on
+    /// `place`: any other place ends it, so coming back to that place
+    /// later by a click or a link is an ordinary landing.
+    static func restoredPlace(_ restored: MacPlace?, after place: MacPlace) -> MacPlace? {
+        restored == place ? restored : nil
     }
 
     /// Whether `convoID` is on screen because Back/Forward restored the

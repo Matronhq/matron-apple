@@ -125,9 +125,17 @@ final class MacHistoryEverywhereTests: XCTestCase {
         MacChatListView.record(chat, in: history)
         MacChatListView.record(other, in: history)
         let restored = history.goBack()
+        var kept = MacChatListView.restoredPlace(restored, after: chat)   // the restore's own landing
+        XCTAssertEqual(kept, chat)
         MacChatListView.record(other, in: history)
-        XCTAssertFalse(MacChatListView.landedFromHistory("c1", history: history, lastRestored: restored))
-        XCTAssertFalse(MacChatListView.landedFromHistory("c2", history: history, lastRestored: restored))
+        kept = MacChatListView.restoredPlace(kept, after: other)
+        XCTAssertFalse(MacChatListView.landedFromHistory("c2", history: history, lastRestored: kept))
+        // Back to c1 by a click: the same place as the restored one, but
+        // an ordinary landing that reopens c1's remembered panel.
+        MacChatListView.record(chat, in: history)
+        kept = MacChatListView.restoredPlace(kept, after: chat)
+        XCTAssertEqual(history.current, chat)
+        XCTAssertFalse(MacChatListView.landedFromHistory("c1", history: history, lastRestored: kept))
         XCTAssertTrue(MacSidePanel.reopensRememberedPanel(paneCarriedIn: false, previewOpen: false,
                                                           landedFromHistory: false))
     }
