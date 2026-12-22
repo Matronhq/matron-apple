@@ -83,7 +83,7 @@ final class JournalServerHarness {
     /// (expects 401) until ready.
     static func start(
         users: [UserSpec] = [], agents: [AgentSpec] = [], publicURL: Bool = false,
-        panic: (token: String, account: String)? = nil
+        panic: (token: String, account: String)? = nil, webOrigins: [String] = []
     ) async throws -> JournalServerHarness {
         let serverPath = try requireServerRepo()
         let nodePath = try resolveNodePath()
@@ -127,6 +127,9 @@ final class JournalServerHarness {
                 extra["MATRON_PANIC_TOKEN"] = panic.token
                 extra["MATRON_PANIC_ACCOUNT"] = panic.account
             }
+            // `webOrigins`: the web pages passkeys may be made for. None
+            // leaves passkeys off.
+            if !webOrigins.isEmpty { extra["MATRON_WEB_ORIGINS"] = webOrigins.joined(separator: " ") }
             let (process, diagnostics) = try bootServer(nodePath: nodePath, serverPath: serverPath, dbPath: dbPath, port: port,
                                                         environment: extra)
             bootedProcess = process
