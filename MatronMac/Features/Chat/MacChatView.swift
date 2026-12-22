@@ -292,6 +292,7 @@ struct MacChatView: View {
     /// Tells the window whether this chat's column is on screen — see
     /// `MacChatColumnPresence`.
     @Environment(\.macChatColumnPresence) private var columnPresence
+    @Environment(\.macPanelRestore) private var panelRestore
 
     /// Minimum detail width to show the child sub-chat pane BESIDE the
     /// parent timeline. Below this the child pane takes over the whole
@@ -596,13 +597,7 @@ struct MacChatView: View {
     }
 
     private func recordSidePanel(_ route: MacChatPaneRoute?) {
-        let panel: MacSidePanelMemory.Panel?
-        switch route {
-        case .items: panel = .tasks
-        case .subChat(let id): panel = .subagent(id)
-        case .room, nil: panel = nil
-        }
-        sidePanelMemory?.setPanel(panel, for: viewModel.roomID)
+        sidePanelMemory?.setPanel(MacSidePanelMemory.Panel(route: route), for: viewModel.roomID)
     }
 
     /// Coming back to a chat reopens its Tasks or subagent, unless the way
@@ -612,13 +607,18 @@ struct MacChatView: View {
     private func restoreSidePanel() {
         // Not over an open Markdown preview: one panel at a time, and the
         // preview was opened more recently.
-        guard localRoute == nil, markdownPreview?.isOpen != true,
-              let panel = sidePanelMemory?.panel(for: viewModel.roomID) else { return }
+        let chat = viewModel.roomID
+        guard MacSidePanel.reopensRememberedPanel(
+                paneCarriedIn: localRoute != nil, previewOpen: markdownPreview?.isOpen == true,
+                landedFromHistory: panelRestore?.landedFromHistory(chat) ?? false),
+              let panel = sidePanelMemory?.panel(for: chat) else { return }
         switch panel {
         case .tasks:
+            panelRestore?.willReopen(MacPanelReopen(convoID: chat, panel: .tasks))
             showItemsPane = true
         case .subagent(let id):
             if stripViewModel.children.contains(where: { $0.id == id }) {
+                panelRestore?.willReopen(MacPanelReopen(convoID: chat, panel: panel))
                 openSubChatID = id
             } else {
                 pendingSubagentRestore = id
@@ -771,6 +771,7 @@ struct MacChatView: View {
             if localRoute != nil { pendingSubagentRestore = nil; return }
             if ids.contains(pending) {
                 pendingSubagentRestore = nil
+                panelRestore?.willReopen(MacPanelReopen(convoID: viewModel.roomID, panel: .subagent(pending)))
                 openSubChatID = pending
             }
         }

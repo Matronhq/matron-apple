@@ -69,6 +69,12 @@ struct MacChatListView: View {
     /// `recordPlace` from the `onChange` on `currentPlace`; read from the
     /// body only through `canGoBack` / `canGoForward` (the two buttons).
     @State private var history = MacNavigationHistory()
+    /// The place Back/Forward last restored: while it is still the current
+    /// place, a chat landing there reopens no remembered panel.
+    @State private var lastRestoredPlace: MacPlace?
+    /// A panel the chat on screen is reopening as it opens: recorded as
+    /// part of the landing, not as a new step (`record(_:in:reopening:)`).
+    @State private var panelReopen: MacPanelReopen?
     /// Conversation links in message bodies and their pills, per window: titles from the journal store, and a tap on one
     /// shows that conversation through `showConversation` — the path search
     /// hits and notification taps take — so the history records it.
@@ -589,6 +595,7 @@ struct MacChatListView: View {
                 // would otherwise have to carry it.
                 detailContent
                     .environment(\.macChatColumnPresence, mainColumnPresence)
+                    .environment(\.macPanelRestore, panelRestore)
             }
             .modifier(MacVoiceNoteIndicatorBar(session: voiceNotes, onOpen: openVoiceNoteTarget))
             .modifier(MacMarkdownPreviewInspector(
@@ -1513,14 +1520,41 @@ struct MacChatListView: View {
     private func recordPlace(_ place: MacPlace) {
         let owned = Self.paneRoute(paneRoute, landingOn: place)
         if owned != paneRoute { paneRoute = owned }
+        let reopen = panelReopen
+        // Spent once its panel shows, or once the window is elsewhere.
+        if let reopen, place.displayedConversationID != reopen.convoID
+            || MacSidePanelMemory.Panel(route: place.pane) == reopen.panel { panelReopen = nil }
         guard Self.isRecordable(place, historyIsEmpty: history.current == nil) else { return }
-        Self.record(place, in: history)
+        Self.record(place, in: history, reopening: reopen)
+    }
+
+    /// What chats read through `\.macPanelRestore`.
+    private var panelRestore: MacPanelRestore {
+        // Read when asked, not when the body ran: a chat asks on its first
+        // route apply, in the same update a restore set these.
+        MacPanelRestore(
+            landedFromHistory: { Self.landedFromHistory($0, history: history, lastRestored: lastRestoredPlace) },
+            willReopen: { panelReopen = $0 })
+    }
+
+    /// Whether `convoID` is on screen because Back/Forward restored the
+    /// current place (not a link, a search or a click since).
+    static func landedFromHistory(_ convoID: String, history: MacNavigationHistory, lastRestored: MacPlace?) -> Bool {
+        guard let lastRestored, history.current == lastRestored else { return false }
+        return lastRestored.displayedConversationID == convoID
     }
 
     /// A pane closed or popped back, or a project page's section closed,
     /// to exactly the previous place is a step back (Forward reopens it);
-    /// anything else is a new visit.
-    static func record(_ place: MacPlace, in history: MacNavigationHistory) {
+    /// a chat's remembered panel reopening as it lands (`reopening`)
+    /// replaces the landing place; anything else is a new visit.
+    static func record(_ place: MacPlace, in history: MacNavigationHistory, reopening: MacPanelReopen? = nil) {
+        if let reopening, let current = history.current, current.pane == nil,
+           current.displayedConversationID == reopening.convoID,
+           place.displayedConversationID == reopening.convoID,
+           MacSidePanelMemory.Panel(route: place.pane) == reopening.panel {
+            return history.replaceCurrent(place)
+        }
         if MacTimelineNav.fillsIn(from: history.current, to: place) { return history.replaceCurrent(place) }
         if let current = history.current, MacTimelineNav.closesSection(from: current, to: place),
            history.retreat(to: place) { return }
@@ -1858,11 +1892,13 @@ struct MacChatListView: View {
 
     private func goBack() {
         guard let place = history.goBack() else { return }
+        lastRestoredPlace = place
         restore(place)
     }
 
     private func goForward() {
         guard let place = history.goForward() else { return }
+        lastRestoredPlace = place
         restore(place)
     }
 

@@ -21,6 +21,46 @@ enum MacSidePanel {
         guard let textView = firstResponder as? NSTextView, textView.isEditable else { return true }
         return (textView as? ComposerTextView)?.isChatComposer == true
     }
+
+    /// Whether a chat reopens the panel it remembers as it opens: only into
+    /// an empty slot (no pane carried in, no Markdown preview over it), and
+    /// not on a Back/Forward landing, which shows the place exactly as
+    /// history recorded it.
+    static func reopensRememberedPanel(paneCarriedIn: Bool, previewOpen: Bool, landedFromHistory: Bool) -> Bool {
+        !paneCarriedIn && !previewOpen && !landedFromHistory
+    }
+}
+
+/// A chat reopening its remembered panel as it opens (`MacPanelRestore`).
+struct MacPanelReopen: Equatable {
+    let convoID: String
+    let panel: MacSidePanelMemory.Panel
+}
+
+/// How the window's shell and a chat agree on its reopened panel, through
+/// the environment: the chat asks whether it was reached by Back/Forward
+/// (then it reopens nothing), and says which panel it is about to reopen,
+/// so the shell records that as part of the landing rather than as a
+/// second step in the history.
+struct MacPanelRestore {
+    var landedFromHistory: @MainActor (_ convoID: String) -> Bool
+    var willReopen: @MainActor (MacPanelReopen) -> Void
+}
+
+extension EnvironmentValues {
+    @Entry var macPanelRestore: MacPanelRestore? = nil
+}
+
+extension MacSidePanelMemory.Panel {
+    /// The remembered panel a pane route shows: Tasks or a subagent; a
+    /// room, or no pane, isn't reopened.
+    init?(route: MacChatPaneRoute?) {
+        switch route {
+        case .items: self = .tasks
+        case .subChat(let id): self = .subagent(id)
+        case .room, nil: return nil
+        }
+    }
 }
 
 /// What a chat had open beside it, and how wide, kept per account in
