@@ -350,7 +350,7 @@ public final class MissionsDashboardViewModel {
             return
         }
         guard pendingGateSubmit == nil else { return }
-        pendingGateSubmit = Task { @MainActor [weak self] in
+        pendingGateSubmit = Task { @MainActor [weak self, settle] in
             await settle()
             guard let self, !Task.isCancelled else { return }
             self.pendingGateSubmit = nil
