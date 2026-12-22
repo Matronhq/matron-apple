@@ -164,6 +164,27 @@ final class MacHistoryEverywhereTests: XCTestCase {
                                                          liveCoordinatorID: "coord-new"))
     }
 
+    /// Back onto an older Coordinator's place that had a pane open: the
+    /// live Coordinator shows it without that pane, and it is still a
+    /// history landing, so it reopens nothing it remembers.
+    func test_backOntoAStaleCoordinatorPlaceWithAPane_isStillAHistoryLanding() {
+        let history = MacNavigationHistory()
+        let oldWithTasks = MacPlace(detail: .coordinator(id: "coord-old", pane: .items(path: [])))
+        MacChatListView.record(oldWithTasks, in: history)
+        MacChatListView.record(other, in: history)
+        let restored = history.goBack()
+        XCTAssertEqual(restored, oldWithTasks)
+        XCTAssertTrue(MacChatListView.landedFromHistory("coord-new", history: history, lastRestored: restored,
+                                                        liveCoordinatorID: "coord-new"))
+        // The live Coordinator's own place with a pane is not.
+        let liveWithTasks = MacPlace(detail: .coordinator(id: "coord-new", pane: .items(path: [])))
+        MacChatListView.record(liveWithTasks, in: history)
+        MacChatListView.record(other, in: history)
+        let live = history.goBack()
+        XCTAssertFalse(MacChatListView.landedFromHistory("coord-new", history: history, lastRestored: live,
+                                                         liveCoordinatorID: "coord-new"))
+    }
+
     /// A link or search landing on c1, which then reopens its remembered
     /// Tasks: one step in the history, showing Tasks.
     func test_aLinkLandingThatReopensTasks_isOneHistoryStep() {

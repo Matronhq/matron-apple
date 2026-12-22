@@ -1564,9 +1564,15 @@ struct MacChatListView: View {
     /// even when the place recorded an older one (`staleCoordinatorPlace`).
     static func landedFromHistory(_ convoID: String, history: MacNavigationHistory, lastRestored: MacPlace?,
                                   liveCoordinatorID: String? = nil) -> Bool {
-        guard let lastRestored, lastRestored.pane == nil, history.current == lastRestored else { return false }
-        if case .coordinator = lastRestored.detail, convoID == liveCoordinatorID { return true }
-        return lastRestored.displayedConversationID == convoID
+        guard let lastRestored, history.current == lastRestored else { return false }
+        if case .coordinator = lastRestored.detail, convoID == liveCoordinatorID {
+            // A place recorded for an older Coordinator: the live one
+            // shows it without the old pane, so it's a landing whatever
+            // pane the place recorded.
+            if lastRestored.displayedConversationID != convoID { return true }
+            return lastRestored.pane == nil
+        }
+        return lastRestored.pane == nil && lastRestored.displayedConversationID == convoID
     }
 
     /// A pane closed or popped back, or a project page's section closed,
