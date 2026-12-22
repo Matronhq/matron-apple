@@ -1308,6 +1308,11 @@ final class MissionsDashboardLiveUpdateTests: XCTestCase {
         while vm.cards.first?.latestStep == nil, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(vm.cards.first?.latestStep?.title, "step")
         try await Task.sleep(nanoseconds: 500_000_000)
-        XCTAssertEqual(vm.rebuildRunCount - before, 1)
+        #if DEBUG
+        let trace = vm.rebuildTrace.dropFirst(before).joined(separator: " | ")
+        #else
+        let trace = "(debug builds only)"
+        #endif
+        XCTAssertEqual(vm.rebuildRunCount - before, 1, "assembles in the burst: \(trace)")
     }
 }

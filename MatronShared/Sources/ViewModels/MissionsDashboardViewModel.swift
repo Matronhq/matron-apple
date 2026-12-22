@@ -108,6 +108,14 @@ public final class MissionsDashboardViewModel {
     /// stream emissions coalesces to one assemble, without any other
     /// consumer depending on it.
     private(set) var rebuildRunCount = 0
+    /// One line per assemble — which inputs it saw — so a test that
+    /// counts assembles can say what the extra one was. Debug builds
+    /// only, so it never grows in a release app.
+    #if DEBUG
+    @ObservationIgnored private(set) var rebuildTrace: [String] = []
+    /// The inputs that changed since the last assemble, for its trace line.
+    @ObservationIgnored private var changesSinceRebuild: [String] = []
+    #endif
 
     @ObservationIgnored private var inputs = MissionsDashboardInputs()
     @ObservationIgnored private let store: any MissionsDashboardStoreReading
@@ -289,7 +297,7 @@ public final class MissionsDashboardViewModel {
             for await value in stream {
                 guard let self, !Task.isCancelled else { return }
                 apply(self, value)
-                self.inputsChanged()
+                self.inputsChanged("\(Value.self)")
             }
         }
     }
@@ -319,7 +327,10 @@ public final class MissionsDashboardViewModel {
     /// The hand-over waits a turn, like `scheduleRebuild`: the gate's first
     /// flush is immediate, and a burst of streams (launch, reconnect) must
     /// all land before the dashboard assembles from them.
-    private func inputsChanged() {
+    private func inputsChanged(_ source: @autoclosure () -> String) {
+        #if DEBUG
+        changesSinceRebuild.append(source())
+        #endif
         guard let gate else {
             updateNeedsYouTotal()
             scheduleRebuild()
@@ -362,6 +373,13 @@ public final class MissionsDashboardViewModel {
 
     private func performRebuild() {
         rebuildRunCount += 1
+        #if DEBUG
+        rebuildTrace.append("missions=\(inputs.missions.count) conversations=\(inputs.conversationsByMission.count) "
+                            + "milestones=\(inputs.latestMilestones.count) summaries=\(inputs.summaries.count) "
+                            + "roster=\(inputs.roster.count) gateFlushes=\(gate?.flushCount ?? -1) "
+                            + "changed=[\(changesSinceRebuild.joined(separator: ", "))]")
+        changesSinceRebuild = []
+        #endif
         rebuildDirty = false
         let snapshot = MissionsDashboardAssembly.assemble(inputs, now: now())
         if cards != snapshot.cards { cards = snapshot.cards; StallCauseRecorder.shared.note("Missions.cards") }
@@ -461,7 +479,7 @@ public final class MissionsDashboardViewModel {
                 for try await list in summaries {
                     guard let self, !Task.isCancelled else { return }
                     self.inputs.summaries = list
-                    self.inputsChanged()
+                    self.inputsChanged("summaries")
                 }
             } catch {
                 // The chat list surfaces its own stream errors; the
@@ -631,7 +649,7 @@ public final class MissionsDashboardViewModel {
             guard !Task.isCancelled else { return }
             inputs.roster = roster.summaries
             inputs.sessionHeaders = roster.headers
-            inputsChanged()
+            inputsChanged("roster")
         } catch {
             // Deliberately silent (spec §3.7).
         }
