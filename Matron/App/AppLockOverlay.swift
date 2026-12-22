@@ -53,7 +53,7 @@ struct LockScreenView: View {
             VStack(spacing: 16) {
                 Image(systemName: controller.isLocked ? "lock.fill" : "lock.shield")
                     .font(.system(size: 44))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                 Text("Matron")
                     .font(.title2.weight(.semibold))
                 if controller.isLocked {
@@ -68,7 +68,7 @@ struct LockScreenView: View {
                     if let error = controller.unlockError {
                         Text(error)
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                             .multilineTextAlignment(.center)
                             .padding(.horizontal)
                     }

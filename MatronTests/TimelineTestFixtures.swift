@@ -1,3 +1,4 @@
+import XCTest
 import UIKit
 import MatronChat
 import MatronViewModels
@@ -41,6 +42,23 @@ final class TimelineHarness {
         window.rootViewController = controller
         window.makeKeyAndVisible()
         controller.view.layoutIfNeeded()
+    }
+
+    /// Puts the window in the app's foreground scene, where it is really on
+    /// screen. A window with no scene is never shown, and Core Animation
+    /// stops its animations as soon as they start: a test that checks an
+    /// animated view (the jump flash) needs this. Hidden again when the
+    /// test ends.
+    func showInAppScene(for test: XCTestCase) throws {
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let scene = try XCTUnwrap(scenes.first { $0.activationState == .foregroundActive } ?? scenes.first,
+                                  "the test host has a window scene")
+        window.windowScene = scene
+        window.makeKeyAndVisible()
+        test.addTeardownBlock { @MainActor [window] in
+            window.isHidden = true
+            window.windowScene = nil
+        }
     }
 
     /// Room reopen: a fresh controller over the same (cached) view model.

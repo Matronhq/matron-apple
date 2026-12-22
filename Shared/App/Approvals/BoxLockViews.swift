@@ -49,7 +49,7 @@ struct BoxLockBar: View {
             if !unlocked && !inLockdown {
                 Text("Takes no instructions until you unlock it.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
             if viewModel.lockErrorBoxID == device.id, let error = viewModel.lockError {
                 Text(error)
@@ -222,7 +222,7 @@ struct AccountLockedScreen: View {
                     if let sinceText {
                         Text(sinceText)
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                     }
                 }
                 .multilineTextAlignment(.center)

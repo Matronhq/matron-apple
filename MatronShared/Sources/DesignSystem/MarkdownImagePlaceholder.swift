@@ -76,7 +76,7 @@ struct MarkdownImagePlaceholder: View {
             Image(systemName: "photo")
         }
         .font(.callout)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.matronSecondary)
         .padding(.horizontal, 8)
         .padding(.vertical, 4)
         .background(

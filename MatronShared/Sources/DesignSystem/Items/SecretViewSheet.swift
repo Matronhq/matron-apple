@@ -20,7 +20,7 @@ struct SecretViewCard: View {
                 .accessibilityIdentifier("secret-view")
             Text("Face ID or Touch ID approves it, and \(host) sends it straight to this device. Never through chat or the tracker.")
                 .font(.footnote)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -101,7 +101,7 @@ public struct SecretViewSheet: View {
         case .loading:
             HStack(spacing: 10) {
                 ProgressView()
-                Text("Opening the secret…").foregroundStyle(.secondary)
+                Text("Opening the secret…").foregroundStyle(.matronSecondary)
             }
             note
         case .shown(let value):
@@ -123,7 +123,7 @@ public struct SecretViewSheet: View {
             }
         case .failed(let error):
             Label(error.message, systemImage: error.isFinal ? "xmark.octagon" : "exclamationmark.triangle")
-                .foregroundStyle(error.isFinal ? Color.secondary : Color.orange)
+                .foregroundStyle(error.isFinal ? Color.matronSecondaryLabel : Color.orange)
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityIdentifier("secret-view-error")
             if !error.isFinal {
@@ -138,7 +138,7 @@ public struct SecretViewSheet: View {
                 .fixedSize(horizontal: false, vertical: true)
         } icon: { Image(systemName: "lock.shield") }
             .font(.callout)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
     }
 
     @ViewBuilder
@@ -176,7 +176,7 @@ public struct SecretViewSheet: View {
 
         Text("Wiped from this device when you close this sheet or leave the app. A copy stays on this device’s clipboard only, for two minutes.")
             .font(.footnote)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
             .fixedSize(horizontal: false, vertical: true)
     }
 

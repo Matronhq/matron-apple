@@ -47,7 +47,7 @@ public struct TimelineSidebarView: View {
                 if let onLoadEarlier {
                     Button(action: onLoadEarlier) {
                         Text(TimelineFormat.earlierWeeks + TimelineFormat.opensMark)
-                            .font(Self.smallFont.weight(.medium)).foregroundStyle(.secondary)
+                            .font(Self.smallFont.weight(.medium)).foregroundStyle(.matronSecondary)
                             .padding(Self.rowInsets)
                             .contentShape(Rectangle())
                     }
@@ -60,7 +60,7 @@ public struct TimelineSidebarView: View {
                         .padding(.top, 10)
                 }
                 Text(TimelineFormat.worthALook)
-                    .font(Self.smallFont.weight(.semibold)).tracking(0.8).foregroundStyle(.secondary)
+                    .font(Self.smallFont.weight(.semibold)).tracking(0.8).foregroundStyle(.matronSecondary)
                     .padding(.horizontal, Self.rowInsets.leading)
                     .padding(.top, 14).padding(.bottom, 2)
                     .accessibilityAddTraits(.isHeader)
@@ -88,7 +88,7 @@ public struct TimelineSidebarView: View {
                 Text(title).foregroundStyle(Color.primary)
                 Spacer(minLength: 8)
                 if let count {
-                    Text("\(count)").monospacedDigit().foregroundStyle(.secondary)
+                    Text("\(count)").monospacedDigit().foregroundStyle(.matronSecondary)
                 }
             }
             .font(Self.entryFont)

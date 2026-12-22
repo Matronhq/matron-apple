@@ -74,7 +74,7 @@ public struct ProjectHistoryView: View {
                     Divider()
                 }
                 if let more {
-                    Text(more).font(M.detailFont).foregroundStyle(.secondary).padding(.top, 9)
+                    Text(more).font(M.detailFont).foregroundStyle(.matronSecondary).padding(.top, 9)
                 }
             }
         }
@@ -85,7 +85,7 @@ public struct ProjectHistoryView: View {
             Text(ProjectsFormat.oneLine(milestone.milestone.title)).font(M.rowFont).foregroundStyle(Color.primary)
                 .lineLimit(2).multilineTextAlignment(.leading)
             Spacer(minLength: 12)
-            Text(TimelineFormat.weekday(milestone.milestone.createdAt)).font(M.detailFont).foregroundStyle(.secondary)
+            Text(TimelineFormat.weekday(milestone.milestone.createdAt)).font(M.detailFont).foregroundStyle(.matronSecondary)
                 .lineLimit(1).fixedSize()
         }
         .padding(.vertical, 9)

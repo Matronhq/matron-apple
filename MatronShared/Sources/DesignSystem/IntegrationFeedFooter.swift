@@ -19,11 +19,11 @@ public struct IntegrationFeedFooter: View {
     public var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: IntegrationIdentities.symbol)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(verbatim: Self.title).font(.subheadline.weight(.semibold))
-                Text(verbatim: Self.detail).font(.caption).foregroundStyle(.secondary)
+                Text(verbatim: Self.detail).font(.caption).foregroundStyle(.matronSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)

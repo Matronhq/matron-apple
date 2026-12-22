@@ -107,7 +107,7 @@ public struct AskUserCard: View {
                         Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
                     }
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                 }
                 .padding()
             } else if let edit, edit.isEditing {
@@ -170,7 +170,7 @@ public struct AskUserCard: View {
                   + "(or after \(edit.holdMinutes) minutes, with the original text).",
                   systemImage: "pause.circle")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             TextEditor(text: edit.text)
                 .font(.body)
@@ -203,7 +203,7 @@ public struct AskUserCard: View {
         CompactCardRow(line: event.compactLine, timestamp: timestamp, expanded: $expanded) {
             if isAnswered {
                 Text(answerSummary.map { splitLeadingGlyph($0).text } ?? "Answered")
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(.matronSecondary)
             } else if !isExpired, case .choice(let options, _) = event.kind {
                 // On the line, beside the buttons it is about: a failed tap
                 // must not look like a no-op on a folded row.

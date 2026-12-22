@@ -72,13 +72,13 @@ struct VoiceNoteRecordingIndicator: View {
                 if hotkey != .off {
                     Text("\(hotkey.label) to send")
                         .font(.subheadline)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
             }
             if let microphone {
                 Label("Recording from: \(microphone)", systemImage: "mic.fill")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .lineLimit(1)
             }
         }

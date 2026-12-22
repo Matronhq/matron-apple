@@ -49,19 +49,19 @@ struct IntegrationsSettingsView: View {
     var body: some View {
         Form {
             Section {
-                Text(IntegrationsText.intro).font(.callout).foregroundStyle(.secondary)
+                Text(IntegrationsText.intro).font(.callout).foregroundStyle(.matronSecondary)
             }
             if let error = model.errorMessage {
                 Section { Text(error).foregroundStyle(.red) }
             }
             if model.isDisabled {
                 Section {
-                    Text(IntegrationError.disabled.localizedDescription).foregroundStyle(.secondary)
+                    Text(IntegrationError.disabled.localizedDescription).foregroundStyle(.matronSecondary)
                 }
             } else {
                 Section {
                     if model.live.isEmpty {
-                        Text(model.isLoading ? "Loading…" : IntegrationsText.empty).foregroundStyle(.secondary)
+                        Text(model.isLoading ? "Loading…" : IntegrationsText.empty).foregroundStyle(.matronSecondary)
                     }
                     ForEach(model.live) { integration in
                         link(integration)
@@ -125,7 +125,7 @@ struct RemovedIntegrationsView: View {
         Form {
             Section {
                 if model.removed.isEmpty {
-                    Text("No removed integrations.").foregroundStyle(.secondary)
+                    Text("No removed integrations.").foregroundStyle(.matronSecondary)
                 }
                 ForEach(model.removed) { integration in
                     NavigationLink {
@@ -151,24 +151,24 @@ struct IntegrationRow: View {
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: integration.isSuspended ? "exclamationmark.triangle.fill" : IntegrationIdentities.symbol)
-                .foregroundStyle(integration.isRevoked ? Color.secondary
+                .foregroundStyle(integration.isRevoked ? Color.matronSecondaryLabel
                                  : integration.isSuspended ? Color.orange : Color.accentColor)
                 .frame(width: 22)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
                     Text(verbatim: integration.displayName).font(.body.weight(.medium))
                     if !integration.slug.isEmpty {
-                        Text(verbatim: integration.slug).font(.caption.monospaced()).foregroundStyle(.secondary)
+                        Text(verbatim: integration.slug).font(.caption.monospaced()).foregroundStyle(.matronSecondary)
                     }
                     if integration.pushLevel == .quiet, !integration.isRevoked {
-                        Image(systemName: "bell.slash").font(.caption).foregroundStyle(.secondary)
+                        Image(systemName: "bell.slash").font(.caption).foregroundStyle(.matronSecondary)
                             .accessibilityLabel("Quiet")
                     }
                 }
                 if !integration.isRemoved {
-                    Text(verbatim: integration.scopeSummary).font(.caption).foregroundStyle(.secondary)
+                    Text(verbatim: integration.scopeSummary).font(.caption).foregroundStyle(.matronSecondary)
                 }
-                Text(verbatim: Self.activity(integration)).font(.caption).foregroundStyle(.tertiary)
+                Text(verbatim: Self.activity(integration)).font(.caption).foregroundStyle(.matronSecondary)
             }
         }
         .padding(.vertical, 2)
@@ -217,7 +217,7 @@ struct IntegrationDetailView: View {
                 .onAppear { name = integration.displayName }
                 .task { await model.loadLogs(for: integration) }
         } else {
-            Text("This integration is gone.").foregroundStyle(.secondary)
+            Text("This integration is gone.").foregroundStyle(.matronSecondary)
         }
     }
 
@@ -269,7 +269,7 @@ struct IntegrationDetailView: View {
                         Toggle(isOn: scopeBinding(scope, of: integration)) {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(verbatim: scope.title)
-                                Text(verbatim: scope.detail).font(.caption).foregroundStyle(.secondary)
+                                Text(verbatim: scope.detail).font(.caption).foregroundStyle(.matronSecondary)
                             }
                         }
                         .disabled(model.isWorking)
@@ -286,7 +286,7 @@ struct IntegrationDetailView: View {
                         VStack(alignment: .leading, spacing: 1) {
                             Text("Quiet")
                             Text("Its messages don't notify you. They still show as unread.")
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(.matronSecondary)
                         }
                     }
                     .disabled(model.isWorking)
@@ -412,7 +412,7 @@ struct AddIntegrationSheet: View {
                             set: { if $0 { scopes.insert(scope) } else { scopes.remove(scope) } })) {
                             VStack(alignment: .leading, spacing: 1) {
                                 Text(verbatim: scope.title)
-                                Text(verbatim: scope.detail).font(.caption).foregroundStyle(.secondary)
+                                Text(verbatim: scope.detail).font(.caption).foregroundStyle(.matronSecondary)
                             }
                         }
                     }
@@ -517,14 +517,14 @@ struct IntegrationWritesView: View {
     var body: some View {
         List {
             if writes.isEmpty {
-                Text("No writes in the last 90 days.").foregroundStyle(.secondary)
+                Text("No writes in the last 90 days.").foregroundStyle(.matronSecondary)
             }
             ForEach(writes) { write in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: write.summary)
                         .foregroundStyle(write.isProblem ? Color.orange : Color.primary)
                     Text(verbatim: IntegrationRow.relative(write.at) + " · \(write.httpStatus)")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(.matronSecondary)
                 }
             }
         }
@@ -539,16 +539,16 @@ struct IntegrationChangesView: View {
     var body: some View {
         List {
             if changes.isEmpty {
-                Text("No changes yet.").foregroundStyle(.secondary)
+                Text("No changes yet.").foregroundStyle(.matronSecondary)
             }
             ForEach(changes) { change in
                 VStack(alignment: .leading, spacing: 2) {
                     Text(verbatim: change.title)
                     if let detail = change.detail {
-                        Text(verbatim: detail).font(.caption).foregroundStyle(.secondary)
+                        Text(verbatim: detail).font(.caption).foregroundStyle(.matronSecondary)
                     }
                     Text(verbatim: "From \(change.actor) · " + IntegrationRow.relative(change.at))
-                        .font(.caption).foregroundStyle(.tertiary)
+                        .font(.caption).foregroundStyle(.matronSecondary)
                 }
             }
         }

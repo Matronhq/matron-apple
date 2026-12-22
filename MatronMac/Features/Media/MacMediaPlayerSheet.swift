@@ -247,7 +247,7 @@ struct MacMediaPlayerSheet: View {
             if let systemImage {
                 Image(systemName: systemImage)
                     .font(.system(size: 36))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             } else {
                 ProgressView()
                     .controlSize(.large)
@@ -258,7 +258,7 @@ struct MacMediaPlayerSheet: View {
                 .multilineTextAlignment(.center)
             Text(message)
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .multilineTextAlignment(.center)
         }
         .frame(minWidth: preview.isVideo ? 640 : 420, minHeight: preview.isVideo ? 360 : nil)

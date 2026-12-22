@@ -31,15 +31,15 @@ public struct MilestoneCard: View {
                     .foregroundStyle(MissionGlyph.tint(marker.kind))
                 VStack(alignment: .leading, spacing: 3) {
                     HStack(spacing: 6) {
-                        Text("#\(marker.num)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        Text("#\(marker.num)").font(.caption.monospacedDigit()).foregroundStyle(.matronSecondary)
                         Text(marker.title).font(.subheadline.weight(.medium)).lineLimit(2)
                     }
                     if !marker.body.isEmpty {
                         Text(marker.body.replacingOccurrences(of: "\n", with: " "))
-                            .font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                            .font(.caption).foregroundStyle(.matronSecondary).lineLimit(3)
                     }
                     Text(Self.subtitle(for: marker))
-                        .font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+                        .font(.caption2.weight(.semibold)).foregroundStyle(.matronSecondary)
                 }
                 Spacer(minLength: 0)
                 Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
@@ -86,7 +86,7 @@ public struct MissionNotice: View {
 
     public var body: some View {
         Button(action: onOpen) {
-            Text(Self.text(for: marker)).font(.caption).lineLimit(2).foregroundStyle(.secondary)
+            Text(Self.text(for: marker)).font(.caption).lineLimit(2).foregroundStyle(.matronSecondary)
         }
         .buttonStyle(.plain)
         .accessibilityElement(children: .combine)

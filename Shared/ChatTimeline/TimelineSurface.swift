@@ -1,4 +1,5 @@
 import CoreGraphics
+import MatronDesignSystem
 
 /// What a platform timeline view must do for `TimelineSession`.
 ///
@@ -30,6 +31,9 @@ import CoreGraphics
     func requestSync()
     /// The follow state changed (drives the jump button).
     func followingChanged(_ following: Bool)
+    /// The jump button's "Sent ✓" pill changed (an own send from further
+    /// up), or nil for the plain button.
+    func sentPillChanged(_ pill: SentWhileReading?)
     /// The scroll view's real offset right now (content space, top-down),
     /// for diagnostics only — the INVARIANT breadcrumb logs it beside the
     /// model's. `nil` (the default) when the surface doesn't report one.
@@ -38,4 +42,5 @@ import CoreGraphics
 
 extension TimelineSurface {
     var currentOffsetY: CGFloat? { nil }
+    func sentPillChanged(_ pill: SentWhileReading?) {}
 }

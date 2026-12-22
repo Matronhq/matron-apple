@@ -51,7 +51,7 @@ public struct MicrophoneMenu: View {
                     .imageScale(.small)
             }
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
         }
         .menuIndicator(.hidden)
         .fixedSize()

@@ -65,7 +65,7 @@ struct MacDevicesView: View {
                 // is already shown in the footer bar.
                 if viewModel.devices.isEmpty && !viewModel.isLoading && viewModel.errorMessage == nil {
                     Text("No devices — that's odd, this Mac should be here. Try Refresh.")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         .font(.callout)
                 }
             }
@@ -182,7 +182,7 @@ struct DeviceRow: View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: device.symbolName)
                 .font(.title3)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .frame(width: 24)
             DeviceRowLayout(detailsMinWidth: Self.detailsMinWidth) {
                 details
@@ -216,12 +216,12 @@ struct DeviceRow: View {
             }
             Text(caption)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .fixedSize(horizontal: false, vertical: true)
             if let newSessions {
                 Text("New sessions: \(newSessions)")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             // The box's limits with when each resets (session and week),

@@ -183,6 +183,9 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         func setTail(_ tail: [JournalEvent], epoch: Int, rewritten: Set<Int64> = []) {
             guard epoch == tailEpoch else { return }
             pendingAnchor = nil
+            // The first delivery is the chat's history; anything above it
+            // arrives live (an empty chat: everything).
+            if historyCeiling == nil { historyCeiling = tail.last?.seq ?? 0 }
             for seq in rewritten {
                 mappedCache[seq] = nil
                 unmappable.remove(seq)
@@ -324,6 +327,20 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         /// Rows the user discarded: no journal row is coming for them, so
         /// their echo leaves with the row instead of being held.
         private var discardedSendIDs: Set<String> = []
+        /// Own text rows that arrived live and matched no echo: the
+        /// confirmation got here before the outbox observation reported the
+        /// row as attempted. When an attempted row with that text then
+        /// leaves the outbox (the engine deleted it, so it was delivered),
+        /// its echo is not held: no later pass brings this journal row
+        /// again, so a held echo would show "Sending…" beside the delivered
+        /// message until the staleness sweep. Only used for rows that have
+        /// left, never to hide one still in the outbox. Rows from the first
+        /// tail delivery (history) and the journal's hidden `fallback_for` mirrors
+        /// are not recorded. Swept with the overlay's staleness.
+        private var unclaimedOwnRows: [(body: String, seen: Date)] = []
+        /// The newest seq of the first tail delivery: rows at or below it
+        /// are history. Nil until that delivery lands.
+        private var historyCeiling: Int64?
         /// Last-known engine connection state — drives the queued/sending
         /// glyph on pending sends (see `sendState(for:)`).
         private(set) var syncState: SyncConnectionState = .connecting
@@ -510,6 +527,9 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
                         }
                         if let match = candidates.first(where: { $0.state == .queued }) ?? candidates.first {
                             suppressedSendIDs.insert(match.localID)
+                        } else if let historyCeiling, event.seq > historyCeiling,
+                                  event.payload["fallback_for"] == nil {
+                            unclaimedOwnRows.append((body, Date()))
                         }
                     }
                 }
@@ -524,6 +544,7 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
             // discard, or sign-out. A held echo is no longer one: its row
             // was confirmed and committed, so the sweep may drop it.
             heldSends = heldSends.filter { $0.value.since > cutoff }
+            unclaimedOwnRows.removeAll { $0.seen <= cutoff }
             if let current = activity, current.updated <= cutoff { activity = nil }
             // Tool streams are exempt from the short text-overlay cutoff —
             // a quiet build step legitimately produces nothing for minutes.
@@ -550,12 +571,24 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
             let now = Date()
             for row in outboxRows where !remaining.contains(row.localID) && row.attempts > 0
                 && !suppressedSendIDs.contains(row.localID) && !discardedSendIDs.contains(row.localID) {
+                // Its journal row was already reconciled: nothing to wait for.
+                if claimUnclaimedOwnRow(for: row) { continue }
                 heldSends[row.localID] = (row, now)
             }
             for id in remaining { heldSends.removeValue(forKey: id) }
             outboxRows = rows
             suppressedSendIDs.formIntersection(remaining)
             discardedSendIDs.formIntersection(remaining)
+        }
+
+        /// Takes the oldest unclaimed own row with `row`'s text. No time
+        /// check: journal times are the server's and `createdAt` is the
+        /// device's, so a clock difference would make one wrong.
+        private func claimUnclaimedOwnRow(for row: OutboxRecord) -> Bool {
+            guard let index = unclaimedOwnRows.firstIndex(where: { row.matches(journalBody: $0.body) })
+            else { return false }
+            unclaimedOwnRows.remove(at: index)
+            return true
         }
 
         /// Marks a send the user is discarding, before its row is deleted.

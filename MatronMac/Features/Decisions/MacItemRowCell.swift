@@ -633,6 +633,17 @@ final class MacItemRowCell: MacDrawnCellView {
         }
     }
 
+    /// The grey (out of focus) selection changes no background style, so
+    /// the row view's own selection is what says to redraw.
+    private var selectionObservation: NSKeyValueObservation?
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        selectionObservation = (superview as? NSTableRowView)?.observe(\.isSelected) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.needsDisplay = true }
+        }
+    }
+
     // MARK: Drawing
 
     override func draw(_ dirtyRect: NSRect) {
@@ -640,7 +651,11 @@ final class MacItemRowCell: MacDrawnCellView {
         let emphasized = backgroundStyle == .emphasized
         let selected = NSColor.alternateSelectedControlTextColor
         let primary: NSColor = emphasized ? selected : .labelColor
-        let secondary: NSColor = emphasized ? selected.withAlphaComponent(0.75) : .secondaryLabelColor
+        // A selected row out of focus keeps the normal background style
+        // and draws on the grey selection fill.
+        let isSelected = (superview as? NSTableRowView)?.isSelected == true
+        let secondary: NSColor = emphasized ? selected.withAlphaComponent(0.9)
+            : isSelected ? .matronTextSecondaryOnSelected : .matronTextSecondary
         let tertiary: NSColor = emphasized ? selected.withAlphaComponent(0.6) : .tertiaryLabelColor
         let style = presentation.style
         let layout = Self.layout(for: item, origin: presentation.origin, closedCaption: closedCaption,
@@ -667,7 +682,10 @@ final class MacItemRowCell: MacDrawnCellView {
             case .consent: color = secondary
             case .status(_, .needsYou): color = emphasized ? selected : .systemOrange
             case .status(_, .notice): color = secondary
-            default: color = tertiary
+            // The number, the origin, the comment count and the other
+            // captions are information: the secondary ink, not the
+            // tertiary one (under 2:1 in light).
+            default: color = secondary
             }
             drawCaption(part.part, in: part.frame, color: color)
         }
@@ -785,7 +803,7 @@ final class MacDecisionsShowMoreCell: MacDrawnCellView {
 
     override func draw(_ dirtyRect: NSRect) {
         let text = NSAttributedString(string: Self.title, attributes: [
-            .font: Self.font, .foregroundColor: NSColor.secondaryLabelColor,
+            .font: Self.font, .foregroundColor: NSColor.matronTextSecondary,
         ])
         let width = MacChatListCell.fittedWidth(text, in: bounds.width)
         let lineHeight: CGFloat = 16

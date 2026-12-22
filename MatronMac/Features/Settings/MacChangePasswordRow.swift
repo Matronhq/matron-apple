@@ -57,7 +57,7 @@ struct MacChangePasswordSheet: View {
                     .accessibilityIdentifier("changePassword.signOutOthers")
                 Text(ChangePasswordModel.signOutOthersHelp)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
             if let error = model.errorMessage {
                 Text(error)
@@ -85,7 +85,7 @@ struct MacChangePasswordSheet: View {
 
     private func field<Field: View>(_ label: String, @ViewBuilder _ content: () -> Field) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(label).font(.caption).foregroundStyle(.matronSecondary)
             content().textFieldStyle(.roundedBorder).accessibilityLabel(label)
         }
     }

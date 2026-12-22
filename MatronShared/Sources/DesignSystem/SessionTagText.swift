@@ -25,14 +25,14 @@ public enum SessionTagText {
         sessionShort: String?,
         colorScheme: ColorScheme
     ) -> Text? {
-        let tint = boxName.map { BoxChip.textTint(for: $0, in: colorScheme) } ?? .secondary
+        let tint = boxName.map { BoxChip.textTint(for: $0, in: colorScheme) } ?? .matronSecondaryLabel
         let letter = boxLetter.map {
             Text($0).foregroundStyle(tint).fontWeight(.semibold)
         }
         let short = sessionShort.map { s -> Text in
             let glyphs = Text(s).foregroundStyle(.primary)
             guard boxLetter != nil else { return glyphs }
-            return Text(":").foregroundStyle(.secondary) + glyphs
+            return Text(":").foregroundStyle(.matronSecondary) + glyphs
         }
         switch (letter, short) {
         case (nil, nil): return nil
@@ -57,7 +57,7 @@ public enum SessionTagText {
         colorScheme: ColorScheme
     ) -> Text? {
         guard letters.count >= 2, letters.count == names.count else { return nil }
-        let separator = Text(letters.count == 2 ? "↔" : ",").foregroundStyle(.secondary)
+        let separator = Text(letters.count == 2 ? "↔" : ",").foregroundStyle(.matronSecondary)
         var run: Text?
         for (letter, name) in zip(letters, names) {
             let colored = Text(letter)
@@ -67,7 +67,7 @@ public enum SessionTagText {
         }
         guard let tag = run else { return nil }
         guard let short = sessionShort else { return tag }
-        return tag + Text(":").foregroundStyle(.secondary)
+        return tag + Text(":").foregroundStyle(.matronSecondary)
             + Text(short).foregroundStyle(.primary)
     }
 
@@ -77,7 +77,7 @@ public enum SessionTagText {
     /// room with one uncached side never reads like a solo session. `nil`
     /// when there is nothing to show.
     public static func participants(_ tags: [SessionTagInputs], missing: Int = 0, colorScheme: ColorScheme) -> Text? {
-        let separator = Text(" ↔ ").foregroundStyle(.secondary)
+        let separator = Text(" ↔ ").foregroundStyle(.matronSecondary)
         var line: Text?
         for tag in tags {
             guard let run = run(boxLetter: tag.boxLetter, boxName: tag.boxName,
@@ -85,7 +85,7 @@ public enum SessionTagText {
             line = line.map { $0 + separator + run } ?? run
         }
         guard missing > 0 else { return line }
-        let more = Text("+\(missing)").foregroundStyle(.secondary)
+        let more = Text("+\(missing)").foregroundStyle(.matronSecondary)
         return line.map { $0 + Text(" ") + more } ?? more
     }
 

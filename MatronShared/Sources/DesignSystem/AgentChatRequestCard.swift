@@ -103,7 +103,7 @@ public struct AgentChatRequestCard: View {
                 // way there is nothing left to press.
                 Text("This request is no longer waiting for an answer.")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
 
             if case .failed(let message) = state {
@@ -138,15 +138,15 @@ public struct AgentChatRequestCard: View {
             Text(text)
         } icon: {
             Image(systemName: approved ? "checkmark.circle.fill" : "xmark.circle.fill")
-                .foregroundStyle(approved ? .green : .secondary)
+                .foregroundStyle(approved ? Color.green : Color.matronSecondaryLabel)
         }
         .font(.callout)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.matronSecondary)
     }
 
     private func detail(label: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(label).font(.caption).foregroundStyle(.matronSecondary)
             Text(value).font(.callout)
         }
     }

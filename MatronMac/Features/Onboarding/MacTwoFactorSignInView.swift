@@ -45,7 +45,7 @@ struct MacTwoFactorSignInView: View {
             Text(title).font(.headline)
             Text(detail)
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -55,7 +55,7 @@ struct MacTwoFactorSignInView: View {
     @ViewBuilder private func codeEntry(submitTitle: String, allowsRecoveryCode: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(viewModel.usesRecoveryCode ? "Recovery code" : "Code")
-                .font(.caption).foregroundStyle(.secondary)
+                .font(.caption).foregroundStyle(.matronSecondary)
             TextField(viewModel.usesRecoveryCode ? "xxxx-xxxx-xxxx-xxxx" : "123456", text: $viewModel.code)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(.title3, design: .monospaced))

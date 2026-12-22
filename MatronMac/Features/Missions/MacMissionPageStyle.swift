@@ -107,9 +107,9 @@ enum MacMissionPalette {
 /// A small-caps section label: "STATUS", "LATEST STEP", "NEEDS YOU".
 struct MacMissionSectionLabel: View {
     let text: String
-    var tint: Color = .secondary
+    var tint: Color = .matronSecondaryLabel
 
-    init(_ text: String, tint: Color = .secondary) { self.text = text; self.tint = tint }
+    init(_ text: String, tint: Color = .matronSecondaryLabel) { self.text = text; self.tint = tint }
 
     var body: some View {
         Text(text.uppercased())

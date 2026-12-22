@@ -228,14 +228,14 @@ final class MacPendingItemCell: MacDrawnCellView {
         if let glyph = MacItemRowCell.columnGlyphImage(row.kind) {
             MacChatListCell.drawSymbol(glyph, color: .tertiaryLabelColor, in: layout.glyph)
         }
-        let title = Self.titleString(row, color: .secondaryLabelColor)
+        let title = Self.titleString(row, color: .matronTextSecondary)
         for (index, line) in MacItemRowCell.titleLines(title, width: layout.title.width).enumerated() {
             let frame = NSRect(x: layout.title.minX, y: layout.title.minY + CGFloat(index) * M.titleLineHeight,
                                width: layout.title.width, height: M.titleLineHeight)
             MacItemRowCell.draw(line, in: frame)
         }
         let caption = MacItemRowCell.captionString(row.isFailed ? Self.failed : Self.sending,
-                                                   color: row.isFailed ? .systemRed : .secondaryLabelColor)
+                                                   color: row.isFailed ? .systemRed : .matronTextSecondary)
         MacChatListCell.drawLine(caption, in: layout.caption, lineHeight: M.captionLineHeight)
         let scale = window?.backingScaleFactor ?? 2
         NSColor.separatorColor.setFill()

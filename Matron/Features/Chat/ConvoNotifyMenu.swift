@@ -50,7 +50,7 @@ struct ConvoNotifyMenu: View {
 struct ConvoNotifySilencedIcon: View {
     var body: some View {
         Image(systemName: "bell.slash")
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
             .accessibilityLabel("Notifications off")
     }
 }

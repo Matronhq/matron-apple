@@ -106,6 +106,10 @@ public struct ItemRecord: Codable, FetchableRecord, PersistableRecord, Equatable
     /// `item_integration_source` migration.
     public var sourceJson: String?
     public var pendingOwner: Bool?
+    /// The action the agent would pick and its reason. Nullable: added by
+    /// the `item_recommended_action` migration.
+    public var recommendedAction: String?
+    public var recommendedReason: String?
 
     enum CodingKeys: String, CodingKey {
         case id, num, kind, state, resolution, awaiting, rank, title, body, supersedes
@@ -127,6 +131,8 @@ public struct ItemRecord: Codable, FetchableRecord, PersistableRecord, Equatable
         case chosenActionsJson = "chosen_actions_json"
         case sourceJson = "source_json"
         case pendingOwner = "pending_owner"
+        case recommendedAction = "recommended_action"
+        case recommendedReason = "recommended_reason"
     }
 
     public init(_ i: TrackerItem) {
@@ -150,6 +156,8 @@ public struct ItemRecord: Codable, FetchableRecord, PersistableRecord, Equatable
         chosenActionsJson = i.chosenActions.count > 1 || i.chosenActions.first != i.chosenAction ? enc(i.chosenActions) : nil
         sourceJson = i.storedIntegrationSource.map { enc($0) }
         pendingOwner = i.storedPendingOwner ? true : nil
+        recommendedAction = i.recommendedAction
+        recommendedReason = i.recommendedReason
     }
 
     public var item: TrackerItem {
@@ -171,7 +179,8 @@ public struct ItemRecord: Codable, FetchableRecord, PersistableRecord, Equatable
                     stepUp: stepUp ?? false, subject: subjectJson.flatMap { dec($0, [String: String].self) },
                     multiSelect: multiSelect ?? false, chosenActions: chosenActionsJson.flatMap { dec($0, [String].self) },
                     integrationSource: sourceJson.flatMap { dec($0, IntegrationSource.self) },
-                    pendingOwner: pendingOwner ?? false)
+                    pendingOwner: pendingOwner ?? false,
+                    recommendedAction: recommendedAction, recommendedReason: recommendedReason)
     }
 }
 
@@ -197,6 +206,7 @@ public struct ItemCommentRecord: Codable, FetchableRecord, PersistableRecord, Eq
         var stepUp: Bool?; var subject: [String: String]?; var signedKeyID: String?
         var multiSelect: Bool?; var chosenActions: [String]?; var selected: [String]?
         var source: IntegrationSource?
+        var recommendedAction: String?; var recommendedReason: String?
     }
     private struct Snap: Codable { var state: String?; var resolution: String?; var awaiting: String? }
 
@@ -207,7 +217,8 @@ public struct ItemCommentRecord: Codable, FetchableRecord, PersistableRecord, Eq
             || c.deviceName != nil || c.convoID != nil || c.convoTitle != nil
             || c.contributor != nil || c.attribution != nil || c.replaces != nil
             || c.stepUp || c.subject != nil || c.signedKeyID != nil
-            || c.multiSelect || !c.selected.isEmpty || c.storedIntegrationSource != nil || c.chosenActions != (c.chosenAction.map { [$0] } ?? []) {
+            || c.multiSelect || !c.selected.isEmpty || c.storedIntegrationSource != nil
+            || c.recommendedAction != nil || c.recommendedReason != nil || c.chosenActions != (c.chosenAction.map { [$0] } ?? []) {
             let snap = { (s: TrackerItem.StatusSnapshot?) in s.map { Snap(state: $0.state?.rawValue, resolution: $0.resolution?.rawValue, awaiting: $0.awaiting?.rawValue) } }
             metaJson = enc(Meta(from: snap(c.statusFrom), to: snap(c.statusTo), action: c.action,
                                 actions: c.actions.isEmpty ? nil : c.actions, chosenAction: c.chosenAction, replyTo: c.replyTo,
@@ -217,7 +228,8 @@ public struct ItemCommentRecord: Codable, FetchableRecord, PersistableRecord, Eq
                                 multiSelect: c.multiSelect ? true : nil,
                                 chosenActions: c.chosenActions == (c.chosenAction.map { [$0] } ?? []) ? nil : c.chosenActions,
                                 selected: c.selected.isEmpty ? nil : c.selected,
-                                source: c.storedIntegrationSource))
+                                source: c.storedIntegrationSource,
+                                recommendedAction: c.recommendedAction, recommendedReason: c.recommendedReason))
         } else { metaJson = nil }
     }
 
@@ -237,7 +249,8 @@ public struct ItemCommentRecord: Codable, FetchableRecord, PersistableRecord, Eq
                               stepUp: meta?.stepUp ?? false, subject: meta?.subject, signedKeyID: meta?.signedKeyID,
                               multiSelect: meta?.multiSelect ?? false, chosenActions: meta?.chosenActions,
                               selected: meta?.selected ?? [],
-                              integrationSource: meta?.source)
+                              integrationSource: meta?.source,
+                              recommendedAction: meta?.recommendedAction, recommendedReason: meta?.recommendedReason)
     }
 }
 

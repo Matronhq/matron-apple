@@ -2359,7 +2359,7 @@ struct MacArchivedButtonRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .accessibilityIdentifier("sidebar.archived")
@@ -2476,15 +2476,15 @@ struct MacChatRow: View {
                     // fix as the iOS ChatRow).
                     Text(summary.snippet.isEmpty ? " " : summary.snippet)
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         .lineLimit(1, reservesSpace: true)
                     if let lastActivity = summary.lastActivity {
                         if !summary.snippet.isEmpty {
-                            Text("·").foregroundStyle(.secondary)
+                            Text("·").foregroundStyle(.matronSecondary)
                         }
                         RelativeMinuteTimeView(lastActivity)
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                             .layoutPriority(1)
                     }
                 }
@@ -2519,7 +2519,7 @@ private struct MacNewChatPlaceholder: View {
             Text("New chat — Task 14").font(.headline)
             Text("Bot picker lands in Task 14.")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             Button("Dismiss", action: onDismiss)
         }
         .padding(40)

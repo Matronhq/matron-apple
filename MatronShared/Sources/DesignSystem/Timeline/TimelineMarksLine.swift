@@ -49,7 +49,7 @@ public struct TimelineMarksLine: View {
             Text(TimelineFormat.doneMark(marks.done)).foregroundStyle(Color.green)
         }
         if marks.next {
-            Text(TimelineFormat.nextMark).foregroundStyle(.secondary)
+            Text(TimelineFormat.nextMark).foregroundStyle(.matronSecondary)
         }
     }
 }

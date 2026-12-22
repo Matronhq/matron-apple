@@ -131,7 +131,7 @@ public struct MissionsDashboardView: View {
 
     private func askedCaption(_ askedAt: Date, now: Date) -> some View {
         Label(MissionsDashboardFormat.askedLabel(askedAt: askedAt, now: now), systemImage: "arrow.triangle.2.circlepath")
-            .font(.caption).foregroundStyle(.secondary)
+            .font(.caption).foregroundStyle(.matronSecondary)
             .accessibilityIdentifier("missions.asked")
     }
 

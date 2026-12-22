@@ -33,7 +33,7 @@ struct MacGeneralSettingsPane: View {
             } footer: {
                 Text("Press the key from any app to start a voice note in the open chat, and again to send it. On Apple keyboards F5 is the Dictation key: turn off the Dictation shortcut in System Settings → Keyboard, or pick another key.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
             Section {
                 Toggle("Stay connected in the background", isOn: $stayConnected)
@@ -42,7 +42,7 @@ struct MacGeneralSettingsPane: View {
             } footer: {
                 Text("When this is off, Matron disconnects a minute after its windows are hidden or covered, to save battery. Notifications and the Dock badge still update, though changes in muted chats can take a few minutes to show. Turn this on to stay connected all the time. This uses more battery.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
             MacNewChatDefaultsSection(store: deps.newChatDefaults(for: session))
             MacAutoArchiveSettingsSection(store: deps.userSettings(for: session))

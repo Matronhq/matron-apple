@@ -25,7 +25,7 @@ struct MacForgotPasswordSheet: View {
                 }
             } else {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text(SignInViewModel.forgotIdentifierLabel).font(.caption).foregroundStyle(.secondary)
+                    Text(SignInViewModel.forgotIdentifierLabel).font(.caption).foregroundStyle(.matronSecondary)
                     TextField("", text: $viewModel.forgotIdentifier)
                         .textFieldStyle(.roundedBorder)
                         .textContentType(.username)

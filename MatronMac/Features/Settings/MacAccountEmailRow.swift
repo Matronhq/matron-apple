@@ -16,7 +16,7 @@ struct MacAccountEmailRow: View {
                 HStack(spacing: 8) {
                     switch model.phase {
                     case .loading: ProgressView().controlSize(.small)
-                    case .failed: Text("Unknown").foregroundStyle(.secondary)
+                    case .failed: Text("Unknown").foregroundStyle(.matronSecondary)
                     default:
                         Text(model.valueText ?? "")
                             .lineLimit(1)
@@ -48,7 +48,7 @@ struct MacAccountEmailSheet: View {
                 .font(.system(size: 17, weight: .semibold))
             Text(AccountEmailModel.help)
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             field(AccountEmailModel.fieldLabel) {
                 TextField("", text: $model.email)
                     .textContentType(.emailAddress)
@@ -92,7 +92,7 @@ struct MacAccountEmailSheet: View {
 
     private func field<Field: View>(_ label: String, @ViewBuilder _ content: () -> Field) -> some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(label).font(.caption).foregroundStyle(.matronSecondary)
             content().textFieldStyle(.roundedBorder).accessibilityLabel(label)
         }
     }

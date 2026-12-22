@@ -23,7 +23,7 @@ public struct PaginatingHeader: View {
                 .controlSize(.small)
             Text("Loading earlier messages…")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
         }
         .padding(.horizontal, 12)
         .padding(.vertical, 6)

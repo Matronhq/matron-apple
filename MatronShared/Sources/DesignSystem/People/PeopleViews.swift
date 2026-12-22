@@ -104,7 +104,7 @@ public struct InvitePreviewDetails: View {
             }
             Text(ContactInvitePreview.checkNote)
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -114,7 +114,7 @@ public struct InvitePreviewDetails: View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label)
                 .font(.subheadline)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             value()
         }
     }
@@ -149,12 +149,12 @@ public struct ContactRow: View {
             } else if let line = contact.unreachableLine {
                 Label(line, systemImage: "wifi.exclamationmark")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .fixedSize(horizontal: false, vertical: true)
             } else if let line = contact.stateLine {
                 Text(line)
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
         }
         .accessibilityElement(children: .combine)
@@ -179,7 +179,7 @@ public struct OpenInviteRow: View {
                 Text("Made \(invite.createdAt.formatted(date: .abbreviated, time: .shortened))")
                 Text("Expires \(invite.expiresAt.formatted(date: .abbreviated, time: .shortened))")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
             Spacer()
             Button("Withdraw", role: .destructive, action: onWithdraw)

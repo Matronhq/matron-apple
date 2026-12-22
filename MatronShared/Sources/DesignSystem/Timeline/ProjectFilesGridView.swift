@@ -89,7 +89,7 @@ public struct ProjectFilesGridView: View {
                 .clipShape(shape)
                 .overlay(shape.strokeBorder(Color.primary.opacity(0.10)))
             Text(ProjectFeedFormat.fileName(file)).font(M.tileNameFont).foregroundStyle(Color.primary).lineLimit(1)
-            Text(meta).font(M.tileMetaFont.monospacedDigit()).foregroundStyle(.secondary).lineLimit(1)
+            Text(meta).font(M.tileMetaFont.monospacedDigit()).foregroundStyle(.matronSecondary).lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())

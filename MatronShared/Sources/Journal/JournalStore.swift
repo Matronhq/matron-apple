@@ -1138,6 +1138,14 @@ public final class JournalStore: @unchecked Sendable {
             try Self.addColumnIfMissing(db, table: "item", column: "source_json", .text)
             try Self.addColumnIfMissing(db, table: "item", column: "pending_owner", .boolean)
         }
+        // Recommended action: the button an agent would pick, and its
+        // reason. The watermarks are cleared so items cached before this
+        // build (which dropped the fields) are fetched again.
+        migrator.registerMigration("item_recommended_action") { db in
+            try Self.addColumnIfMissing(db, table: "item", column: "recommended_action", .text)
+            try Self.addColumnIfMissing(db, table: "item", column: "recommended_reason", .text)
+            try db.execute(sql: "DELETE FROM meta WHERE key = 'items_watermark_all' OR key LIKE 'items_watermark_convo_%'")
+        }
         return migrator
     }
 

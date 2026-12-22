@@ -230,18 +230,18 @@ struct SignInView: View {
                         .frame(width: 220, height: 220)
                     Text("Scan this with a phone that's signed in to Matron")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
             case .connecting(let host):
                 VStack(spacing: 12) {
                     ProgressView()
                     Text("Connecting to \(host)…")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
             case .error(let message):
                 VStack(spacing: 8) {
-                    Text(message).font(.footnote).foregroundStyle(.secondary)
+                    Text(message).font(.footnote).foregroundStyle(.matronSecondary)
                     Button("Retry") { Task { await rendezvousViewModel.start() } }
                 }
             }
@@ -263,7 +263,7 @@ struct SignInView: View {
                     if case .connecting(let host) = rendezvousViewModel.phase {
                         Text("Signing in to \(host) — approve the request on your signed-in device.")
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                     }
                 }
             }

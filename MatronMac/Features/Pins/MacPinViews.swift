@@ -48,7 +48,7 @@ struct MacPinSuccessorBanner: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: "arrow.turn.down.right").foregroundStyle(.secondary)
+            Image(systemName: "arrow.turn.down.right").foregroundStyle(.matronSecondary)
             Text(text).font(.callout)
             Spacer()
             Button("Move Pin Here", action: onMove)
@@ -117,7 +117,7 @@ struct MacPinEditorSheet: View {
             }
             Text(error ?? "The name shows in place of the chat's title. Leave the emoji empty to show its first letter.")
                 .font(.caption)
-                .foregroundStyle(error == nil ? Color.secondary : Color.red)
+                .foregroundStyle(error == nil ? Color.matronSecondaryLabel : Color.red)
                 .fixedSize(horizontal: false, vertical: true)
             HStack {
                 Spacer()

@@ -66,7 +66,7 @@ public struct DiffCard: View {
                 // ToolCallCard already gives an expired tool output.
                 Text("Diff no longer stored on this device")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             } else if !visible.isEmpty {
                 ScrollView(.horizontal, showsIndicators: false) {
                     Text(renderedVisible(visible, memo: memo))
@@ -80,12 +80,12 @@ public struct DiffCard: View {
             if hidden > 0, !event.expired {
                 Button { expanded = true } label: {
                     Text("+\(hidden) more line\(hidden == 1 ? "" : "s")")
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(.matronSecondary)
                 }
                 .buttonStyle(.plain)
             } else if expanded && event.truncated && !event.expired {
                 Text("… diff truncated")
-                    .font(.caption2).foregroundStyle(.secondary)
+                    .font(.caption2).foregroundStyle(.matronSecondary)
             }
         }
         .padding(8)
@@ -100,9 +100,9 @@ public struct DiffCard: View {
             Button { expanded.toggle() } label: {
                 HStack(spacing: 8) {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(.matronSecondary)
                     Image(systemName: event.newFile ? "doc.badge.plus" : "doc.text")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(.matronSecondary)
                 }
                 .contentShape(Rectangle())
             }
@@ -111,7 +111,7 @@ public struct DiffCard: View {
             filenameView
 
             if let label = event.label {
-                Text(label).font(.caption).italic().foregroundStyle(.secondary).lineLimit(1)
+                Text(label).font(.caption).italic().foregroundStyle(.matronSecondary).lineLimit(1)
             }
             if event.newFile {
                 Text("new file")
@@ -124,7 +124,7 @@ public struct DiffCard: View {
             counts
             if event.truncated, !event.expired {
                 Text("…")
-                    .font(.caption2).bold().foregroundStyle(.secondary)
+                    .font(.caption2).bold().foregroundStyle(.matronSecondary)
             }
             Spacer(minLength: 0)
         }

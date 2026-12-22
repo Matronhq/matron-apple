@@ -28,14 +28,14 @@ struct MacUsageHistoryView: View {
                 .accessibilityIdentifier("usageHistory.meter")
             }
             if let error = viewModel.errorMessage {
-                Text(error).font(.callout).foregroundStyle(viewModel.history == nil ? Color.secondary : Color.red)
+                Text(error).font(.callout).foregroundStyle(viewModel.history == nil ? Color.matronSecondaryLabel : Color.red)
             }
             if table.rows.isEmpty {
                 if viewModel.errorMessage == nil {
                     Group {
                         if viewModel.hasLoaded {
                             Text("No usage history yet. A week shows here once it has reset.")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.matronSecondary)
                         } else {
                             ProgressView()
                         }
@@ -47,7 +47,7 @@ struct MacUsageHistoryView: View {
                 Text("Each cell is one weekly window: 100 minus the last reading before that account's reset. "
                      + "A deeper blue means more was left unused. The dashed cell is the week in progress.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
         }
         .task { await viewModel.load() }
@@ -65,7 +65,7 @@ struct MacUsageHistoryView: View {
                 Text("Average").frame(width: Self.averageWidth, alignment: .trailing)
             }
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
             .accessibilityHidden(true)
             ForEach(table.rows) { row in
                 rowView(row)
@@ -73,13 +73,13 @@ struct MacUsageHistoryView: View {
             Divider()
             HStack(spacing: 4) {
                 Text("All accounts, average")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .frame(width: Self.accountWidth, alignment: .leading)
                 ForEach(Array(table.columnAverages.enumerated()), id: \.offset) { _, average in
                     Text(average.map { "\($0)%" } ?? "—")
                         .font(.caption)
                         .monospacedDigit()
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         .frame(maxWidth: .infinity)
                 }
                 Color.clear.frame(maxWidth: .infinity).frame(height: 1)
@@ -92,7 +92,7 @@ struct MacUsageHistoryView: View {
         HStack(spacing: 4) {
             VStack(alignment: .leading, spacing: 1) {
                 Text(row.title).font(.body.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-                Text(Self.caption(row)).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(Self.caption(row)).font(.caption).foregroundStyle(.matronSecondary).lineLimit(1)
             }
             .frame(width: Self.accountWidth, alignment: .leading)
             ForEach(Array(row.cells.enumerated()), id: \.offset) { _, week in

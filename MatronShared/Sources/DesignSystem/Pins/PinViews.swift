@@ -66,7 +66,7 @@ public struct PinEditorFields: View {
         if Self.count(label) > labelMax {
             Text("Names are cut to \(labelMax) characters.")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
         }
         TextField("Emoji", text: $emoji, prompt: Text("📮 (optional)"))
             .accessibilityIdentifier("pin.emoji")

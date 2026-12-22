@@ -108,7 +108,7 @@ public struct AttachmentImage: View {
                             Text(isExpired ? "Expired" : placeholder)
                                 .font(.caption)
                         }
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                     }
                     .accessibilityElement(children: .ignore)
                     .accessibilityLabel(isExpired ? "Image, expired" : placeholder)
@@ -158,7 +158,7 @@ struct AttachmentNameLine: View {
             }
         }
         .font(.caption2)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.matronSecondary)
         .fullFilename(filename)
         .accessibilityElement(children: .combine)
     }

@@ -380,6 +380,12 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
         /// The user answered an integration's question while no agent was
         /// live to take it, so the answer waits for one (`pending_owner`).
         let pendingOwner: Bool
+        /// The action the agent would pick (`recommended_action`), and its
+        /// one-line reason (`recommended_reason`). A hint only: every action
+        /// stays a valid tap. `nil` when none is set and from a journal that
+        /// predates the fields.
+        let recommendedAction: String?
+        let recommendedReason: String?
     }
 
     public var id: String { storage.fields.id }
@@ -413,6 +419,8 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
     public var chosenAction: String? { storage.fields.chosenAction }
     public var multiSelect: Bool { storage.fields.multiSelect }
     public var chosenActions: [String] { storage.fields.chosenActions }
+    public var recommendedAction: String? { storage.fields.recommendedAction }
+    public var recommendedReason: String? { storage.fields.recommendedReason }
     public var lastUserInputAt: Date? { storage.fields.lastUserInputAt }
     public var working: ItemWorking? { storage.fields.working }
     public var handover: ItemHandover? { storage.fields.handover }
@@ -438,7 +446,8 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
                 working: ItemWorking? = nil, handover: ItemHandover? = nil, contributor: Contributor? = nil,
                 deviceName: String? = nil, stepUp: Bool = false, subject: [String: String]? = nil,
                 consentKind: String? = nil, multiSelect: Bool = false, chosenActions: [String]? = nil,
-                integrationSource: IntegrationSource? = nil, pendingOwner: Bool = false) {
+                integrationSource: IntegrationSource? = nil, pendingOwner: Bool = false,
+                recommendedAction: String? = nil, recommendedReason: String? = nil) {
         storage = Storage(Fields(
             id: id, num: num, kind: kind, state: state, resolution: resolution, awaiting: awaiting, rank: rank,
             title: title, body: body, labels: labels, links: links, attachments: attachments,
@@ -453,7 +462,14 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
                 return t.isEmpty ? nil : t
             },
             stepUp: stepUp, subject: subject, consentKind: consentKind,
-            integrationSource: integrationSource, pendingOwner: pendingOwner))
+            integrationSource: integrationSource, pendingOwner: pendingOwner,
+            recommendedAction: Self.nonEmpty(recommendedAction), recommendedReason: Self.nonEmpty(recommendedReason)))
+    }
+
+    /// A trimmed string, or `nil` when nothing is left.
+    static func nonEmpty(_ raw: String?) -> String? {
+        guard let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+        return t
     }
 
     public static func == (lhs: TrackerItem, rhs: TrackerItem) -> Bool {
@@ -500,7 +516,9 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
             multiSelect: json["multi_select"] as? Bool ?? false,
             chosenActions: json["chosen_actions"] as? [String],
             integrationSource: IntegrationSource(json: json["source"]),
-            pendingOwner: json["pending_owner"] as? Bool ?? false)
+            pendingOwner: json["pending_owner"] as? Bool ?? false,
+            recommendedAction: json["recommended_action"] as? String,
+            recommendedReason: json["recommended_reason"] as? String)
     }
 
     /// Where a closed item sorts in the For you list's Closed tab, and the
@@ -673,6 +691,11 @@ public struct TrackerComment: Identifiable, Equatable, Hashable, Sendable {
     }
     /// What the journal sent, whatever the switch says: what the cache keeps.
     public let storedIntegrationSource: IntegrationSource?
+    /// The one of `actions` the agent would pick (`recommended_action`),
+    /// and its one-line reason (`recommended_reason`). A hint only. `nil`
+    /// when none is set and from a journal that predates the fields.
+    public let recommendedAction: String?
+    public let recommendedReason: String?
 
     public init(id: String, itemID: String, author: ItemAuthor, deviceID: Int64 = 0, kind: Kind = .comment,
                 body: String, attachments: [TrackerAttachment] = [], statusFrom: TrackerItem.StatusSnapshot? = nil,
@@ -682,8 +705,11 @@ public struct TrackerComment: Identifiable, Equatable, Hashable, Sendable {
                 contributor: Contributor? = nil, attribution: String? = nil, replaces: String? = nil,
                 stepUp: Bool = false, subject: [String: String]? = nil, signedKeyID: String? = nil,
                 multiSelect: Bool = false, chosenActions: [String]? = nil, selected: [String] = [],
-                integrationSource: IntegrationSource? = nil) {
+                integrationSource: IntegrationSource? = nil,
+                recommendedAction: String? = nil, recommendedReason: String? = nil) {
         self.storedIntegrationSource = integrationSource
+        self.recommendedAction = TrackerItem.nonEmpty(recommendedAction)
+        self.recommendedReason = TrackerItem.nonEmpty(recommendedReason)
         self.multiSelect = multiSelect
         self.chosenActions = chosenActions ?? chosenAction.map { [$0] } ?? []
         self.selected = selected
@@ -759,7 +785,9 @@ public struct TrackerComment: Identifiable, Equatable, Hashable, Sendable {
                   multiSelect: json["multi_select"] as? Bool ?? false,
                   chosenActions: json["chosen_actions"] as? [String],
                   selected: json["selected"] as? [String] ?? meta?["selected"] as? [String] ?? [],
-                  integrationSource: Self.integrationSource(json))
+                  integrationSource: Self.integrationSource(json),
+                  recommendedAction: json["recommended_action"] as? String,
+                  recommendedReason: json["recommended_reason"] as? String)
     }
 
     /// An integration's tag on its own comment. A tap comment carries the
@@ -797,7 +825,8 @@ public struct TrackerComment: Identifiable, Equatable, Hashable, Sendable {
                        deviceName: deviceName, convoID: convoID, convoTitle: convoTitle,
                        contributor: contributor, attribution: attribution, replaces: replaces,
                        stepUp: stepUp, subject: subject, signedKeyID: signedKeyID,
-                       multiSelect: multiSelect, chosenActions: labels, selected: selected)
+                       multiSelect: multiSelect, chosenActions: labels, selected: selected,
+                       recommendedAction: recommendedAction, recommendedReason: recommendedReason)
     }
 
     /// The text a thread card draws for this comment: its body, led by

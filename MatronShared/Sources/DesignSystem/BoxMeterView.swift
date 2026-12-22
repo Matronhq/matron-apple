@@ -40,7 +40,7 @@ public struct BoxMeterView: View {
                 if let reset {
                     Text(reset)
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.matronTextSecondary)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
                 }

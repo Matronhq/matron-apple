@@ -215,7 +215,7 @@ public struct MemoryEditorView: View {
                 ForEach(places, id: \.self) { place in
                     HStack(spacing: 8) {
                         Image(systemName: MemoryScope.symbol(place))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                             .frame(width: 20)
                         Text(MemoryScope.label(place))
                         Spacer()
@@ -281,7 +281,7 @@ public struct MemoryEditorView: View {
         let canAdd = MemoryScope.isValidName(name) && !MemoryScope.contains(places, part)
         return HStack(spacing: 8) {
             Image(systemName: kind == .box ? "desktopcomputer" : "folder")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .frame(width: 20)
             TextField(kind == .box ? "Box name" : "Repo name", text: $typedName,
                       prompt: Text(kind == .box ? "box-a" : "web-app"))
@@ -302,7 +302,7 @@ public struct MemoryEditorView: View {
 
     private func historyCaption(_ memory: Memory) -> some View {
         Text("\(memory.type.label) · \(MemoryRowView.historyLine(memory, now: now ?? Date()))")
-            .font(.caption).foregroundStyle(.secondary)
+            .font(.caption).foregroundStyle(.matronSecondary)
     }
 
     @ViewBuilder
@@ -324,7 +324,7 @@ public struct MemoryEditorView: View {
             }
         case .preview:
             if draft.body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                Text("No notes").foregroundStyle(.tertiary)
+                Text("No notes").foregroundStyle(.matronSecondary)
             } else {
                 MarkdownText(draft.body, cacheParsed: false)
                     .frame(maxWidth: .infinity, alignment: .leading)

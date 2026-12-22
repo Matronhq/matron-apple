@@ -341,7 +341,7 @@ struct TimelineItemView: View {
         case .stateChange(let text):
             HStack {
                 Spacer()
-                Text(text).font(.caption2).foregroundStyle(.secondary)
+                Text(text).font(.caption2).foregroundStyle(.matronSecondary)
                 Spacer()
             }
             .padding(.vertical, 4)
@@ -461,7 +461,7 @@ struct TimelineItemView: View {
             HStack(spacing: 8) {
                 Text(outcome.displayLine)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                 if let roomID = outcome.openableRoomID, let onOpenSpawnRoom {
                     Button("Open") { onOpenSpawnRoom(roomID) }
                         .font(.caption)
@@ -539,7 +539,7 @@ struct TimelineItemView: View {
                 Spacer()
                 Text("[unsupported event: \(eventType)]")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                 Spacer()
             }
             .padding(.vertical, 4)
@@ -580,7 +580,7 @@ struct TimelineItemView: View {
     private func voiceNoteWords(_ voiceNote: VoiceNoteTranscript) -> some View {
         switch voiceNote {
         case .words(let words):
-            TimelineItemPlatform.caption(words, itemID: "\(item.id):voice")
+            TimelineItemPlatform.caption(words, itemID: VoiceNoteTranscript.selectionID(for: item.id))
                 .padding(.leading, 10)
                 .overlay(alignment: .leading) {
                     Capsule()
@@ -592,7 +592,7 @@ struct TimelineItemView: View {
             Text("Transcribing…")
                 .font(.subheadline)
                 .italic()
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .accessibilityIdentifier("voice-note-transcribing")
         case .none:
             EmptyView()

@@ -36,7 +36,7 @@ struct MacAddAgentSheet: View {
     @ViewBuilder private var codeAndApprove: some View {
         Text("On the box, start pairing — it prints a code like KTNM-3VQ8. Type it here, or paste the pairing link (matron://pair…).")
             .font(.callout)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
         TextField("XXXX-XXXX", text: $viewModel.codeInput)
             .font(.system(.title3, design: .monospaced))
             .textFieldStyle(.roundedBorder)
@@ -57,7 +57,7 @@ struct MacAddAgentSheet: View {
                                 ? "Code expires in \(remaining / 60):\(String(format: "%02d", remaining % 60))"
                                 : "Code expired — get a fresh one from the box.")
                                 .font(.caption)
-                                .foregroundStyle(remaining > 60 ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
+                                .foregroundStyle(remaining > 60 ? AnyShapeStyle(.matronSecondary) : AnyShapeStyle(.red))
                         }
                     }
                 }
@@ -77,7 +77,7 @@ struct MacAddAgentSheet: View {
                  ? "Convention: the box's short hostname. The name can't be changed later. The tag is the one character shown before this box's chat titles on all your devices — leave it empty to derive one from the name; you can change it later in Devices."
                  : warnings.joined(separator: "\n"))
                 .font(.caption)
-                .foregroundStyle(warnings.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
+                .foregroundStyle(warnings.isEmpty ? AnyShapeStyle(.matronSecondary) : AnyShapeStyle(.orange))
         }
         HStack {
             Spacer()
@@ -102,7 +102,7 @@ struct MacAddAgentSheet: View {
                 Text("Waiting for the agent to connect…")
                 Text("This finishes automatically once the box collects its token — usually a few seconds. You can close this; the device list will show it when it lands.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
         }
         if let error = viewModel.errorMessage {

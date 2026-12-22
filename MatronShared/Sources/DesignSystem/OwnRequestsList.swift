@@ -53,7 +53,7 @@ struct OwnRequestRow: View {
                 .foregroundStyle(Color.primary)
             Text(request.date, format: .relative(presentation: .named))
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())

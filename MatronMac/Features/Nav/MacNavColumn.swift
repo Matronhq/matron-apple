@@ -156,6 +156,7 @@ struct MacNavColumn: View {
                         Text(entry.title)
                             .font(.caption2)
                             .lineLimit(1)
+                            .foregroundStyle(Self.labelInk(selected: selection == entry))
                     }
                     .frame(width: Self.width - 12, height: 56)
                     .background(
@@ -173,6 +174,15 @@ struct MacNavColumn: View {
                 .accessibilityIdentifier("nav.\(entry.title.lowercased())")
     }
 
+    /// A label's ink. The glyph above it keeps the accent or the system's
+    /// secondary colour, which are enough for a shape but under 4.5:1 for
+    /// 10 pt text: the label takes the accent as it reads on its own tint,
+    /// or the palette's secondary ink.
+    static func labelInk(selected: Bool, dimmed: Bool = false) -> Color {
+        if selected { return .matronAccentOnTint }
+        return dimmed ? Color.secondary.opacity(0.6) : .matronTextSecondary
+    }
+
     /// Search: not one of `MacNav`'s entries (it is a page over whichever
     /// entry is selected), drawn smaller at the foot and tinted while its
     /// page is on screen.
@@ -185,6 +195,7 @@ struct MacNavColumn: View {
                 Text("Search")
                     .font(.caption2)
                     .lineLimit(1)
+                    .foregroundStyle(Self.labelInk(selected: searchShown))
             }
             .frame(width: Self.width - 12, height: 40)
             .background(searchShown ? Color.accentColor.opacity(0.18) : Color.clear,
@@ -227,6 +238,7 @@ struct MacNavColumn: View {
                     .font(.caption2)
                     .lineLimit(1)
                     .truncationMode(.tail)
+                    .foregroundStyle(Self.labelInk(selected: selected, dimmed: pin.missing))
             }
             .frame(width: Self.width - 12, height: 56)
             .background(selected ? Color.accentColor.opacity(0.18) : Color.clear,
