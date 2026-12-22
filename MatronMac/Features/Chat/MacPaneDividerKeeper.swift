@@ -16,15 +16,44 @@ import AppKit
 ///   share. Only a drag ever changes what is remembered, and a layout pass
 ///   that lands after the first one cannot leave the pane at the wrong width.
 ///
-/// The share goes straight to `UserDefaults`, never through an observed
-/// value, which would rebuild the chat beside the pane when it changes.
+/// - A double-click on the divider forgets what was remembered and puts the
+///   pane back at its default width.
+///
+/// What is remembered goes straight to storage (`UserDefaults`), never
+/// through an observed value, which would rebuild the chat beside the pane
+/// when it changes.
 struct MacPaneDividerKeeper: NSViewRepresentable {
-    let defaultsKey: String
-    /// The pane width for a split this wide and a remembered share
+    /// What is remembered (a share of the split, or a width: whatever
+    /// `paneWidth` and `share` agree on), and where it is kept. Storing
+    /// `nil` forgets it.
+    let load: () -> Double?
+    let store: (Double?) -> Void
+    /// The pane width for a split this wide and a remembered value
     /// (`nil`: never dragged).
     let paneWidth: (_ containerWidth: CGFloat, _ share: Double?) -> CGFloat
-    /// The share to remember for a pane this wide in a split this wide.
+    /// The value to remember for a pane this wide in a split this wide.
     let share: (_ paneWidth: CGFloat, _ containerWidth: CGFloat) -> Double?
+
+    init(load: @escaping () -> Double?, store: @escaping (Double?) -> Void,
+         paneWidth: @escaping (_ containerWidth: CGFloat, _ share: Double?) -> CGFloat,
+         share: @escaping (_ paneWidth: CGFloat, _ containerWidth: CGFloat) -> Double?) {
+        self.load = load
+        self.store = store
+        self.paneWidth = paneWidth
+        self.share = share
+    }
+
+    /// Remembers under `defaultsKey` in the standard defaults.
+    init(defaultsKey: String,
+         paneWidth: @escaping (_ containerWidth: CGFloat, _ share: Double?) -> CGFloat,
+         share: @escaping (_ paneWidth: CGFloat, _ containerWidth: CGFloat) -> Double?) {
+        self.init(load: { UserDefaults.standard.object(forKey: defaultsKey) as? Double },
+                  store: { value in
+                      if let value { UserDefaults.standard.set(value, forKey: defaultsKey) }
+                      else { UserDefaults.standard.removeObject(forKey: defaultsKey) }
+                  },
+                  paneWidth: paneWidth, share: share)
+    }
 
     func makeNSView(context: Context) -> KeeperView { KeeperView(keeper: self) }
 
@@ -76,6 +105,12 @@ struct MacPaneDividerKeeper: NSViewRepresentable {
             // it only reaches after that loop.
             mouseMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .leftMouseUp]) { [weak self] event in
                 guard let self else { return event }
+                if event.type == .leftMouseDown, event.clickCount == 2, self.isOnDivider(event) {
+                    // A double-click resets the pane to its default width.
+                    self.keeper.store(nil)
+                    DispatchQueue.main.async { [weak self] in self?.applyRemembered() }
+                    return event
+                }
                 if event.type == .leftMouseDown, self.isOnDivider(event) {
                     self.dragging = true
                     self.widthAtDragStart = self.widths()?.pane ?? 0
@@ -155,14 +190,14 @@ struct MacPaneDividerKeeper: NSViewRepresentable {
         private func save() {
             guard let current = widths(), abs(current.pane - widthAtDragStart) >= 1,
                   let share = keeper.share(current.pane, current.total) else { return }
-            UserDefaults.standard.set(share, forKey: keeper.defaultsKey)
+            keeper.store(share)
         }
 
         /// Puts the divider at the remembered share of the split's current
         /// width (the default width when nothing is remembered).
         private func applyRemembered() {
             guard let split, let current = widths() else { return }
-            let remembered = UserDefaults.standard.object(forKey: keeper.defaultsKey) as? Double
+            let remembered = keeper.load()
             let target = keeper.paneWidth(current.total, remembered)
             guard abs(target - current.pane) >= 1 else { return }
             applying = true

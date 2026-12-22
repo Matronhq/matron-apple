@@ -44,10 +44,7 @@ struct MacItemsPaneChrome<Content: View>: View {
                 Text(title).font(.headline)
                 Spacer()
                 if !showsBackChevron {
-                    Button(action: onClose) { Image(systemName: "xmark") }
-                        .buttonStyle(.plain)
-                        .help("Close")
-                        .accessibilityLabel("Close")
+                    MacPanelCloseButton(action: onClose)
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
