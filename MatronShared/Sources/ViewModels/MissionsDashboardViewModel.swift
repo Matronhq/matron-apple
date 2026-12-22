@@ -324,9 +324,15 @@ public final class MissionsDashboardViewModel {
     /// the gate when there is one, so they land with the window's other
     /// live updates and wait while the user scrolls. The inputs are read
     /// when the gate flushes, so a parked update publishes the newest.
-    /// The hand-over waits a turn, like `scheduleRebuild`: the gate's first
-    /// flush is immediate, and a burst of streams (launch, reconnect) must
-    /// all land before the dashboard assembles from them.
+    /// The hand-over waits a moment (`burstSettle`): the gate's first flush
+    /// is immediate, and a burst of streams (launch, reconnect) must all
+    /// land before the dashboard assembles from them. Each stream is read
+    /// by its own task, so one main-actor turn isn't enough: under load a
+    /// later stream's task can run after the hand-over did.
+    /// How long a hand-over to the gate waits for the rest of a burst:
+    /// about a frame, too short to see.
+    static let burstSettle: Duration = .milliseconds(20)
+
     private func inputsChanged(_ source: @autoclosure () -> String) {
         #if DEBUG
         changesSinceRebuild.append(source())
@@ -338,6 +344,7 @@ public final class MissionsDashboardViewModel {
         }
         guard pendingGateSubmit == nil else { return }
         pendingGateSubmit = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: Self.burstSettle)
             guard let self, !Task.isCancelled else { return }
             self.pendingGateSubmit = nil
             gate.submit(self, "missions") { [weak self] in
