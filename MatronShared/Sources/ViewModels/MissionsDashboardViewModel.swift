@@ -108,6 +108,12 @@ public final class MissionsDashboardViewModel {
     /// stream emissions coalesces to one assemble, without any other
     /// consumer depending on it.
     private(set) var rebuildRunCount = 0
+    /// One line per assemble — which inputs it saw — so a test that
+    /// counts assembles can say what the extra one was. Debug builds
+    /// only, so it never grows in a release app.
+    #if DEBUG
+    @ObservationIgnored private(set) var rebuildTrace: [String] = []
+    #endif
 
     @ObservationIgnored private var inputs = MissionsDashboardInputs()
     @ObservationIgnored private let store: any MissionsDashboardStoreReading
@@ -362,6 +368,11 @@ public final class MissionsDashboardViewModel {
 
     private func performRebuild() {
         rebuildRunCount += 1
+        #if DEBUG
+        rebuildTrace.append("missions=\(inputs.missions.count) conversations=\(inputs.conversationsByMission.count) "
+                            + "milestones=\(inputs.latestMilestones.count) summaries=\(inputs.summaries.count) "
+                            + "roster=\(inputs.roster.count) gateFlushes=\(gate?.flushCount ?? -1)")
+        #endif
         rebuildDirty = false
         let snapshot = MissionsDashboardAssembly.assemble(inputs, now: now())
         if cards != snapshot.cards { cards = snapshot.cards; StallCauseRecorder.shared.note("Missions.cards") }
