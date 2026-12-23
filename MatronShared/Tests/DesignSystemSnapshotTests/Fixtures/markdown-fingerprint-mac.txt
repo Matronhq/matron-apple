@@ -34,7 +34,7 @@
 48+1 "\n"
 49+9 "2. second" | font=.AppleSystemUIFont@14.3 traits=0 | fg=Catalog color: System labelColor | para ls=0.0 ps=2.0 psb=0.0 hi=18.0 fhi=0.0 al=4 blocks=0
 ## chat 4
-0+29 "A quoted line that continues." | font=.AppleSystemUIFont@14.3 traits=0 | fg=Catalog color: System secondaryLabelColor | para ls=0.0 ps=8.0 psb=0.0 hi=12.0 fhi=12.0 al=4 blocks=0
+0+29 "A quoted line that continues." | font=.AppleSystemUIFont@14.3 traits=0 | fg=Catalog color: #$customDynamic matronTextSecondary | para ls=0.0 ps=8.0 psb=0.0 hi=12.0 fhi=12.0 al=4 blocks=0
 29+1 "\n"
 30+16 "After the quote." | font=.AppleSystemUIFont@14.3 traits=0 | fg=Catalog color: System labelColor | para ls=0.0 ps=8.0 psb=0.0 hi=0.0 fhi=0.0 al=4 blocks=0
 ## chat 5
@@ -142,7 +142,7 @@
 48+1 "\n"
 49+9 "2. second" | font=.AppleSystemUIFont@16.25 traits=0 | fg=Catalog color: System labelColor | para ls=4.0 ps=2.0 psb=0.0 hi=18.0 fhi=0.0 al=4 blocks=0
 ## item 4
-0+29 "A quoted line that continues." | font=.AppleSystemUIFont@16.25 traits=0 | fg=Catalog color: System secondaryLabelColor | para ls=4.0 ps=14.0 psb=0.0 hi=12.0 fhi=12.0 al=4 blocks=0
+0+29 "A quoted line that continues." | font=.AppleSystemUIFont@16.25 traits=0 | fg=Catalog color: #$customDynamic matronTextSecondary | para ls=4.0 ps=14.0 psb=0.0 hi=12.0 fhi=12.0 al=4 blocks=0
 29+1 "\n"
 30+16 "After the quote." | font=.AppleSystemUIFont@16.25 traits=0 | fg=Catalog color: System labelColor | para ls=4.0 ps=14.0 psb=0.0 hi=0.0 fhi=0.0 al=4 blocks=0
 ## item 5
@@ -218,7 +218,7 @@
 0+6 "Filed " | font=.AppleSystemUIFont@14.3 traits=0 | fg=Catalog color: System labelColor | para ls=0.0 ps=8.0 psb=0.0 hi=0.0 fhi=0.0 al=4 blocks=0
 6+3 "#41" | font=.AppleSystemUIFont@14.3 traits=0 | fg=Catalog color: System controlAccentColor | link=https://journal.example.com/u/alice/41 | underline=1 | para ls=0.0 ps=8.0 psb=0.0 hi=0.0 fhi=0.0 al=4 blocks=0
 9+1 " " | font=.AppleSystemUIFont@14.3 traits=0 | fg=Catalog color: System labelColor | para ls=0.0 ps=8.0 psb=0.0 hi=0.0 fhi=0.0 al=4 blocks=0
-10+46 " item · Verify the backup with a test restore " | font=.AppleSystemUIFont@12.155000000000001 traits=0 | fg=Catalog color: System secondaryLabelColor | bg=Catalog color: System quaternaryLabelColor | para ls=0.0 ps=8.0 psb=0.0 hi=0.0 fhi=0.0 al=4 blocks=0 | tip=Verify the backup with a test restore | chip mismatch=false
+10+46 " item · Verify the backup with a test restore " | font=.AppleSystemUIFont@12.155000000000001 traits=0 | fg=Catalog color: #$customDynamic matronChipText | bg=Catalog color: System quaternaryLabelColor | para ls=0.0 ps=8.0 psb=0.0 hi=0.0 fhi=0.0 al=4 blocks=0 | tip=Verify the backup with a test restore | chip mismatch=false
 56+5 " and " | font=.AppleSystemUIFont@14.3 traits=0 | fg=Catalog color: System labelColor | para ls=0.0 ps=8.0 psb=0.0 hi=0.0 fhi=0.0 al=4 blocks=0
 61+23 "#45 Rotate the API keys" | font=.AppleSystemUIFont@14.3 traits=0 | fg=Catalog color: System controlAccentColor | link=matron://item/45 | underline=1 | para ls=0.0 ps=8.0 psb=0.0 hi=0.0 fhi=0.0 al=4 blocks=0
 84+1 "." | font=.AppleSystemUIFont@14.3 traits=0 | fg=Catalog color: System labelColor | para ls=0.0 ps=8.0 psb=0.0 hi=0.0 fhi=0.0 al=4 blocks=0
@@ -236,19 +236,19 @@
 0+6 "• see " | font=.AppleSystemUIFont@14.3 traits=0 | fg=Catalog color: System labelColor | para ls=0.0 ps=2.0 psb=0.0 hi=18.0 fhi=0.0 al=4 blocks=0
 6+3 "#41" | font=.AppleSystemUIFont@14.3 traits=0 | fg=Catalog color: System controlAccentColor | link=matron://item/41 | underline=1 | para ls=0.0 ps=2.0 psb=0.0 hi=18.0 fhi=0.0 al=4 blocks=0
 9+1 " " | font=.AppleSystemUIFont@14.3 traits=0 | fg=Catalog color: System labelColor | para ls=0.0 ps=2.0 psb=0.0 hi=18.0 fhi=0.0 al=4 blocks=0
-10+46 " item · Verify the backup with a test restore " | font=.AppleSystemUIFont@12.155000000000001 traits=0 | fg=Catalog color: System secondaryLabelColor | bg=Catalog color: System quaternaryLabelColor | para ls=0.0 ps=2.0 psb=0.0 hi=18.0 fhi=0.0 al=4 blocks=0 | tip=Verify the backup with a test restore | chip mismatch=false
+10+46 " item · Verify the backup with a test restore " | font=.AppleSystemUIFont@12.155000000000001 traits=0 | fg=Catalog color: #$customDynamic matronChipText | bg=Catalog color: System quaternaryLabelColor | para ls=0.0 ps=2.0 psb=0.0 hi=18.0 fhi=0.0 al=4 blocks=0 | tip=Verify the backup with a test restore | chip mismatch=false
 56+1 "\n"
 57+4 "Link" | font=.SFNS-Bold@14.3 traits=2 | fg=Catalog color: System labelColor | para ls=0.0 ps=0.0 psb=0.0 hi=0.0 fhi=0.0 al=0 blocks=1 cell(r0,c0,cols1,pad4.0,border0.5,marginMaxY0.0,bgsRGB IEC61966-2.1 colorspace 0 0 0 0.05)
 61+1 "\n" | font=.AppleSystemUIFont@14.3 traits=0 | para ls=0.0 ps=0.0 psb=0.0 hi=0.0 fhi=0.0 al=0 blocks=1 cell(r0,c0,cols1,pad4.0,border0.5,marginMaxY0.0,bgsRGB IEC61966-2.1 colorspace 0 0 0 0.05)
 62+3 "#45" | font=.AppleSystemUIFont@14.3 traits=0 | fg=Catalog color: System controlAccentColor | link=matron://item/45 | underline=1 | para ls=0.0 ps=0.0 psb=0.0 hi=0.0 fhi=0.0 al=0 blocks=1 cell(r1,c0,cols1,pad4.0,border0.5,marginMaxY8.0,bgnil)
 65+1 " " | font=.AppleSystemUIFont@14.3 traits=0 | fg=Catalog color: System labelColor | para ls=0.0 ps=0.0 psb=0.0 hi=0.0 fhi=0.0 al=0 blocks=1 cell(r1,c0,cols1,pad4.0,border0.5,marginMaxY8.0,bgnil)
-66+42 " item · Rotate the API keys before Friday " | font=.AppleSystemUIFont@12.155000000000001 traits=0 | fg=Catalog color: System secondaryLabelColor | bg=Catalog color: System quaternaryLabelColor | para ls=0.0 ps=0.0 psb=0.0 hi=0.0 fhi=0.0 al=0 blocks=1 cell(r1,c0,cols1,pad4.0,border0.5,marginMaxY8.0,bgnil) | tip=Rotate the API keys before Friday | chip mismatch=false
+66+42 " item · Rotate the API keys before Friday " | font=.AppleSystemUIFont@12.155000000000001 traits=0 | fg=Catalog color: #$customDynamic matronChipText | bg=Catalog color: System quaternaryLabelColor | para ls=0.0 ps=0.0 psb=0.0 hi=0.0 fhi=0.0 al=0 blocks=1 cell(r1,c0,cols1,pad4.0,border0.5,marginMaxY8.0,bgnil) | tip=Rotate the API keys before Friday | chip mismatch=false
 108+1 "\n" | font=.AppleSystemUIFont@14.3 traits=0 | para ls=0.0 ps=0.0 psb=0.0 hi=0.0 fhi=0.0 al=0 blocks=1 cell(r1,c0,cols1,pad4.0,border0.5,marginMaxY8.0,bgnil)
 ## chips item 0
 0+6 "Filed " | font=.AppleSystemUIFont@16.25 traits=0 | fg=Catalog color: System labelColor | para ls=4.0 ps=14.0 psb=0.0 hi=0.0 fhi=0.0 al=4 blocks=0
 6+3 "#41" | font=.AppleSystemUIFont@16.25 traits=0 | fg=Catalog color: System controlAccentColor | link=https://journal.example.com/u/alice/41 | underline=1 | para ls=4.0 ps=14.0 psb=0.0 hi=0.0 fhi=0.0 al=4 blocks=0
 9+1 " " | font=.AppleSystemUIFont@16.25 traits=0 | fg=Catalog color: System labelColor | para ls=4.0 ps=14.0 psb=0.0 hi=0.0 fhi=0.0 al=4 blocks=0
-10+46 " item · Verify the backup with a test restore " | font=.AppleSystemUIFont@13.8125 traits=0 | fg=Catalog color: System secondaryLabelColor | bg=Catalog color: System quaternaryLabelColor | para ls=4.0 ps=14.0 psb=0.0 hi=0.0 fhi=0.0 al=4 blocks=0 | tip=Verify the backup with a test restore | chip mismatch=false
+10+46 " item · Verify the backup with a test restore " | font=.AppleSystemUIFont@13.8125 traits=0 | fg=Catalog color: #$customDynamic matronChipText | bg=Catalog color: System quaternaryLabelColor | para ls=4.0 ps=14.0 psb=0.0 hi=0.0 fhi=0.0 al=4 blocks=0 | tip=Verify the backup with a test restore | chip mismatch=false
 56+5 " and " | font=.AppleSystemUIFont@16.25 traits=0 | fg=Catalog color: System labelColor | para ls=4.0 ps=14.0 psb=0.0 hi=0.0 fhi=0.0 al=4 blocks=0
 61+23 "#45 Rotate the API keys" | font=.AppleSystemUIFont@16.25 traits=0 | fg=Catalog color: System controlAccentColor | link=matron://item/45 | underline=1 | para ls=4.0 ps=14.0 psb=0.0 hi=0.0 fhi=0.0 al=4 blocks=0
 84+1 "." | font=.AppleSystemUIFont@16.25 traits=0 | fg=Catalog color: System labelColor | para ls=4.0 ps=14.0 psb=0.0 hi=0.0 fhi=0.0 al=4 blocks=0
@@ -266,11 +266,11 @@
 0+6 "• see " | font=.AppleSystemUIFont@16.25 traits=0 | fg=Catalog color: System labelColor | para ls=4.0 ps=2.0 psb=0.0 hi=18.0 fhi=0.0 al=4 blocks=0
 6+3 "#41" | font=.AppleSystemUIFont@16.25 traits=0 | fg=Catalog color: System controlAccentColor | link=matron://item/41 | underline=1 | para ls=4.0 ps=2.0 psb=0.0 hi=18.0 fhi=0.0 al=4 blocks=0
 9+1 " " | font=.AppleSystemUIFont@16.25 traits=0 | fg=Catalog color: System labelColor | para ls=4.0 ps=2.0 psb=0.0 hi=18.0 fhi=0.0 al=4 blocks=0
-10+46 " item · Verify the backup with a test restore " | font=.AppleSystemUIFont@13.8125 traits=0 | fg=Catalog color: System secondaryLabelColor | bg=Catalog color: System quaternaryLabelColor | para ls=4.0 ps=2.0 psb=0.0 hi=18.0 fhi=0.0 al=4 blocks=0 | tip=Verify the backup with a test restore | chip mismatch=false
+10+46 " item · Verify the backup with a test restore " | font=.AppleSystemUIFont@13.8125 traits=0 | fg=Catalog color: #$customDynamic matronChipText | bg=Catalog color: System quaternaryLabelColor | para ls=4.0 ps=2.0 psb=0.0 hi=18.0 fhi=0.0 al=4 blocks=0 | tip=Verify the backup with a test restore | chip mismatch=false
 56+1 "\n"
 57+4 "Link" | font=.SFNS-Bold@16.25 traits=2 | fg=Catalog color: System labelColor | para ls=4.0 ps=0.0 psb=0.0 hi=0.0 fhi=0.0 al=0 blocks=1 cell(r0,c0,cols1,pad4.0,border0.5,marginMaxY0.0,bgsRGB IEC61966-2.1 colorspace 0 0 0 0.05)
 61+1 "\n" | font=.AppleSystemUIFont@16.25 traits=0 | para ls=4.0 ps=0.0 psb=0.0 hi=0.0 fhi=0.0 al=0 blocks=1 cell(r0,c0,cols1,pad4.0,border0.5,marginMaxY0.0,bgsRGB IEC61966-2.1 colorspace 0 0 0 0.05)
 62+3 "#45" | font=.AppleSystemUIFont@16.25 traits=0 | fg=Catalog color: System controlAccentColor | link=matron://item/45 | underline=1 | para ls=4.0 ps=0.0 psb=0.0 hi=0.0 fhi=0.0 al=0 blocks=1 cell(r1,c0,cols1,pad4.0,border0.5,marginMaxY8.0,bgnil)
 65+1 " " | font=.AppleSystemUIFont@16.25 traits=0 | fg=Catalog color: System labelColor | para ls=4.0 ps=0.0 psb=0.0 hi=0.0 fhi=0.0 al=0 blocks=1 cell(r1,c0,cols1,pad4.0,border0.5,marginMaxY8.0,bgnil)
-66+42 " item · Rotate the API keys before Friday " | font=.AppleSystemUIFont@13.8125 traits=0 | fg=Catalog color: System secondaryLabelColor | bg=Catalog color: System quaternaryLabelColor | para ls=4.0 ps=0.0 psb=0.0 hi=0.0 fhi=0.0 al=0 blocks=1 cell(r1,c0,cols1,pad4.0,border0.5,marginMaxY8.0,bgnil) | tip=Rotate the API keys before Friday | chip mismatch=false
+66+42 " item · Rotate the API keys before Friday " | font=.AppleSystemUIFont@13.8125 traits=0 | fg=Catalog color: #$customDynamic matronChipText | bg=Catalog color: System quaternaryLabelColor | para ls=4.0 ps=0.0 psb=0.0 hi=0.0 fhi=0.0 al=0 blocks=1 cell(r1,c0,cols1,pad4.0,border0.5,marginMaxY8.0,bgnil) | tip=Rotate the API keys before Friday | chip mismatch=false
 108+1 "\n" | font=.AppleSystemUIFont@16.25 traits=0 | para ls=4.0 ps=0.0 psb=0.0 hi=0.0 fhi=0.0 al=0 blocks=1 cell(r1,c0,cols1,pad4.0,border0.5,marginMaxY8.0,bgnil)

@@ -172,17 +172,26 @@ struct AppShellView: View {
             }
             // `.badge(Int)` hides itself at zero.
             .badge(decisionsVM.awaitingYouCount)
-            Tab("Conversations", systemImage: "bubble.left.and.bubble.right", value: AppTab.conversations) {
-                conversationsTab
-                    .voiceNoteIndicator(voiceNotes) { nav.openVoiceNoteTarget($0) }
+            // Projects is always in the bar; a journal without projects
+            // shows Conversations there instead (`barTabs`).
+            if nav.missionsSupported {
+                Tab("Projects", systemImage: ProjectGlyph.symbol, value: AppTab.missions) {
+                    missionsTab
+                        .voiceNoteIndicator(voiceNotes) { nav.openVoiceNoteTarget($0) }
+                }
+                .badge(missionsVM.needsYouTotal)
+            } else {
+                Tab("Conversations", systemImage: "bubble.left.and.bubble.right", value: AppTab.conversations) {
+                    conversationsTab(showsBackToMore: false)
+                        .voiceNoteIndicator(voiceNotes) { nav.openVoiceNoteTarget($0) }
+                }
             }
-            // Projects and Settings: four tabs is the most the system's
-            // round Search button sits beside.
+            // Conversations, Boxes and Settings: four tabs is the most the
+            // system's round Search button sits beside.
             Tab("More", systemImage: "ellipsis", value: AppTab.more) {
                 moreTab
                     .voiceNoteIndicator(voiceNotes) { nav.openVoiceNoteTarget($0) }
             }
-            .badge(missionsVM.isSupported != false ? missionsVM.needsYouTotal : 0)
             // Always there, and last: the system's search tab.
             Tab(value: AppTab.search, role: .search) {
                 searchTab
@@ -302,7 +311,10 @@ struct AppShellView: View {
         }
         .task { decisionsVM.start() }
         // Failed voice notes an earlier launch kept, with Retry.
-        .task { voiceNotes.restoreSavedFailures(resolveDeliver: deps.voiceNoteDeliverer(for: session)) }
+        .task {
+            voiceNotes.restoreSavedFailures(resolveDeliver: deps.voiceNoteDeliverer(
+                for: session, noteAlone: deps.voiceNoteAloneDeliverer(for: session)))
+        }
         // The Conversations list VM needs to keep running even while
         // another tab shows: the coordinator badge and title read it.
         // `ChatListViewModel.start()` is idempotent — it cancels any prior
@@ -408,7 +420,9 @@ struct AppShellView: View {
         Binding(get: { nav.coordinatorPath }, set: { nav.setCoordinatorPath($0) })
     }
 
-    private var conversationsTab: some View {
+    /// The conversation list and its stack: a tab of its own on a journal
+    /// without projects, a page under More otherwise.
+    private func conversationsTab(showsBackToMore: Bool) -> some View {
         NavigationStack(path: chatPath) {
             ChatListView(
                 viewModel: chatListVM,
@@ -424,6 +438,7 @@ struct AppShellView: View {
                 onOpenChat: { roomID in nav.openChat(roomID) }
             )
             .modifier(rootSwipe)
+            .toolbar { if showsBackToMore { backToMore } }
             .tabBarFollowsTheSelectedTab(otherwise: .visible)
         }
         // Lets the running-subagent strip / sub-chat switcher push a child
@@ -438,7 +453,7 @@ struct AppShellView: View {
     /// `morePage`, not `tab`, so the page stays up while another tab shows.
     @ViewBuilder private var moreTab: some View {
         switch nav.morePage {
-        case .missions: missionsTab
+        case .conversations: conversationsTab(showsBackToMore: true)
         case .settings: settingsTab
         case .boxes: boxesStack(showsBackToMore: true)
         default: moreList
@@ -449,7 +464,7 @@ struct AppShellView: View {
         NavigationStack {
             List {
                 MatronGroupedRows {
-                ForEach(AppShellNavigation.moreEntries(missionsSupported: missionsVM.isSupported != false),
+                ForEach(AppShellNavigation.moreEntries(missionsSupported: nav.missionsSupported),
                         id: \.self, content: moreRow)
                 }
             }
@@ -459,9 +474,11 @@ struct AppShellView: View {
     }
 
     private func moreRow(_ entry: AppTab) -> some View {
-        let isProjects = entry == .missions
-        let title = isProjects ? "Projects" : entry == .boxes ? "Boxes" : "Settings"
-        let symbol = isProjects ? ProjectGlyph.symbol : entry == .boxes ? "server.rack" : "gear"
+        let (title, symbol, id): (String, String, String) = switch entry {
+        case .conversations: ("Conversations", "bubble.left.and.bubble.right", "more.conversations")
+        case .boxes: ("Boxes", "server.rack", "more.boxes")
+        default: ("Settings", "gear", "more.settings")
+        }
         return Button { nav.tab = entry } label: {
             HStack {
                 Label {
@@ -471,9 +488,6 @@ struct AppShellView: View {
                         .foregroundStyle(Color.accentColor)
                 }
                 Spacer()
-                if isProjects, missionsVM.needsYouTotal > 0 {
-                    Text("\(missionsVM.needsYouTotal)").foregroundStyle(.secondary)
-                }
                 Image(systemName: "chevron.right")
                     .font(.footnote.weight(.semibold))
                     .foregroundStyle(.tertiary)
@@ -481,7 +495,7 @@ struct AppShellView: View {
         }
         // A row that reads as a list entry, not a blue button.
         .tint(.primary)
-        .accessibilityIdentifier(isProjects ? "more.projects" : entry == .boxes ? "more.boxes" : "more.settings")
+        .accessibilityIdentifier(id)
     }
 
     /// A More page's way back to the list, at its root.
@@ -571,6 +585,7 @@ struct AppShellView: View {
         NavigationStack(path: decisionsPath) {
             DecisionsTabRoot(
                 vm: decisionsVM,
+                session: session,
                 loadOriginLabels: { [deps, session] in
                     (try? await deps.journalStore(for: session).itemOriginLabels()) ?? ItemOriginLabels()
                 },
@@ -632,7 +647,6 @@ struct AppShellView: View {
                             onOpenMemories: { nav.openMemories() },
                             timeline: timeline, timelineActions: timelineActions)
                 .modifier(rootSwipe)
-                .toolbar { backToMore }
                 .tabBarFollowsTheSelectedTab(otherwise: .visible)
                 .navigationDestination(for: String.self) {
                     projectsDestination($0).leadsBackToTheRoot(named: "Projects")
@@ -656,7 +670,7 @@ struct AppShellView: View {
                             onOpenJournalMemory: { nav.openMemory($0) })
                 .tabBarFollowsTheSelectedTab(otherwise: .hidden)
         } else if value == MemoriesRoute.newMemory || MemoryRoute(pathValue: value) != nil {
-            MemoryEditorHost(viewModel: memoriesVM, name: MemoryRoute(pathValue: value)?.id,
+            MemoryEditorHost(viewModel: memoriesVM, localViewModel: localMemoriesVM, name: MemoryRoute(pathValue: value)?.id,
                              onSaved: { nav.memorySaved(name: $0, wasNew: $1) }, onDeleted: { nav.memoryDeleted() })
                 .tabBarFollowsTheSelectedTab(otherwise: .hidden)
         } else if let list = TimelineListRoute(pathValue: value) {

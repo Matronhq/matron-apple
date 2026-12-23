@@ -46,7 +46,7 @@ final class MacHistoryEverywhereTests: XCTestCase {
     private static func leadingCapsule(itemWithChrome: Bool) async throws -> CGRect? {
         let model = MacChatHeaderModel()
         model.item = MacItemHeaderProps(itemID: "it_1", publisher: ObjectIdentifier(model), isOpen: true,
-                                        resolutions: [], isBusy: false, canReopen: false,
+                                        resolutions: [], isBusy: false, canReopen: false, copyLink: nil,
                                         onClose: { _ in }, onReopen: {})
         if itemWithChrome {
             model.coordinatorPage = MacCoordinatorPageChrome(
@@ -93,6 +93,120 @@ final class MacHistoryEverywhereTests: XCTestCase {
         MacChatListView.record(chat, in: history)   // the pane's close: past two places at once
         XCTAssertEqual(history.current, chat)
         XCTAssertEqual(history.back, [chat, tasks, item], "not the previous place: recorded as a move")
+    }
+
+    // MARK: A chat's remembered panel and the history
+
+    /// c1 was seen with no panel, then later with Tasks (so c1 remembers
+    /// Tasks). Back to that first place shows it as recorded: the chat
+    /// reopens nothing, and Forward is kept.
+    func test_backToAChatSeenWithNoPanel_reopensNothing_andKeepsForward() {
+        let history = MacNavigationHistory()
+        let third = MacPlace(detail: .conversation(id: "c3", pane: nil))
+        for place in [chat, other, tasks, third] { MacChatListView.record(place, in: history) }
+        var restored: MacPlace?
+        for _ in 0..<3 { restored = history.goBack() }
+        XCTAssertEqual(restored, chat)
+        XCTAssertEqual(history.current, chat)
+        XCTAssertTrue(MacChatListView.landedFromHistory("c1", history: history, lastRestored: restored))
+        XCTAssertFalse(MacSidePanel.reopensRememberedPanel(paneCarriedIn: false, previewOpen: false,
+                                                           landedFromHistory: true),
+                       "a Back/Forward landing reopens no remembered panel")
+        // The shell's own record of the restored place changes nothing.
+        MacChatListView.record(chat, in: history)
+        XCTAssertEqual(history.forward, [third, tasks, other], "Forward is kept")
+        XCTAssertTrue(history.canGoForward)
+    }
+
+    /// Back onto c1 with Tasks open: closing Tasks there is the user's
+    /// own choice, so it isn't a history landing that keeps the memory.
+    func test_aRestoredPlaceWithAPaneOpen_isNotAnEmptyHistoryLanding() {
+        let history = MacNavigationHistory()
+        for place in [tasks, other] { MacChatListView.record(place, in: history) }
+        let restored = history.goBack()
+        XCTAssertEqual(restored, tasks)
+        XCTAssertFalse(MacChatListView.landedFromHistory("c1", history: history, lastRestored: restored))
+    }
+
+    /// Once the user moves on from a restored place, a later landing on
+    /// that chat is not a Back/Forward landing.
+    func test_aLandingAfterMovingOn_isNotFromHistory() {
+        let history = MacNavigationHistory()
+        MacChatListView.record(chat, in: history)
+        MacChatListView.record(other, in: history)
+        let restored = history.goBack()
+        var kept = MacChatListView.restoredPlace(restored, after: chat)   // the restore's own landing
+        XCTAssertEqual(kept, chat)
+        MacChatListView.record(other, in: history)
+        kept = MacChatListView.restoredPlace(kept, after: other)
+        XCTAssertFalse(MacChatListView.landedFromHistory("c2", history: history, lastRestored: kept))
+        // Back to c1 by a click: the same place as the restored one, but
+        // an ordinary landing that reopens c1's remembered panel.
+        MacChatListView.record(chat, in: history)
+        kept = MacChatListView.restoredPlace(kept, after: chat)
+        XCTAssertEqual(history.current, chat)
+        XCTAssertFalse(MacChatListView.landedFromHistory("c1", history: history, lastRestored: kept))
+        XCTAssertTrue(MacSidePanel.reopensRememberedPanel(paneCarriedIn: false, previewOpen: false,
+                                                          landedFromHistory: false))
+    }
+
+    /// Back onto a Coordinator place recorded under an older Coordinator
+    /// shows today's: that chat is the one landed on from history.
+    func test_backOntoAStaleCoordinatorPlace_isAHistoryLandingForTheLiveCoordinator() {
+        let history = MacNavigationHistory()
+        let oldCoordinator = MacPlace(detail: .coordinator(id: "coord-old", pane: nil))
+        MacChatListView.record(oldCoordinator, in: history)
+        MacChatListView.record(other, in: history)
+        let restored = history.goBack()
+        XCTAssertTrue(MacChatListView.landedFromHistory("coord-new", history: history, lastRestored: restored,
+                                                        liveCoordinatorID: "coord-new"))
+        XCTAssertFalse(MacChatListView.landedFromHistory("c2", history: history, lastRestored: restored,
+                                                         liveCoordinatorID: "coord-new"))
+    }
+
+    /// Back onto an older Coordinator's place that had a pane open: the
+    /// live Coordinator shows it without that pane, and it is still a
+    /// history landing, so it reopens nothing it remembers.
+    func test_backOntoAStaleCoordinatorPlaceWithAPane_isStillAHistoryLanding() {
+        let history = MacNavigationHistory()
+        let oldWithTasks = MacPlace(detail: .coordinator(id: "coord-old", pane: .items(path: [])))
+        MacChatListView.record(oldWithTasks, in: history)
+        MacChatListView.record(other, in: history)
+        let restored = history.goBack()
+        XCTAssertEqual(restored, oldWithTasks)
+        XCTAssertTrue(MacChatListView.landedFromHistory("coord-new", history: history, lastRestored: restored,
+                                                        liveCoordinatorID: "coord-new"))
+        // The live Coordinator's own place with a pane is not.
+        let liveWithTasks = MacPlace(detail: .coordinator(id: "coord-new", pane: .items(path: [])))
+        MacChatListView.record(liveWithTasks, in: history)
+        MacChatListView.record(other, in: history)
+        let live = history.goBack()
+        XCTAssertFalse(MacChatListView.landedFromHistory("coord-new", history: history, lastRestored: live,
+                                                         liveCoordinatorID: "coord-new"))
+    }
+
+    /// A link or search landing on c1, which then reopens its remembered
+    /// Tasks: one step in the history, showing Tasks.
+    func test_aLinkLandingThatReopensTasks_isOneHistoryStep() {
+        let history = MacNavigationHistory()
+        MacChatListView.record(other, in: history)
+        MacChatListView.record(chat, in: history)   // the link lands on c1
+        MacChatListView.record(tasks, in: history, reopening: MacPanelReopen(convoID: "c1", panel: .tasks))
+        XCTAssertEqual(history.current, tasks)
+        XCTAssertEqual(history.back, [other], "the landing and its reopened panel are one step")
+        XCTAssertEqual(history.goBack(), other)
+    }
+
+    /// A reopen meant for another chat, or a different panel, is an
+    /// ordinary move.
+    func test_aReopenThatDoesNotMatch_isStillAMove() {
+        let history = MacNavigationHistory()
+        MacChatListView.record(other, in: history)
+        MacChatListView.record(chat, in: history)
+        MacChatListView.record(subChat, in: history, reopening: MacPanelReopen(convoID: "c1", panel: .tasks))
+        XCTAssertEqual(history.back, [other, chat])
+        MacChatListView.record(tasks, in: history, reopening: MacPanelReopen(convoID: "c2", panel: .tasks))
+        XCTAssertEqual(history.back, [other, chat, subChat])
     }
 
     func test_aPaneClosedThatWasOpenedElsewhere_isStillAMove() {

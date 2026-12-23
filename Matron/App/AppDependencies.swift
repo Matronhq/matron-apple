@@ -429,6 +429,7 @@ final class AppDependencies {
             await items.start()
         }
         core.missionsStartTask = Task { await missions.start() }
+        startPreviewPrefetch(core: core, session: session)
         core.projectsStartTask = Task { await projects.start() }
         core.coordinatorStartTask = Task { await coordinator.start() }
         // Launch timing: the socket answering its hello.
@@ -565,6 +566,7 @@ final class AppDependencies {
         let c = core(for: session)
         let vm = ItemsPanelViewModel(convoID: convoID, store: c.store, api: c.api, sync: c.items)
         vm.approvalSigner = approvalSigner(for: session)
+        vm.chatAsks = c.api
         return vm
     }
 
@@ -621,7 +623,7 @@ final class AppDependencies {
                                    seen: seenTracker(for: session),
                                    // Queued replies: the origin conversation's
                                    // queue cards, answered on the same socket a card tap uses.
-                                   queuedCards: c.store, queuedRelease: c.engine,
+                                   queuedCards: c.store, queuedRelease: c.engine, queuedFollow: c.engine,
                                    // The header's mission and owner conversation;
                                    // a mission this device lacks is fetched once so the row can
                                    // name it.
@@ -633,6 +635,7 @@ final class AppDependencies {
                                    // The reply box, kept on disk until sent.
                                    unsentReplies: unsentReplies, isStandIn: isStandIn)
         vm.approvalSigner = approvalSigner(for: session)
+        vm.chatAsks = c.api
         return vm
     }
 
@@ -662,16 +665,35 @@ final class AppDependencies {
     /// the item's own button sends (the label as both the action and the
     /// comment's text). It may run with the app launched in the
     /// background and no session core built, so it uses the stored session
-    /// and a plain API client. Returns whether the journal took the answer.
-    func answerItem(fromNotification answer: PushNotificationActions.Answer) async -> Bool {
-        guard let session = try? await auth.restoreSession() else { return false }
+    /// and a plain API client.
+    ///
+    /// It reads the item first. A question that must be answered in the app
+    /// (a consent card, a signed answer, several answers at once) or a
+    /// button the item no longer offers is not sent (`NotificationAnswerCheck`).
+    /// Nor is anything when the item can't be read (a notification left
+    /// from another account, or no connection).
+    func answerItem(fromNotification answer: PushNotificationActions.Answer) async -> NotificationAnswerOutcome {
+        guard let session = try? await auth.restoreSession() else { return .openInApp }
         let api = JournalAPI(serverURL: session.homeserverURL, token: session.accessToken)
+        let current: (item: TrackerItem, comments: [TrackerComment])
+        do {
+            current = try await api.item(id: answer.itemID)
+        } catch {
+            // Nothing was sent: whatever the reason (gone, another
+            // account's item, no network), the item is answered in the app.
+            return .openInApp
+        }
+        switch NotificationAnswerCheck.verdict(label: answer.label, replyTo: answer.replyTo,
+                                               item: current.item, comments: current.comments) {
+        case .send: break
+        case .openInApp, .stale: return .openInApp
+        }
         do {
             _ = try await api.commentItem(id: answer.itemID, body: answer.label, attachments: [], action: answer.label,
                                           replyTo: answer.replyTo, idempotencyKey: UUID().uuidString)
-            return true
+            return .sent
         } catch {
-            return false
+            return .unconfirmed
         }
     }
 
@@ -768,6 +790,8 @@ final class AppDependencies {
         // account must not find them in its reply boxes.
         unsentReplies.wipeAll()
         UnsentStorage.removeFailedVoiceNotes()
+        // So do quotes waiting to be sent.
+        ChatQuoteStore.shared.removeAll()
         // Disarm first: the teardown below still talks to the server with
         // the old token (push deregistration), and a revoked token's 401s
         // must not ask for a second sign-out.
@@ -835,6 +859,7 @@ final class AppDependencies {
                 // returned, leaving them live into the wipe below. Then stop
                 // the actor's tasks so nothing it triggers can write into
                 // the store after it's been cleared.
+                await stopPreviewPrefetch(core: core)
                 await core.itemsStartTask?.value
                 await core.items.stop()
                 // Same discipline as `items`: await the start kickoff

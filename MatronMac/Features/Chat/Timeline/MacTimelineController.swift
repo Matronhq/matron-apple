@@ -32,6 +32,9 @@ struct MacTimelineActions {
     /// (sub-chat panes, tests).
     var seenRows: MacSeenRows? = nil
     var linkRouting: MacTimelineLinkRouting
+    /// Reply with a quote: a text row, and the passage selected in it
+    /// (`nil` quotes the whole message). `nil` offers no Reply.
+    var quote: ((TextRowContent, String?) -> Void)? = nil
 
     static let inert = MacTimelineActions(onOpenSubChat: { _ in }, onOpenSpawnRoom: nil, onOpenItem: nil,
                                           onOpenMission: nil, onPreviewImage: { _, _ in }, onPreviewMedia: { _ in },
@@ -93,6 +96,8 @@ final class MacTimelineController: NSViewController, TimelineSurface, NSTableVie
     /// The measurement every applied row was laid out with (text rows carry
     /// their whole render — row views configure from it).
     private var measurements: [String: MacRowMeasurement] = [:]
+    /// Hosted rows' selectable text by selection id (`selectionContent`).
+    private var hostedSelectionText: [String: String] = [:]
     /// What each entry of `measurements` measured: the content, at a width.
     /// Perf follow-ups S6: an equal content at an equal width reuses the
     /// measurement without asking the `NSCache`, which memory pressure can
@@ -280,10 +285,7 @@ final class MacTimelineController: NSViewController, TimelineSurface, NSTableVie
         bridge.setHasShownRows(false)
         // Cross-message selection over unmounted rows (Task 5): called per
         // unmounted selected row on every drag event, so O(1) lookups only.
-        selection.contentProvider = { [weak self] id in
-            guard let self, case .text(let render)? = self.measurements[id] else { return nil }
-            return (render.rendered.attributed, render.content.body)
-        }
+        selection.contentProvider = { [weak self] id in self?.selectionContent(for: id) }
         timelineLogger.breadcrumb("mac timeline controller init room=\(viewModel.roomID)")
         session.mount()
     }
@@ -494,6 +496,7 @@ final class MacTimelineController: NSViewController, TimelineSurface, NSTableVie
             _ = viewModel.windowTailAnchorID
             _ = viewModel.pendingFocusID
             _ = viewModel.lastRenderableItemID
+            _ = viewModel.lastOwnSend?.generation
             _ = stripViewModel.children
             for case .message(let item) in viewModel.windowedRows {
                 if case .image(let url?, _, _, _) = item.kind { _ = viewModel.imagePixelSize(for: url) }
@@ -1280,14 +1283,23 @@ final class MacTimelineController: NSViewController, TimelineSurface, NSTableVie
         precomputeGeneration += 1
     }
 
-    /// Row order for the cross-message selection: message ids only, as
-    /// `MacTimelineListContent` feeds it. Assigned only on a real change
+    /// What an unmounted row holds for the cross-message selection: a text
+    /// row's body, or the selectable text of a hosted row (a voice note's
+    /// words, an image's or file's caption), rendered as its
+    /// `SelectableMessageText` renders it so a stored range fits it.
+    private func selectionContent(for id: String) -> (attributed: NSAttributedString, source: String)? {
+        if case .text(let render)? = measurements[id] { return (render.rendered.attributed, render.content.body) }
+        guard let source = hostedSelectionText[id] else { return nil }
+        let links = actions.linkRouting.trackerNumberLinks?.titles?.lookups(for: source)
+        return (MarkdownAttributed.rendered(for: source, style: .chat, cache: true, trackerLinks: links).attributed, source)
+    }
+
+    /// Row order for the cross-message selection: message ids, and a voice
+    /// note's words before their note, as `MacTimelineListContent` feeds it. Assigned only on a real change
     /// (its `didSet` may drop a selection whose endpoints left the window).
     private func updateSelectionOrder() {
-        let ids = viewModel.windowedRows.compactMap { row -> String? in
-            if case .message(let item) = row { return item.id }
-            return nil
-        }
+        let ids = MacChatView.selectionOrder(for: viewModel.windowedRows)
+        hostedSelectionText = MacChatView.hostedSelectionText(for: viewModel.windowedRows)
         if selection.orderedIDs != ids { selection.orderedIDs = ids }
     }
 
@@ -1414,8 +1426,12 @@ final class MacTimelineController: NSViewController, TimelineSurface, NSTableVie
         let retry: (String) -> Void = { [weak viewModel] id in viewModel?.retrySend(itemID: id) }
         let discard: (String) -> Void = { [weak viewModel] id in viewModel?.discardSend(itemID: id) }
         let routing = currentLinkRouting
+        // Reply quotes a sent message: one with a journal seq.
+        let reply: ((String?) -> Void)? = Int64(content.itemID) == nil ? nil : actions.quote.map { quote in
+            { passage in quote(content, passage) }
+        }
         view.configure(
-            render: render, selectionController: selection, linkRouting: routing,
+            render: render, selectionController: selection, linkRouting: routing, reply: reply,
             pills: {
                 guard !content.pills.isEmpty else { return nil }
                 return AnyView(ConversationLinkPillRow(refs: content.pills, style: content.isOwn ? .me : .bot,
@@ -1659,6 +1675,10 @@ final class MacTimelineController: NSViewController, TimelineSurface, NSTableVie
 
     func followingChanged(_ following: Bool) {
         bridge.setFollowing(following)
+    }
+
+    func sentPillChanged(_ pill: SentWhileReading?) {
+        bridge.setSentPill(pill)
     }
 
     /// The INVARIANT breadcrumb's real offset (diagnostics only).

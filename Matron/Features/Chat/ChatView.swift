@@ -48,6 +48,7 @@ struct ChatView: View {
     @Environment(\.openVoiceMode) private var openVoiceMode
     /// The Coordinator tab's root chat: its header reads "Coordinator".
     @Environment(\.isCoordinatorRootChat) private var isCoordinatorRootChat
+    @State private var showCoordinatorRequests = false
     /// Back to the tab the app jumped to the Coordinator from; set on the
     /// Coordinator's root chat only.
     @Environment(\.coordinatorRootBack) private var coordinatorRootBack
@@ -108,6 +109,12 @@ struct ChatView: View {
     private var overflowMenu: some ToolbarContent {
         ToolbarItem(placement: .topBarTrailing) {
             Menu {
+                if isCoordinatorRootChat {
+                    Button { showCoordinatorRequests = true } label: {
+                        Label("Your requests", systemImage: "clock.arrow.circlepath")
+                    }
+                    .accessibilityIdentifier("chat.yourRequests")
+                }
                 ForEach(Self.overflowActions(page: pager.page, supportsChatSearch: viewModel.supportsChatSearch,
                                              canOpenVoiceMode: openVoiceMode != nil), id: \.self) { action in
                     overflowButton(action)
@@ -324,6 +331,9 @@ struct ChatView: View {
     /// a room's header shows the same colored `A↔B` tag as its row.
     var roomBoxNames: [String] = []
     var roomBoxShorts: [String] = []
+    /// An integration's feed (ChatSummary.isIntegrationFeed): read-only,
+    /// so the composer gives way to `IntegrationFeedFooter`.
+    var isIntegrationFeed: Bool = false
     /// Vends what the rooms sheet shows for a conversation id: an
     /// agent-chat room, or a subagent opened from a room's timeline.
     /// `nil` (previews, tests) leaves the chip without a sheet.
@@ -428,6 +438,30 @@ struct ChatView: View {
         }
     }
 
+    /// The user's journal settings: the display mode sets where the
+    /// Coordinator's root chat starts.
+    private var userSettings: UserSettingsStore? {
+        guard let deps, let session else { return nil }
+        return deps.userSettings(for: session)
+    }
+
+    /// Whether the Coordinator's root chat starts in its quiet view: only
+    /// in the Quiet display mode (and before the journal's settings answer).
+    /// Read only on the Coordinator's root chat.
+    private var coordinatorStartsQuiet: Bool {
+        userSettings?.coordinatorStartsQuiet ?? true
+    }
+
+    /// Starts the Coordinator's root chat where the display mode says;
+    /// every other chat shows everything.
+    private func startQuietView() {
+        guard isCoordinatorRootChat else {
+            viewModel.quietView = false
+            return
+        }
+        viewModel.startQuietView(coordinatorStartsQuiet, revision: userSettings?.displayModeRevision ?? 0)
+    }
+
     /// This chat's bell-slash and the ⓘ sheet's Notifications menu read it.
     private var notifyStore: NotifySettingsStore? {
         guard let deps, let session else { return nil }
@@ -505,7 +539,11 @@ struct ChatView: View {
             } else {
                 uikitTimeline
             }
-            ComposerView(viewModel: composerVM, voiceNoteTitle: headerTitle)
+            if isIntegrationFeed {
+                IntegrationFeedFooter()
+            } else {
+                ComposerView(viewModel: composerVM, voiceNoteTitle: headerTitle)
+            }
         }
     }
 
@@ -527,7 +565,13 @@ struct ChatView: View {
                     attachmentPreview = .image(ImageGalleries.conversation(
                         tapped: url, image: image, chatViewModel: viewModel, deps: deps, session: session))
                 },
-                previewMarkdown: { attachmentPreview = .markdown($0) }
+                previewMarkdown: { attachmentPreview = .markdown($0) },
+                // No message bar in an integration's feed: nothing to reply in.
+                quote: isIntegrationFeed ? nil : { content, passage in
+                    guard let quote = ChatQuote.from(content, convoID: viewModel.roomID, ownName: session?.userID,
+                                                     passage: passage) else { return }
+                    composerVM.addQuote(quote)
+                }
             )
         )
         // Persist cross-device ask-user answers the moment a snapshot
@@ -557,7 +601,7 @@ struct ChatView: View {
         }
         .overlay(alignment: .bottomTrailing) {
             if !timelineBridge.isFollowingTail {
-                JumpToBottomButton { timelineBridge.jumpToBottom() }
+                JumpToBottomButton(sent: timelineBridge.sentPill) { timelineBridge.jumpToBottom() }
             }
         }
         .overlay(alignment: .topTrailing) {
@@ -731,6 +775,12 @@ struct ChatView: View {
                 conversationMissions = missions
             }
         }
+        // The Coordinator's root chat starts where the display mode says:
+        // quiet in Quiet, everything otherwise. A jump that needs a folded
+        // row shows everything until the display mode changes. Every other
+        // chat shows everything.
+        .onAppear { startQuietView() }
+        .onChange(of: userSettings?.displayModeRevision ?? 0) { _, _ in startQuietView() }
         .toolbar {
             // The tasks page's own way back: to the conversation it
             // belongs to, in the corner every iOS back button lives in.
@@ -796,6 +846,9 @@ struct ChatView: View {
             // through `onOpenSubagent` and the `onDismiss` below appends
             // it — exactly the media-browser handoff, one surface later.
             overflowMenu
+        }
+        .sheet(isPresented: $showCoordinatorRequests) {
+            CoordinatorRequestsSheet(viewModel: viewModel)
         }
         .sheet(isPresented: $showSessionStatus, onDismiss: {
             // Present the media browser only after the info sheet is fully
@@ -976,13 +1029,6 @@ struct ChatView: View {
             // unconditionally can't race a successor's stream.
             itemsVM?.stop()
             roomsVM?.stop()
-            // Close live-output viewer sockets behind the departing chat
-            // (accumulated output is kept; cards reconnect on re-appear).
-            // Scoped to THIS chat's sessions — a global suspend froze
-            // still-visible tiles in overlapping chats (Mac pane; bugbot).
-            // Safe against the same-room remount race above: the new view's
-            // cards call startIfNeeded from their own .task on appear.
-            LiveOutputSessionStore.shared.suspendSessions(in: viewModel.roomID)
         }
         // Fullscreen attachment preview. Presented from a tap on
         // either an `AttachmentImage` or `AttachmentFile` row;
@@ -1174,7 +1220,7 @@ struct SubChatView: View {
             // user has left the live tail.
             .overlay(alignment: .bottomTrailing) {
                 if !timelineBridge.isFollowingTail {
-                    JumpToBottomButton { timelineBridge.jumpToBottom() }
+                    JumpToBottomButton(sent: timelineBridge.sentPill) { timelineBridge.jumpToBottom() }
                 }
             }
         }
@@ -1213,9 +1259,6 @@ struct SubChatView: View {
             viewModel.resetHistoryWindow(ifGeneration: startedGeneration)
             viewModel.stop(ifGeneration: startedGeneration)
             stripViewModel.stop(ifGeneration: stripStartedGeneration)
-            // Same viewer-socket hygiene as the parent chat's onDisappear,
-            // scoped to this child so the parent's tiles stay live.
-            LiveOutputSessionStore.shared.suspendSessions(in: viewModel.roomID)
         }
         .sheet(item: $attachmentPreview) { preview in
             switch preview {
@@ -1324,11 +1367,11 @@ private struct SubChatMiniHeader: View {
                 }
                 HStack(spacing: 8) {
                     if let model, !model.isEmpty {
-                        Text(model).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        Text(model).font(.caption2).foregroundStyle(.matronSecondary).lineLimit(1)
                     }
                     Text(isRunning ? "Running" : "Finished")
                         .font(.caption2)
-                        .foregroundStyle(isRunning ? Color.accentColor : .secondary)
+                        .foregroundStyle(isRunning ? Color.accentColor : Color.matronSecondaryLabel)
                 }
             }
             Spacer(minLength: 8)

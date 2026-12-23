@@ -46,7 +46,7 @@ public struct ProjectMissionsListView: View {
         Button { onOpenMission(mission.id) } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(mission.title).font(M.rowFont.weight(.semibold)).foregroundStyle(Color.primary).lineLimit(2)
-                Text(line).font(M.detailFont).foregroundStyle(.secondary).lineLimit(2)
+                Text(line).font(M.detailFont).foregroundStyle(.matronSecondary).lineLimit(2)
             }
             .multilineTextAlignment(.leading)
             .frame(maxWidth: .infinity, alignment: .leading)

@@ -22,6 +22,15 @@ public struct TimelineItem: Identifiable, Equatable, Sendable {
     /// timeline — including replies sent from the user's other
     /// devices, which per-device `UserDefaults` bookkeeping can't see.
     public let inReplyToEventID: String?
+    /// What started the agent turn this reply belongs to
+    /// (`payload.turn_causes`, set by the bridge on agent replies only).
+    /// Empty on the user's own rows, on notices, and on replies from a
+    /// bridge too old to send it.
+    public let turnCauses: [TurnCause]
+    /// Set on the user's own voice notes only (an audio `.file` they
+    /// recorded, not an audio file they picked): what the bubble shows
+    /// under the player. `nil` on every other row.
+    public let voiceNote: VoiceNoteTranscript?
 
     public enum Kind: Equatable, Sendable {
         case text(body: String, formattedHTML: String?)
@@ -49,11 +58,6 @@ public struct TimelineItem: Identifiable, Equatable, Sendable {
         /// "✏️ Editing …" text message). Renders as a `DiffCard` with the
         /// filename header linking to the signed viewer URL.
         case diff(eventID: String, DiffEvent)
-        /// A live command-output announcement (journal `tool_output` with a
-        /// `viewer_url`). Renders as a `LiveOutputCard` that streams the
-        /// command's output from the bridge's viewer WebSocket — the
-        /// journal-protocol port of matron-web's live-output tile.
-        case liveOutput(eventID: String, LiveOutputEvent)
         /// A journal `prompt` event: the agent asking the user something.
         /// Renders as an inline ask-user card. `eventID` is the journal
         /// seq, which the answer names so the agent can correlate it.
@@ -150,7 +154,9 @@ public struct TimelineItem: Identifiable, Equatable, Sendable {
         kind: Kind,
         isOwn: Bool,
         sendState: SendState = .sent,
-        inReplyToEventID: String? = nil
+        inReplyToEventID: String? = nil,
+        turnCauses: [TurnCause] = [],
+        voiceNote: VoiceNoteTranscript? = nil
     ) {
         self.id = id
         self.sender = sender
@@ -159,6 +165,25 @@ public struct TimelineItem: Identifiable, Equatable, Sendable {
         self.isOwn = isOwn
         self.sendState = sendState
         self.inReplyToEventID = inReplyToEventID
+        self.turnCauses = turnCauses
+        self.voiceNote = voiceNote
+    }
+
+    /// The same row with its voice-note words replaced.
+    public func withVoiceNote(_ voiceNote: VoiceNoteTranscript?) -> TimelineItem {
+        TimelineItem(id: id, sender: sender, timestamp: timestamp, kind: kind, isOwn: isOwn,
+                     sendState: sendState, inReplyToEventID: inReplyToEventID,
+                     turnCauses: turnCauses, voiceNote: voiceNote)
+    }
+
+    /// The id the words under a voice note's player select and copy by, or
+    /// `nil` when the row shows none. They are a second piece of text in
+    /// the row, above anything typed with the note (which keeps the row's
+    /// own id), so a Mac text drag across messages needs a place for them
+    /// in its order.
+    public var voiceWordsSelectionID: String? {
+        guard case .words? = voiceNote, case .file = kind else { return nil }
+        return VoiceNoteTranscript.selectionID(for: id)
     }
 
     /// True for the mid-turn streaming-reply placeholder row
@@ -178,5 +203,48 @@ public struct TimelineItem: Identifiable, Equatable, Sendable {
     /// render-side twin of the same bug, Cursor Bugbot on PR #141).
     public var isEphemeralStreamingPlaceholder: Bool {
         id.hasPrefix("eph:")
+    }
+}
+
+/// What a voice note's bubble says under its player.
+///
+/// The words reach the app two ways. The bridge copies them into the
+/// conversation as its own message, "[Voice note transcription]: <words>",
+/// once they reach the agent; the app folds that copy into the note's
+/// bubble (`VoiceNoteFold`) rather than drawing it on its own. Before the
+/// copy lands (the agent is busy, say) the app asks the journal for the
+/// words it transcribed at upload.
+public enum VoiceNoteTranscript: Equatable, Sendable {
+    /// No words known, and nothing says they are coming: just the player.
+    case none
+    /// The journal is still transcribing it.
+    case transcribing
+    case words(String)
+
+    /// See `TimelineItem.voiceWordsSelectionID`.
+    public static func selectionID(for itemID: String) -> String { "\(itemID):voice" }
+
+    /// What the bridge writes before a voice note's words in its copy.
+    public static let copyPrefix = "[Voice note transcription]:"
+
+    /// The words in a bridge copy, one entry per voice note, or `nil` when
+    /// `body` is not a copy. A copy made at the end of a busy turn holds
+    /// every voice note queued during it, one paragraph each, in the order
+    /// they were sent; each starts with the prefix. Text after a blank line
+    /// without the prefix belongs to the paragraph before it: the bridge
+    /// copies the words verbatim, and a transcript can hold a blank line.
+    /// (The bridge's merged copy carries only what the bridge injected
+    /// itself; what the user typed is in the journal already.) A paragraph
+    /// with no words makes the whole body not a copy.
+    public static func copiedWords(_ body: String) -> [String]? {
+        guard body.hasPrefix(copyPrefix) else { return nil }
+        let parts = body.dropFirst(copyPrefix.count).components(separatedBy: "\n\n" + copyPrefix)
+        var words: [String] = []
+        for part in parts {
+            let trimmed = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !trimmed.isEmpty else { return nil }
+            words.append(trimmed)
+        }
+        return words
     }
 }

@@ -46,7 +46,7 @@ struct BoxDefaultsView: View {
                 }
             } else {
                 Text("This journal does not support box defaults yet.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
             }
         }
@@ -95,7 +95,7 @@ struct BoxDefaultsView: View {
             }
             Text(draftProblem ?? BoxDefaults.codexModelHelp)
                 .font(.caption)
-                .foregroundStyle(draftProblem == nil ? Color.secondary : Color.red)
+                .foregroundStyle(draftProblem == nil ? Color.matronSecondaryLabel : Color.red)
         }
     }
 

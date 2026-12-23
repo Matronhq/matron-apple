@@ -42,8 +42,10 @@ public protocol MemoriesProviding: Sendable {
     /// `PUT /memories/:name` — an upsert by name, and the whole memory: the
     /// body is always sent, since an omitted body CLEARS the stored one.
     /// 201 (created) and 200 (updated) both answer the stored memory.
+    /// `scope` `nil` leaves the stored scope alone (`global` on a create).
     @discardableResult
-    func saveMemory(name: String, description: String, body: String, type: MemoryType) async throws -> Memory
+    func saveMemory(name: String, description: String, body: String, type: MemoryType,
+                    scope: String?) async throws -> Memory
     /// `DELETE /memories/:name` — the deleted row comes back.
     @discardableResult
     func deleteMemory(name: String) async throws -> Memory
@@ -91,12 +93,14 @@ extension JournalAPI: MemoriesProviding {
     }
 
     @discardableResult
-    public func saveMemory(name: String, description: String, body: String, type: MemoryType) async throws -> Memory {
+    public func saveMemory(name: String, description: String, body: String, type: MemoryType,
+                           scope: String?) async throws -> Memory {
         let obj: [String: Any]
+        var fields: [String: Any] = ["description": description, "body": body, "type": type.rawValue]
+        if let scope { fields["scope"] = scope }
         do {
             obj = try await request(path: "/memories/\(Self.pathSegment(name))", method: "PUT",
-                                    body: ["description": description, "body": body, "type": type.rawValue],
-                                    accept: [200, 201])
+                                    body: fields, accept: [200, 201])
         } catch {
             // A 404 on a PUT is never "no such memory" (it's an upsert): it
             // is a journal without the route.

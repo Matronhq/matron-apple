@@ -248,6 +248,9 @@ struct MacChatView: View {
     var boxShort: String? = nil
     var roomBoxNames: [String] = []
     var roomBoxShorts: [String] = []
+    /// An integration's feed (ChatSummary.isIntegrationFeed): read-only,
+    /// so the composer gives way to `IntegrationFeedFooter`.
+    var isIntegrationFeed: Bool = false
 
     @Environment(\.colorScheme) private var colorScheme
 
@@ -289,6 +292,7 @@ struct MacChatView: View {
     /// Tells the window whether this chat's column is on screen — see
     /// `MacChatColumnPresence`.
     @Environment(\.macChatColumnPresence) private var columnPresence
+    @Environment(\.macPanelRestore) private var panelRestore
 
     /// Minimum detail width to show the child sub-chat pane BESIDE the
     /// parent timeline. Below this the child pane takes over the whole
@@ -334,13 +338,34 @@ struct MacChatView: View {
         // LOCAL flag, not `showItemsPane`: before the first apply that reads
         // the handed-in route, so a restore that remounts this chat already
         // on an item looked open and skipped the flag (Bugbot, #233).
+        let before = localRoute
+        defer { if localRoute != before { routeWrittenByShell = .some(localRoute) } }
         let wasOpen = routeApplied && localItemsOpen
         if !wasOpen, next.itemsOpen, !next.path.isEmpty { itemsPaneState.openedOnItem = true }
         if localItemsOpen != next.itemsOpen { localItemsOpen = next.itemsOpen }
         if localSubChatID != next.subChatID { localSubChatID = next.subChatID }
         if localRoomID != next.roomID { localRoomID = next.roomID }
         if itemsPaneState.path != next.path { itemsPaneState.path = next.path }
-        if !routeApplied { routeApplied = true }
+        if !routeApplied {
+            routeApplied = true
+            // The chat's first route is in: reopen what it remembers (only
+            // into an empty slot), then hold the rule for what it shows now.
+            let previewHoldsTheSlot = localRoute == nil && markdownPreview?.isOpen == true
+            let emptyHistoryLanding = localRoute == nil
+                && panelRestore?.landedFromHistory(viewModel.roomID) == true
+            restoreSidePanel()
+            if localRoute != nil { markdownPreview?.close() }
+            // A subagent still waiting for the strip to list it stays
+            // remembered: recording the empty slot now would forget it. So
+            // does the panel a preview already open on arrival kept from
+            // reopening (the preview covers the slot only for now), and the
+            // panel a Back/Forward landing with no pane leaves closed.
+            if pendingSubagentRestore == nil && !previewHoldsTheSlot && !emptyHistoryLanding {
+                recordSidePanel(localRoute)
+            } else {
+                sidePanelMemory?.touch(viewModel.roomID)
+            }
+        }
     }
 
     /// A tapped `matron://item/<n>` link in a message body,
@@ -366,21 +391,69 @@ struct MacChatView: View {
         itemsPaneState.path = [id]
     }
 
+    /// The ids a text drag across messages runs over, top to bottom: each
+    /// message's id, and before it the id of a voice note's words, which
+    /// sit above anything typed with the note. Without that second id the
+    /// words are outside the order: a drag from another message passes
+    /// over them, and one that starts in them never leaves them.
+    static func selectionOrder(for rows: [TimelineRow]) -> [String] {
+        var ids: [String] = []
+        ids.reserveCapacity(rows.count)
+        for case .message(let item) in rows {
+            if let words = item.voiceWordsSelectionID { ids.append(words) }
+            ids.append(item.id)
+        }
+        return ids
+    }
+
+    /// The selectable text of the rows that are not plain text messages, by
+    /// selection id: a voice note's words, and the caption of an image or
+    /// file. The table timeline mounts only the rows on screen, and copies
+    /// the rest of a selection from this.
+    static func hostedSelectionText(for rows: [TimelineRow]) -> [String: String] {
+        var text: [String: String] = [:]
+        for case .message(let item) in rows {
+            if let wordsID = item.voiceWordsSelectionID, case .words(let words)? = item.voiceNote {
+                text[wordsID] = words
+            }
+            switch item.kind {
+            case .image(_, let caption?, _, _), .file(_, _, let caption?, _, _, _):
+                if !caption.isEmpty { text[item.id] = caption }
+            default:
+                break
+            }
+        }
+        return text
+    }
+
     /// Controller spans → transcript. Pure: the copy handler feeds it the
     /// current `windowedRows` items and `selectedSpans()`. Skips ids with
     /// no item, non-copyable kinds, and spans whose selected text is empty
     /// (a text view exists but nothing of it is selected — the pointer sat
     /// in the gap above the last message). Images/files with NO caption
     /// view (`text == nil`) still copy as their marker.
+    ///
+    /// A voice note with words has two spans, its words' and its own (see
+    /// `selectionOrder`); they make one entry, "[Voice note] <words>" with
+    /// any selected typed text on the next line.
     static func transcript(
         from items: [TimelineItem], spans: [SelectedSpan],
         locale: Locale = .current, timeZone: TimeZone = .current
     ) -> SelectionTranscript {
         let byID = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let wordsOwner = Dictionary(
+            items.compactMap { item in item.voiceWordsSelectionID.map { ($0, item.id) } },
+            uniquingKeysWith: { first, _ in first })
+        let spanByID = Dictionary(spans.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var done: Set<String> = []
         var entries: [TranscriptEntry] = []
         for span in spans {
-            guard let item = byID[span.id] else { continue }
-            let selected = span.text ?? ""
+            // A voice note is written once, at whichever of its two spans
+            // comes first: a selection can end in its words and never reach
+            // its own id.
+            guard let item = byID[wordsOwner[span.id] ?? span.id], done.insert(item.id).inserted else { continue }
+            let own = spanByID[item.id]
+            let selected = own?.text ?? ""
             let text: String
             switch item.kind {
             case .text:
@@ -392,11 +465,19 @@ struct MacChatView: View {
                 // `text == nil`) copies its marker. `text != nil` already
                 // means a caption view exists, so the caption itself needs no
                 // second look.
-                if span.text != nil, selected.isEmpty { continue }
+                if own?.text != nil, selected.isEmpty { continue }
                 text = selected.isEmpty ? "[Photo]" : "[Photo] \(selected)"
             case .file(_, let filename, _, _, _, _):
-                if span.text != nil, selected.isEmpty { continue }
-                text = selected.isEmpty ? "[File: \(filename)]" : "[File: \(filename)] \(selected)"
+                if let wordsID = item.voiceWordsSelectionID {
+                    let words = spanByID[wordsID]?.text ?? ""
+                    let lines = [words.isEmpty ? nil : "[Voice note] \(words)", selected.isEmpty ? nil : selected]
+                        .compactMap { $0 }
+                    guard !lines.isEmpty else { continue }
+                    text = lines.joined(separator: "\n")
+                } else {
+                    if own?.text != nil, selected.isEmpty { continue }
+                    text = selected.isEmpty ? "[File: \(filename)]" : "[File: \(filename)] \(selected)"
+                }
             default:
                 continue
             }
@@ -451,17 +532,108 @@ struct MacChatView: View {
     }
 
     static let chatColumnMinWidth: CGFloat = 380
-    /// The side pane's (Tasks, a sub-chat, a room) minimum, which its
-    /// frame also gives as its ideal.
-    static let sidePaneMinWidth: CGFloat = 340
-    /// The tasks pane's maximum: dragging the divider or widening the
-    /// window gives the extra room to the chat, so the pane stays a side
-    /// panel instead of taking over the detail area.
-    static let sidePaneMaxWidth: CGFloat = 520
-
+    /// The side pane's (Tasks, a sub-chat, a room) minimum: the side-panel
+    /// rule's (`MacSidePanel`).
+    static let sidePaneMinWidth: CGFloat = MacSidePanel.minWidth
     /// The chat column prefers whatever the side pane's minimum leaves over.
     static func chatColumnIdealWidth(in containerWidth: CGFloat) -> CGFloat {
         max(chatColumnMinWidth, containerWidth - sidePaneMinWidth)
+    }
+
+    /// Where the tasks pane's width is remembered, as its share of the
+    /// detail area (0...1). A share rather than points, so the pane keeps
+    /// its proportion when the window is resized or the app opens on
+    /// another screen.
+    static let tasksPaneShareKey = "macTasksPaneWidthShare"
+    /// The tasks pane's width until the divider is first dragged: what the
+    /// pane opened at before it could be dragged wider.
+    static let tasksPaneDefaultWidth: CGFloat = 520
+
+    /// The tasks pane's width in a detail area `containerWidth` wide, for a
+    /// remembered `share` of it (`nil`: never dragged). The pane can take
+    /// everything but the chat column's minimum; it never goes below its
+    /// own minimum.
+    static func tasksPaneWidth(in containerWidth: CGFloat, share: Double?) -> CGFloat {
+        let widest = max(sidePaneMinWidth, containerWidth - chatColumnMinWidth)
+        guard let share, share.isFinite, share > 0 else { return min(tasksPaneDefaultWidth, widest) }
+        return min(max(containerWidth * CGFloat(share), sidePaneMinWidth), widest)
+    }
+
+    /// The share of the detail area to remember for a pane `paneWidth`
+    /// wide in a split `containerWidth` wide. `nil` while the split has
+    /// not laid out yet.
+    static func tasksPaneShare(paneWidth: CGFloat, containerWidth: CGFloat) -> Double? {
+        guard paneWidth > 0, containerWidth > paneWidth else { return nil }
+        return Double(paneWidth / containerWidth)
+    }
+
+    // MARK: Side-panel rule
+
+    /// Where this account's chats remember their side panels; `nil` signed
+    /// out (previews, tests).
+    private var sidePanelMemory: MacSidePanelMemory? {
+        session.map { MacSidePanelMemory(account: MacSidePanelMemory.account(for: $0)) }
+    }
+
+    /// Keeps the subagent or room pane at this chat's remembered width
+    /// (320–520, 380 to start); a drag saves it, a double-click resets it.
+    private var sidePanelWidthKeeper: MacPaneDividerKeeper {
+        let memory = sidePanelMemory
+        let chat = viewModel.roomID
+        return MacPaneDividerKeeper(
+            load: { memory.map { Double($0.width(for: chat)) } },
+            store: { value in memory?.setWidth(value.map { CGFloat($0) }, for: chat) },
+            paneWidth: { total, remembered in
+                let width = MacSidePanel.clamp(remembered.map { CGFloat($0) } ?? MacSidePanel.defaultWidth)
+                return min(width, max(MacSidePanel.minWidth, total - Self.chatColumnMinWidth))
+            },
+            share: { pane, _ in Double(MacSidePanel.clamp(pane)) })
+    }
+
+    /// A subagent this chat had open, waiting for the strip to list it
+    /// before it opens again (it may have gone since).
+    @State private var pendingSubagentRestore: String?
+    /// The route the shell (a restore, a link) last wrote into this chat,
+    /// or nil when the shell wrote none since the observer last looked.
+    /// The observer counts a change as the shell's only when the route it
+    /// sees is this one, then clears it.
+    @State private var routeWrittenByShell: MacChatPaneRoute?? = nil
+
+    /// Closes whichever pane is open.
+    private func closeSidePanel() {
+        if showItemsPane { showItemsPane = false }
+        if openSubChatID != nil { openSubChatID = nil }
+        if openRoomID != nil { openRoomID = nil }
+    }
+
+    private func recordSidePanel(_ route: MacChatPaneRoute?) {
+        sidePanelMemory?.setPanel(MacSidePanelMemory.Panel(route: route), for: viewModel.roomID)
+    }
+
+    /// Coming back to a chat reopens its Tasks or subagent, unless the way
+    /// here already opened something (a Back/Forward restore, a link, a
+    /// pane carried over from the chat before). Runs once, on the chat's
+    /// first route apply, so the apply can't undo it.
+    private func restoreSidePanel() {
+        // Not over an open Markdown preview: one panel at a time, and the
+        // preview was opened more recently.
+        let chat = viewModel.roomID
+        guard MacSidePanel.reopensRememberedPanel(
+                paneCarriedIn: localRoute != nil, previewOpen: markdownPreview?.isOpen == true,
+                landedFromHistory: panelRestore?.landedFromHistory(chat) ?? false),
+              let panel = sidePanelMemory?.panel(for: chat) else { return }
+        switch panel {
+        case .tasks:
+            panelRestore?.willReopen(MacPanelReopen(convoID: chat, panel: .tasks))
+            showItemsPane = true
+        case .subagent(let id):
+            if stripViewModel.children.contains(where: { $0.id == id }) {
+                panelRestore?.willReopen(MacPanelReopen(convoID: chat, panel: panel))
+                openSubChatID = id
+            } else {
+                pendingSubagentRestore = id
+            }
+        }
     }
 
     var body: some View {
@@ -489,7 +661,9 @@ struct MacChatView: View {
                         // (same pattern as MacChatListView's `.id(id)` on
                         // MacChatView).
                         .id(childID)
-                        .splitPaneFrame(minWidth: Self.sidePaneMinWidth, idealWidth: Self.sidePaneMinWidth, height: geo.size.height)
+                        .splitPaneFrame(minWidth: MacSidePanel.minWidth, idealWidth: MacSidePanel.defaultWidth,
+                                        maxWidth: MacSidePanel.maxWidth, height: geo.size.height)
+                        .background(sidePanelWidthKeeper)
                     }
                 } else {
                     // Narrow: child takes over the detail area; a back
@@ -515,7 +689,9 @@ struct MacChatView: View {
                             .splitPaneFrame(minWidth: Self.chatColumnMinWidth,
                                             idealWidth: Self.chatColumnIdealWidth(in: geo.size.width), height: geo.size.height)
                         roomPane(roomID, viewModel: roomVM, strip: roomStrip, showsBackChevron: false)
-                            .splitPaneFrame(minWidth: Self.sidePaneMinWidth, idealWidth: Self.sidePaneMinWidth, height: geo.size.height)
+                            .splitPaneFrame(minWidth: MacSidePanel.minWidth, idealWidth: MacSidePanel.defaultWidth,
+                                            maxWidth: MacSidePanel.maxWidth, height: geo.size.height)
+                            .background(sidePanelWidthKeeper)
                     }
                 } else {
                     roomPane(roomID, viewModel: roomVM, strip: roomStrip, showsBackChevron: true)
@@ -542,8 +718,16 @@ struct MacChatView: View {
                             Color.clear
                         }
                     }
-                    .splitPaneFrame(minWidth: Self.sidePaneMinWidth, idealWidth: Self.sidePaneMinWidth,
-                                    maxWidth: Self.sidePaneMaxWidth, height: geo.size.height)
+                    // No maximum: the divider can give the pane all but
+                    // the chat column's minimum, for reading a long item
+                    // in a full-screen window.
+                    .splitPaneFrame(minWidth: Self.sidePaneMinWidth, idealWidth: Self.sidePaneMinWidth, height: geo.size.height)
+                    // HSplitView opens at its own split and ignores the
+                    // ideal widths, so the divider is put back where it was
+                    // left, and remembered, on the split view itself.
+                    .background(MacPaneDividerKeeper(defaultsKey: Self.tasksPaneShareKey,
+                                                     paneWidth: Self.tasksPaneWidth(in:share:),
+                                                     share: Self.tasksPaneShare(paneWidth:containerWidth:)))
                 }
             } else if showItemsPane, let itemsVM, let session {
                 MacItemsPane(
@@ -572,6 +756,64 @@ struct MacChatView: View {
         // local write is a no-op.
         .onChange(of: localRoute) { _, route in
             if paneRoute.wrappedValue != route { paneRoute.wrappedValue = route }
+        }
+        // The side-panel rule (`MacSidePanel`): one panel at a time — a pane
+        // opening here closes the window's Markdown panel, and the Markdown
+        // panel opening closes the pane — and each chat remembers whether
+        // it had Tasks or a subagent open.
+        .onChange(of: localRoute) { _, route in
+            // Any change of pane settles a subagent still waiting to reopen.
+            pendingSubagentRestore = nil
+            if route != nil { markdownPreview?.close() }
+            // Back/Forward onto this chat with no pane closes what was open
+            // here, but that's history's doing, not the user's: keep the
+            // remembered panel, as a fresh landing does. A close the user
+            // makes, even on a place Back restored, is recorded.
+            let fromShell = routeWrittenByShell == .some(route)
+            routeWrittenByShell = nil
+            if MacSidePanel.historyClosedThePane(
+                route: route, writtenByShell: fromShell,
+                landedFromHistory: panelRestore?.landedFromHistory(viewModel.roomID) == true) {
+                sidePanelMemory?.touch(viewModel.roomID)
+            } else {
+                recordSidePanel(route)
+            }
+        }
+        .onChange(of: markdownPreview?.isOpen ?? false) { _, open in
+            guard open else { return }
+            // The newer panel wins, over a subagent still waiting to reopen
+            // too. With no pane open, closing changes no route, so forget
+            // the waiting subagent here, as closing an open one would.
+            if pendingSubagentRestore != nil, localRoute == nil { recordSidePanel(nil) }
+            pendingSubagentRestore = nil
+            closeSidePanel()
+        }
+        .onChange(of: stripViewModel.children.map(\.id)) { _, ids in
+            guard let pending = pendingSubagentRestore else { return }
+            if localRoute != nil { pendingSubagentRestore = nil; return }
+            if ids.contains(pending) {
+                pendingSubagentRestore = nil
+                panelRestore?.willReopen(MacPanelReopen(convoID: viewModel.roomID, panel: .subagent(pending)))
+                openSubChatID = pending
+            }
+        }
+        // Esc closes the open pane, unless another view holds the key (the
+        // chat's search bar) or an editable field other than the message
+        // bar has the keyboard.
+        .background {
+            Button("") {
+                let responder = NSApp.keyWindow?.firstResponder
+                guard MacSidePanel.escapeMayClose(firstResponder: responder) else {
+                    // Another field has the keyboard: it gets its Esc, as
+                    // if this shortcut weren't here.
+                    _ = responder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: nil)
+                    return
+                }
+                closeSidePanel()
+            }
+            .keyboardShortcut(localRoute != nil && (markdownPreview?.closesOnEscape ?? true) ? .cancelAction : nil)
+            .opacity(0)
+            .accessibilityHidden(true)
         }
         .onChange(of: paneRoute.wrappedValue, initial: true) { _, route in
             applyPaneRoute(route)
@@ -689,6 +931,11 @@ struct MacChatView: View {
             await viewModel.markAsRead()
         }
         .onDisappear {
+            // Leaving the chat drops a Reply's wish for the caret (made while
+            // a voice note had the field, say): it must not land on a later
+            // visit. Here, not in the composer, which a pane opening can
+            // remount without the chat being left.
+            composerVM.fieldFocusTaken()
             // Read state: flush what this chat saw.
             seenRows.end()
             // Drops the selection and its local click monitor with the
@@ -729,12 +976,6 @@ struct MacChatView: View {
             // already have restored a widened window, and an unguarded
             // reset would collapse it under the reader.
             viewModel.resetHistoryWindow(ifGeneration: startedGeneration)
-            // Close live-output viewer sockets behind the departing chat
-            // (accumulated output kept; cards reconnect on re-appear via
-            // their own startIfNeeded). Scoped to THIS chat: the sub-chat
-            // pane can still be on screen with live tiles of its own, and
-            // a global suspend froze them (bugbot). Mirrors iOS ChatView.
-            LiveOutputSessionStore.shared.suspendSessions(in: viewModel.roomID)
         }
     }
 
@@ -773,6 +1014,11 @@ struct MacChatView: View {
                     onClose: { viewModel.endChatSearch() }
                 )
                 .onAppear { chatSearchQuery = searchState.query }
+                // The bar's close button owns Esc while the bar is on
+                // screen; the window's Markdown panel and the chat's pane
+                // stand back meanwhile. A pane that covers the chat column
+                // takes the bar off screen, and Esc closes that pane again.
+                .modifier(MacMarkdownPreviewEscapeHolder(holder: "chat-search:\(viewModel.roomID)", holds: true))
                 .onChange(of: searchState.query) { _, newQuery in
                     // A second global-search tap while the bar is up
                     // replaces the session — mirror the new query.
@@ -811,7 +1057,11 @@ struct MacChatView: View {
 
             // The composer spans the full pane width — only message bubbles
             // carry the readable cap.
-            MacComposerView(viewModel: composerVM, voiceNoteTitle: chatTitle)
+            if isIntegrationFeed {
+                IntegrationFeedFooter()
+            } else {
+                MacComposerView(viewModel: composerVM, voiceNoteTitle: chatTitle)
+            }
         }
         // matron-web's cream timeline gradient behind the whole chat
         // column — bubbles and the composer material share the warm ground.
@@ -826,7 +1076,8 @@ struct MacChatView: View {
             delegate: ComposerDropDelegate(
                 composer: composerVM,
                 isTargeted: $isDropTargeted,
-                activity: dragActivity
+                activity: dragActivity,
+                acceptsDrops: !isIntegrationFeed
             )
         )
         // WhatsApp-style hover affordance: dashed border + "Drop here to
@@ -988,10 +1239,6 @@ struct MacChatView: View {
                 viewModel.handleForeground()
             }
         }
-        // The search bar's close button owns Esc while it's up; the
-        // window's markdown panel stands back meanwhile.
-        .modifier(MacMarkdownPreviewEscapeHolder(holder: "chat-search:\(viewModel.roomID)",
-                                                 holds: viewModel.chatSearch != nil))
     }
 
     /// The table timeline (spec 2026-09-28). `MacTimelineController` owns
@@ -1013,7 +1260,7 @@ struct MacChatView: View {
             }
             .overlay(alignment: .bottomTrailing) {
                 if !timelineBridge.isFollowingTail {
-                    JumpToBottomButton { timelineBridge.jumpToBottom() }
+                    JumpToBottomButton(sent: timelineBridge.sentPill) { timelineBridge.jumpToBottom() }
                 }
             }
             .overlay(alignment: .topTrailing) {
@@ -1047,7 +1294,12 @@ struct MacChatView: View {
                                                 openConversation: openConversationLink,
                                                 openPageLink: openPageLink,
                                                 trackerNumberLinks: trackerNumberLinks,
-                                                conversationLinkHost: conversationLinkHost)
+                                                conversationLinkHost: conversationLinkHost),
+            // No message bar in an integration's feed: nothing to reply in.
+            quote: isIntegrationFeed ? nil : { [composerVM, roomID = viewModel.roomID, ownName = session?.userID] content, passage in
+                guard let quote = ChatQuote.from(content, convoID: roomID, ownName: ownName, passage: passage) else { return }
+                composerVM.addQuote(quote)
+            }
         )
     }
 
@@ -1220,10 +1472,7 @@ private struct MacTimelineListContent: View, Equatable {
         // an assignment in `body`: no side effects during evaluation, and
         // `windowedRows` is `Equatable` so this fires only on real changes.
         .onChange(of: viewModel.windowedRows, initial: true) { _, rows in
-            messageSelection?.orderedIDs = rows.compactMap { row in
-                if case .message(let item) = row { return item.id }
-                return nil
-            }
+            messageSelection?.orderedIDs = MacChatView.selectionOrder(for: rows)
         }
         .padding(.vertical)
     }
@@ -1476,9 +1725,6 @@ struct MacSubChatPane: View {
             followHealTask?.cancel()
             viewModel.stop(ifGeneration: startedGeneration)
             stripViewModel.stop(ifGeneration: stripStartedGeneration)
-            // Closing the pane leaves the parent chat on screen — suspend
-            // only this child's viewer sockets, never the parent's.
-            LiveOutputSessionStore.shared.suspendSessions(in: childID)
         }
         .sheet(item: $imagePreview) { preview in
             AttachmentFullscreenViewer(gallery: preview.gallery,
@@ -1556,11 +1802,14 @@ struct MacSubChatMiniHeader: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Button(action: onClose) {
-                Image(systemName: showsBackChevron ? "chevron.backward" : "xmark")
+            // Narrow, the pane covers the chat: a back chevron returns to
+            // it. Beside the chat, the round ✕ at the top right closes it,
+            // as on every side panel.
+            if showsBackChevron {
+                Button(action: onClose) { Image(systemName: "chevron.backward") }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Back to chat")
             }
-            .buttonStyle(.plain)
-            .accessibilityLabel(showsBackChevron ? "Back to chat" : "Close \(noun)")
 
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -1570,11 +1819,11 @@ struct MacSubChatMiniHeader: View {
                 }
                 HStack(spacing: 8) {
                     if let model, !model.isEmpty {
-                        Text(model).font(.caption2).foregroundStyle(.secondary).lineLimit(1)
+                        Text(model).font(.caption2).foregroundStyle(.matronSecondary).lineLimit(1)
                     }
                     Text(stateText ?? (isRunning ? "Running" : "Finished"))
                         .font(.caption2)
-                        .foregroundStyle(isRunning ? Color.accentColor : .secondary)
+                        .foregroundStyle(isRunning ? Color.accentColor : Color.matronSecondaryLabel)
                 }
             }
             Spacer(minLength: 8)
@@ -1607,6 +1856,9 @@ struct MacSubChatMiniHeader: View {
                 .menuStyle(.borderlessButton)
                 .fixedSize()
                 .accessibilityLabel("Switch \(noun)")
+            }
+            if !showsBackChevron {
+                MacPanelCloseButton(label: "Close \(noun)", action: onClose)
             }
         }
         .padding(.horizontal, 12)
@@ -1643,6 +1895,8 @@ struct DropHereOverlay: View {
                     .font(.system(size: 42, weight: .light))
                 Text("Drop here to add")
                     .font(.title3.weight(.semibold))
+                // The system's secondary here: a quieter shade of the
+                // accent the stack sets, not the palette's grey ink.
                 Text(subtitle)
                     .font(.callout)
                     .foregroundStyle(.secondary)

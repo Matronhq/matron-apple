@@ -83,6 +83,8 @@ struct LocalMemoryLoadKey: Equatable {
 /// than binding an editor to a stale record.
 struct MemoryEditorHost: View {
     let viewModel: MemoriesViewModel
+    /// Its boxes and repos are offered by the editor's scope picker.
+    let localViewModel: LocalMemoriesViewModel
     let name: String?
     let onSaved: (_ name: String, _ wasNew: Bool) -> Void
     let onDeleted: () -> Void
@@ -107,7 +109,8 @@ struct MemoryEditorHost: View {
             memory: memory,
             onSave: { draft in
                 let isNew = memory == nil
-                let error = await viewModel.save(isNew: isNew, name: draft.name, type: draft.type,
+                let error = await viewModel.save(isNew: isNew, name: draft.name, type: draft.type, scope: draft.scope,
+                                                 openedScope: draft.openedScope,
                                                  description: draft.description, body: draft.body)
                 if error == nil { onSaved(draft.name, isNew) }
                 return error
@@ -117,7 +120,8 @@ struct MemoryEditorHost: View {
                 let error = await viewModel.delete(name: memory.name)
                 if error == nil { onDeleted() }
                 return error
-            })
+            },
+            suggestions: .init(memories: viewModel, local: localViewModel))
         #if os(iOS)
         .navigationBarTitleDisplayMode(.inline)
         #endif

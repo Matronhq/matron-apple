@@ -388,7 +388,7 @@ private struct PillChrome: ViewModifier {
             .lineLimit(1)
             .padding(.horizontal, 10)
             .padding(.vertical, 5)
-            .foregroundStyle(enabled ? Color.accentColor : Color.secondary)
+            .foregroundStyle(enabled ? Color.accentColor : Color.matronSecondaryLabel)
             .background(Capsule().fill(enabled ? Color.accentColor.opacity(0.12) : Color.secondary.opacity(0.10)))
             .contentShape(Capsule())
     }

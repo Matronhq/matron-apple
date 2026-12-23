@@ -1,6 +1,7 @@
 import SwiftUI
 import AppKit
 import UniformTypeIdentifiers
+import MatronChat
 import MatronModels
 import MatronJournal
 import MatronViewModels
@@ -43,10 +44,7 @@ struct MacItemsPaneChrome<Content: View>: View {
                 Text(title).font(.headline)
                 Spacer()
                 if !showsBackChevron {
-                    Button(action: onClose) { Image(systemName: "xmark") }
-                        .buttonStyle(.plain)
-                        .help("Close")
-                        .accessibilityLabel("Close")
+                    MacPanelCloseButton(action: onClose)
                 }
             }
             .padding(.horizontal, 12).padding(.vertical, 8)
@@ -206,6 +204,8 @@ final class MacItemDetailSlot {
     let itemID: String
     var viewModel: ItemDetailViewModel?
     var images: [String: Image] = [:]
+    /// Image attachments the journal answered 404 for: deleted to free space.
+    var unavailableImages: Set<String> = []
     /// The frames of the thread images whose files are animated.
     var animations: [String: AnimatedImageSource] = [:]
     var galleryPreview: MacItemDetailHost.GalleryPreview?
@@ -400,6 +400,10 @@ struct NewItemSheet: View {
 /// included). Image loading follows the same "read/write through the
 /// slot" shape; a voice note belongs to the app-wide `VoiceNoteSession`.
 struct MacItemDetailHost: View {
+    /// The longest side a thread image is decoded at: `AttachmentImage`'s
+    /// box on a 2x display.
+    static let threadImageMaxPixel: CGFloat = AttachmentImage.maxSide * 2
+
     let itemID: String
     /// This host's token for `ItemDetailViewModel.setOnScreen` — a
     /// width-crossing remount is a new host over the same view model.
@@ -444,6 +448,13 @@ struct MacItemDetailHost: View {
     /// drag session to lose `dropExited` — only its static loader,
     /// `ComposerDropDelegate.attach`, is).
     @State private var isDropTargeted = false
+    /// The native secret entry sheet, while one is open.
+    @State private var secretEntry: SecretEntryModel?
+    /// The View secret sheet, while one is open.
+    @State private var secretViewer: SecretViewModel?
+    /// Settings ▸ Approval keys, from the notice a box files when it had
+    /// to share a secret as a plain link.
+    @State private var approvalKeysSheet: ApprovalKeysSheetRequest?
 
     /// Identifiable wrapper so `.sheet(item:)` has something to key on —
     /// `ImageGallery` itself isn't `Identifiable` (same pattern as
@@ -515,6 +526,7 @@ struct MacItemDetailHost: View {
             itemID: item.id, publisher: ObjectIdentifier(viewModel),
             isOpen: item.state == .open, resolutions: viewModel.availableResolutions,
             isBusy: viewModel.isBusy, canReopen: !item.isConsentAsk,
+            copyLink: trackerNumberLinks?.origin.url(for: item.num),
             onClose: { r in Task { await viewModel.close(resolution: r, comment: nil) } },
             onReopen: { Task { await viewModel.reopen() } })
     }
@@ -560,6 +572,7 @@ struct MacItemDetailHost: View {
                         draft: ItemReplyDraft(get: { viewModel.draft }, set: { viewModel.draft = $0 }),
                         image: { slot.images[$0.blobRef] },
                         animation: { slot.animations[$0.blobRef] },
+                        expired: { ($0.isExpired && !$0.hasKeptPreview) || slot.unavailableImages.contains($0.blobRef) },
                         onOpenAttachment: { openAttachment($0, in: item) },
                         onOpenLink: { openLink($0) },
                         onOpenConversation: onOpenConversation,
@@ -604,25 +617,31 @@ struct MacItemDetailHost: View {
                         attachmentActions: .init(download: { saveAttachment($0) },
                                                  drag: { dragProvider(for: $0) },
                                                  poster: { poster(for: $0) }),
-                        multiSelectActions: ItemDetailHostHelpers.multiSelectActions(viewModel)))
+                        multiSelectActions: ItemDetailHostHelpers.multiSelectActions(viewModel),
+                        onEnterSecret: { secretEntry = .started(for: $0) },
+                        onViewSecret: { secretViewer = .started(viewModel.secretViewer(for: $0)) },
+                        onSetUpApprovalKey: { approvalKeysSheet = ApprovalKeysSheetRequest() }))
                     .environment(\.itemCommentField, Self.replyField(stagingInto: viewModel))
                     // Decisions has no header over the thread: it runs up
                     // under a clear title bar, which carries the ⋯ menu
                     // (`headerProps`). The Tasks pane's strip is the chat's.
                     .environment(\.itemDetailFillsTitleBar, surface == .stackless)
-                    .environment(\.itemCommentVoiceNote, replyVoiceNote)
+                    .environment(\.itemCommentRecording, replyRecording)
                 } else {
-                    ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                    VStack(spacing: 0) {
+                        ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity)
+                        // A note still recording for this item keeps its
+                        // controls when the item drops out (the composer
+                        // goes with it), and the host stays registered, so
+                        // the global recording pill stays hidden too.
+                        if let recording = replyRecording {
+                            ItemCommentComposer(draft: .constant(""), isBusy: false,
+                                                onSubmit: { _ = voiceNotes.stopAndSend() },
+                                                onAttach: {}, onVoiceNote: {})
+                                .environment(\.itemCommentRecording, recording)
+                        }
+                    }
                 }
-            }
-            // Only on the item the note is FOR: a note begun on A never
-            // shows its bar over item B — B's page gets the
-            // app-wide pill instead.
-            if voiceNotes.isRecording(for: .item(itemID)), let start = voiceNotes.recordingStart {
-                voiceRecordingBar(start: start)
-            } else if voiceNotes.isStarting(for: .item(itemID)) {
-                // Send waits meanwhile, so Cancel must be reachable.
-                voiceRecordingBar(start: nil)
             }
             // C2/I9: coarse "something is downloading" affordance — not
             // per-row, since `AttachmentFile`'s row (in `ItemDetailView`,
@@ -699,18 +718,37 @@ struct MacItemDetailHost: View {
             state.readMemory.store(itemID: itemID, atBottom: slot.isAtBottom)
             slot.viewModel?.setOnScreen(false, host: seenHost)
         }
-        .task(id: imageAttachments.map(\.blobRef)) {
+        // Restarts when an entry becomes expired or gains a kept preview,
+        // not only when the list of pictures changes.
+        .task(id: imageAttachments.map { "\($0.blobRef)\u{1}\($0.isExpired)\u{1}\($0.hasKeptPreview)" }) {
             guard let deps else { return }
             let media = deps.mediaService(for: session)
             var seen: Set<String> = []
-            let wanted = imageAttachments.filter { slot?.images[$0.blobRef] == nil && seen.insert($0.blobRef).inserted }
+            let wanted = imageAttachments.filter {
+                (!$0.isExpired || $0.hasKeptPreview) && slot?.images[$0.blobRef] == nil && slot?.unavailableImages.contains($0.blobRef) != true
+                    && seen.insert($0.blobRef).inserted
+            }
             let urls = Dictionary(uniqueKeysWithValues: wanted.map { ($0.blobRef, mediaURL($0)) })
             let target = slot
-            await MissionsDashboardViewModel.forEach(wanted.map(\.blobRef), maxConcurrent: 4) { blobRef in
-                guard let url = urls[blobRef], let sized = await media.sizedImage(for: url) else { return }
-                await MainActor.run {
-                    target?.animations[blobRef] = sized.animation
-                    target?.images[blobRef] = sized.image
+            // A picture that fails (offline for a moment, the journal
+            // restarting) is tried again a few times, not left a grey box.
+            await RetryingLoads.run(wanted.map(\.blobRef), maxConcurrent: 4) { blobRef in
+                // The journal's small copy, decoded at the size the thread
+                // draws it; a click opens the original in the viewer.
+                guard let url = urls[blobRef] else { return true }
+                switch await media.thumbnailOutcome(for: url, maxPixel: Self.threadImageMaxPixel) {
+                case .data(let sized):
+                    await MainActor.run {
+                        target?.animations[blobRef] = sized.animation
+                        target?.images[blobRef] = sized.image
+                    }
+                    return true
+                case .notFound:
+                    // Deleted to free space since this thread synced.
+                    await MainActor.run { _ = target?.unavailableImages.insert(blobRef) }
+                    return true
+                case .failure:
+                    return false
                 }
             }
         }
@@ -740,6 +778,9 @@ struct MacItemDetailHost: View {
             AttachmentFullscreenViewer(gallery: preview.gallery, onDismiss: { slot?.galleryPreview = nil })
         }
         .mediaPlayerSheet(item: mediaPreviewBinding)
+        .secretEntrySheet($secretEntry, openLink: { NSWorkspace.shared.open($0) })
+        .secretViewSheet($secretViewer)
+        .approvalKeysSheet($approvalKeysSheet, session: session)
         // Drag-and-drop attachments over the whole detail pane, mirroring
         // `MacChatView`'s chat-column drop zone: the drop lands in the
         // reply's tray through the chat column's own loader
@@ -816,10 +857,20 @@ struct MacItemDetailHost: View {
     private func openAttachment(_ a: TrackerAttachment, in item: TrackerItem) {
         guard let deps else { return }
         if a.isImage {
+            guard !a.isExpired || a.hasKeptPreview, slot?.unavailableImages.contains(a.blobRef) != true else { return }
             let all = item.threadImageAttachments(comments: viewModel?.threadComments ?? [])
             let urls = all.map(mediaURL)
+            // The thread's small copy shows at once; the viewer swaps in the
+            // original when it arrives (for a kept preview, the preview at
+            // its own size rather than the thread's).
+            let initial = slot?.images[a.blobRef].map {
+                ViewerImage(image: $0, pixelSize: a.pixelSize, animation: slot?.animations[a.blobRef], isPreview: true)
+            }
+            let gone = all.map { ($0.isExpired && !$0.hasKeptPreview) || slot?.unavailableImages.contains($0.blobRef) == true }
             slot?.galleryPreview = GalleryPreview(gallery: ImageGalleries.urls(
-                urls, names: all.map(\.name), tapped: mediaURL(a), deps: deps, session: session))
+                urls, names: all.map(\.name), expired: gone, previewOnly: all.map(\.hasKeptPreview),
+                tapped: mediaURL(a), initial: initial,
+                deps: deps, session: session))
             return
         }
         // A markdown file opens in the window's side panel, beside this
@@ -934,22 +985,14 @@ struct MacItemDetailHost: View {
         }
     }
 
-    /// Starts a note for this item; `voiceRecordingBar` below, the mic
-    /// pressed again, or the app-wide pill from any page stops it (the mic
-    /// stays on screen while recording, so its second press finishes the
-    /// note rather than starting another: `press`), and `VoiceNoteSession`
-    /// hands the file to THIS item's view model, captured here, however
-    /// far the user has navigated since; it goes out with that reply's
-    /// typed text and tray, as one comment (`sendVoiceNote`). `ItemCommentComposer` (the
-    /// DesignSystem leaf view) has no recording state of its own — its mic
-    /// button just fires this closure once — so the "recording…" affordance
-    /// lives here, as a bar under the whole detail view rather than
-    /// replacing the composer in place (the composer is private to
-    /// `ItemDetailView`'s layout).
+    /// Starts a note for this item. The delivery closure keeps the reply's
+    /// view model so the note, draft and tray can go out as one comment
+    /// even if the user has navigated away.
     private func startVoiceNote() {
         guard let viewModel = slot?.viewModel else { return }
         let target = VoiceNoteSession.Target(kind: .item(itemID), title: viewModel.item?.title ?? "this item")
         Task {
+            guard voiceNotes.composerSend(for: target.kind) == .draft else { return }
             do {
                 try await voiceNotes.press(target) { [viewModel] url, _ in await viewModel.sendVoiceNote(url: url) }
             } catch {
@@ -970,23 +1013,16 @@ struct MacItemDetailHost: View {
         }
     }
 
-    /// The note recording for this item, as the reply composer shows it.
-    private var replyVoiceNote: ItemCommentVoiceNoteState {
-        switch voiceNotes.composerSend(for: .item(itemID)) {
-        case .note: .recording
-        case .wait: .starting
-        case .draft: .none
-        }
-    }
-
-    private func voiceRecordingBar(start: Date?) -> some View {
-        MacItemVoiceNoteBar(start: start, onCancel: { voiceNotes.cancel() }) {
-            MicrophoneMenu(current: voiceNotes.recorder.microphone,
-                           available: voiceNotes.recorder.availableMicrophones(),
-                           preferredID: voiceNotes.recorder.preferredMicrophoneID,
-                           defaultTitle: "System default",
-                           onSelect: { voiceNotes.recorder.selectMicrophone($0) })
-        }
+    private var replyRecording: ItemCommentRecording? {
+        let send = voiceNotes.composerSend(for: .item(itemID))
+        guard send != .draft else { return nil }
+        let microphone = MicrophoneMenu(current: voiceNotes.recorder.microphone,
+                                        available: voiceNotes.recorder.availableMicrophones(),
+                                        preferredID: voiceNotes.recorder.preferredMicrophoneID,
+                                        defaultTitle: "System default",
+                                        onSelect: { voiceNotes.recorder.selectMicrophone($0) })
+        return ItemCommentRecording(start: send == .note ? voiceNotes.recordingStart : nil,
+                                    onCancel: { voiceNotes.cancel() }, microphone: AnyView(microphone))
     }
 
     /// C2/I9: coarse download-in-progress affordance — see the doc comment
@@ -994,39 +1030,10 @@ struct MacItemDetailHost: View {
     private func fetchingBar() -> some View {
         HStack(spacing: 8) {
             ProgressView().controlSize(.small)
-            Text("Downloading attachment…").font(.caption).foregroundStyle(.secondary)
+            Text("Downloading attachment…").font(.caption).foregroundStyle(.matronSecondary)
             Spacer()
         }
         .padding(8)
-        .background(.bar)
-    }
-}
-
-/// The bar under an item while its voice note records: the elapsed time and
-/// Cancel. With no `start` the microphone is still coming up. No send of its
-/// own: the composer's send sends the note with the text, so there is one
-/// send rather than two that did different things.
-struct MacItemVoiceNoteBar<MicrophonePicker: View>: View {
-    let start: Date?
-    let onCancel: () -> Void
-    /// Names the input the note records from, and lets the user pick another.
-    @ViewBuilder let microphone: () -> MicrophonePicker
-
-    var body: some View {
-        HStack(spacing: 12) {
-            Circle().fill(start == nil ? Color.secondary : Color.red).frame(width: 10, height: 10)
-            if let start {
-                Text(start, style: .timer).monospacedDigit()
-            } else {
-                Text("Starting microphone…").foregroundStyle(.secondary)
-            }
-            microphone()
-            Spacer()
-            Button("Cancel", action: onCancel)
-                .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
-        }
-        .padding(10)
         .background(.bar)
     }
 }

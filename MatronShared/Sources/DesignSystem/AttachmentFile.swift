@@ -24,6 +24,9 @@ import MatronModels
 /// full body size — same treatment as `AttachmentImage`.
 public struct AttachmentFile: View {
     let filename: String
+    /// What the chip calls the file, when not its name: "Voice note" for
+    /// a recording, whose file name says nothing.
+    let title: String?
     let sizeBytes: Int64?
     let contentType: String?
     let poster: Image?
@@ -35,6 +38,7 @@ public struct AttachmentFile: View {
 
     public init(
         filename: String,
+        title: String? = nil,
         sizeBytes: Int64?,
         contentType: String? = nil,
         poster: Image? = nil,
@@ -45,6 +49,7 @@ public struct AttachmentFile: View {
         dragItem: (() -> NSItemProvider)? = nil
     ) {
         self.filename = filename
+        self.title = title
         self.sizeBytes = sizeBytes
         self.contentType = contentType
         self.poster = poster
@@ -71,11 +76,20 @@ public struct AttachmentFile: View {
     private var play: (() -> Void)? { isExpired || playback == nil ? nil : onTap }
 
     private var iconName: String {
-        guard let playback else { return "doc" }
+        guard let playback else {
+            // iOS plays nothing in place, but a recording still looks like one.
+            return contentType?.lowercased().hasPrefix("audio/") == true ? "waveform" : "doc"
+        }
         return playback.isVideo ? "play.rectangle.fill" : "play.circle.fill"
     }
 
     static let posterSize = CGSize(width: 320, height: 180)
+
+    /// A file card's width in a chat (`TimelineItemView`): a video's poster
+    /// with its 8 pt margins, so a file, a recording and a video all draw
+    /// one size, whatever the file is called, as pictures already do
+    /// (`AttachmentImage.maxSide`). Narrower only when the column is.
+    public static let cardWidth: CGFloat = posterSize.width + 16
 
     public var body: some View {
         if !isExpired, playback?.isVideo == true {
@@ -132,7 +146,7 @@ public struct AttachmentFile: View {
                     // reaper) — permanently gone, nothing to download.
                     Image(systemName: "doc.badge.clock")
                         .font(.title2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 } else if isLoading {
                     ProgressView()
                         .controlSize(.small)
@@ -144,20 +158,20 @@ public struct AttachmentFile: View {
             }
             .frame(width: 32, height: 32)
             VStack(alignment: .leading, spacing: 2) {
-                Text(verbatim: AttachmentOpenPolicy.visibleFilename(filename)).font(.callout).lineLimit(1)
+                Text(verbatim: title ?? AttachmentOpenPolicy.visibleFilename(filename)).font(.callout).lineLimit(1)
                     // Middle, so a long name keeps its extension.
                     .truncationMode(.middle)
-                    .foregroundStyle(isExpired ? AnyShapeStyle(.secondary) : AnyShapeStyle(.primary))
+                    .foregroundStyle(isExpired ? AnyShapeStyle(.matronSecondary) : AnyShapeStyle(.primary))
                     .fullFilename(AttachmentOpenPolicy.visibleFilename(filename))
                 if isExpired {
                     Text("Expired")
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(.matronSecondary)
                 } else if isLoading {
                     Text("Downloading…")
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(.matronSecondary)
                 } else if let sizeBytes {
                     Text(ByteCountFormatter.string(fromByteCount: sizeBytes, countStyle: .file))
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(.matronSecondary)
                 }
             }
             Spacer(minLength: 0)

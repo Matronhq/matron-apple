@@ -49,7 +49,7 @@ struct MacArchivedChatsSheet: View {
                 .font(.headline)
             HStack(spacing: 6) {
                 Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                 TextField("Search archived", text: $viewModel.query)
                     .textFieldStyle(.plain)
                     .accessibilityIdentifier("archived.search")
@@ -99,7 +99,7 @@ struct MacArchivedChatsSheet: View {
         HStack {
             Text(Self.countLabel(shown: viewModel.filtered.count, total: viewModel.summaries.count))
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             Spacer()
             Button(selection.count > 1 ? "Unarchive \(selection.count)" : "Unarchive") { unarchive(selection) }
                 .disabled(selection.isEmpty)

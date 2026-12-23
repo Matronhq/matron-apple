@@ -60,7 +60,7 @@ public struct TimelineWeekRow: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(story.project.title).font(Self.titleFont).foregroundStyle(Color.primary).lineLimit(1)
                 Text(MissionsDashboardFormat.statusPreviewText(TimelineFormat.sentence(story)))
-                    .font(Self.sentenceFont).foregroundStyle(.secondary).lineLimit(2)
+                    .font(Self.sentenceFont).foregroundStyle(.matronSecondary).lineLimit(2)
                     .fixedSize(horizontal: false, vertical: true)
                 if !story.marks.isEmpty {
                     TimelineMarksLine(marks: story.marks).padding(.top, 2)
@@ -81,7 +81,7 @@ public struct TimelineWeekRow: View {
                     image.resizable().scaledToFill()
                         .frame(width: Self.thumbnailSize, height: Self.thumbnailSize)
                 } else if story.media?.isVideo == true {
-                    Image(systemName: "play.fill").font(.system(size: 18)).foregroundStyle(.secondary)
+                    Image(systemName: "play.fill").font(.system(size: 18)).foregroundStyle(.matronSecondary)
                 } else if story.media == nil {
                     Image(systemName: ProjectGlyph.symbol).font(.system(size: 20)).foregroundStyle(.tertiary)
                 }

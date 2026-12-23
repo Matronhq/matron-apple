@@ -90,11 +90,11 @@ final class ApprovalKeysServerTests: XCTestCase {
 
     private let panicToken = String(repeating: "p", count: 40)
 
-    private func startHarness() async throws -> JournalServerHarness {
+    private func startHarness(webOrigins: [String] = []) async throws -> JournalServerHarness {
         let harness = try await JournalServerHarness.start(
             users: [.init("alice", password: password)],
             agents: [.init(user: "alice", name: "box-a")],
-            publicURL: true, panic: (token: panicToken, account: "alice"))
+            publicURL: true, panic: (token: panicToken, account: "alice"), webOrigins: webOrigins)
         // A journal from before approval keys answers 404 here.
         var request = URLRequest(url: harness.baseURL.appendingPathComponent("approval-keys"))
         request.setValue("Bearer \(harness.agentTokens["box-a"] ?? "")", forHTTPHeaderField: "Authorization")
@@ -477,5 +477,149 @@ final class ApprovalKeysServerTests: XCTestCase {
         } catch {
             XCTAssertEqual(error as? ApprovalError, .keyRevoked)
         }
+    }
+
+    // MARK: Passkeys
+
+    /// A browser's passkey, stood in for by a software key: it signs
+    /// WebAuthn assertions the way a browser's authenticator does.
+    private struct Browser {
+        let key = P256.Signing.PrivateKey()
+        let origin = "http://localhost:5173"
+        let rpID = "localhost"
+        let credentialID = ApprovalKeyEncoding.base64URL(Data((0..<16).map { _ in UInt8.random(in: 0...255) }))
+        var publicKey: Data { key.publicKey.x963Representation }
+        var keyID: String { ApprovalKeyEncoding.keyID(publicKey: publicKey) }
+
+        /// `approval` for `statement`, with the counter at `count`.
+        func approval(_ statement: String, count: UInt32) throws -> [String: Any] {
+            var authenticatorData = Data(SHA256.hash(data: Data(rpID.utf8)))
+            authenticatorData.append(0x05) // user present and verified; not backup eligible
+            withUnsafeBytes(of: count.bigEndian) { authenticatorData.append(contentsOf: $0) }
+            let challenge = ApprovalKeyEncoding.base64URL(Data(SHA256.hash(data: Data(statement.utf8))))
+            let clientData = Data(#"{"type":"webauthn.get","challenge":"\#(challenge)","origin":"\#(origin)","crossOrigin":false}"#.utf8)
+            let signed = authenticatorData + Data(SHA256.hash(data: clientData))
+            let signature = try key.signature(for: signed).derRepresentation
+            return ["statement": statement, "signature": ApprovalKeyEncoding.base64URL(signature),
+                    "webauthn": ["authenticator_data": ApprovalKeyEncoding.base64URL(authenticatorData),
+                                 "client_data_json": ApprovalKeyEncoding.base64URL(clientData)]]
+        }
+    }
+
+    /// Signs in from a web browser (platform `web`), with a code.
+    private func signInFromBrowser(_ harness: JournalServerHarness, name: String,
+                                   authenticator: Authenticator) async throws -> (token: String, deviceID: Int64) {
+        func send(_ path: String, _ body: [String: Any]) async throws -> (Int, [String: Any]) {
+            var request = URLRequest(url: harness.baseURL.appendingPathComponent(path))
+            request.httpMethod = "POST"
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            let (data, response) = try await URLSession.shared.data(for: request)
+            return ((response as? HTTPURLResponse)?.statusCode ?? 0,
+                    (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:])
+        }
+        let (status, first) = try await send("login", ["username": "alice", "password": password,
+                                                       "device_name": name, "platform": "web"])
+        XCTAssertEqual(status, 401)
+        let ticket = try XCTUnwrap(first["two_factor_ticket"] as? String)
+        let (_, done) = try await send("login/2fa", ["ticket": ticket, "code": try await authenticator.nextCode()])
+        return (try XCTUnwrap(done["token"] as? String), try XCTUnwrap((done["device_id"] as? NSNumber)?.int64Value))
+    }
+
+    /// The passkey's own `attach_key` statement, as a browser posts it.
+    private func passkeyAttach(_ harness: JournalServerHarness, _ browser: Browser, token: String,
+                               count: UInt32) async throws -> (Int, [String: Any]) {
+        let nonce = try await post(harness, "approvals/nonce", token: token, [:])
+        let (_, keys) = try await status(harness, "approval-keys", token: token)
+        let statement = try ApprovalStatement(
+            kind: .account, journal: XCTUnwrap(keys["journal"] as? String), user: "alice", keyID: browser.keyID,
+            nonce: XCTUnwrap(nonce["nonce"] as? String), signedAt: Int64(Date().timeIntervalSince1970 * 1000),
+            subject: ApprovalSubjects.attachKey(keyID: browser.keyID)).canonicalString()
+        var request = URLRequest(url: harness.baseURL.appendingPathComponent("approval-keys/attach"))
+        request.httpMethod = "POST"
+        request.setValue("Bearer \(token)", forHTTPHeaderField: "Authorization")
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: ["approval": try browser.approval(statement, count: count)])
+        let (data, response) = try await URLSession.shared.data(for: request)
+        return ((response as? HTTPURLResponse)?.statusCode ?? 0,
+                (try? JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:])
+    }
+
+    /// The phone approves a browser's passkey over the subject the journal
+    /// published; the browser signs in again and the phone approves the
+    /// move; the passkey's counter goes backwards and the phone keeps it;
+    /// and removing the phone's key, the last app key, names the passkey
+    /// and removes it too.
+    func testPasskeyEnrolmentAttachConfirmAndCascade() async throws {
+        let harness = try await startHarness(webOrigins: ["http://localhost:5173"])
+        defer { harness.stop() }
+        let phone = try await signIn(harness, name: "alice's iPhone", store: keyStore(harness), authenticator: nil)
+        await phone.center.refresh()
+        // A failed read must fail the test, never pass for "no passkeys".
+        let first = try XCTUnwrap(phone.center.state, "keys not read: \(phone.center.loadError ?? "")")
+        if !first.kinds.contains(.passkey) {
+            throw XCTSkip("this journal checkout has no passkeys; point MATRON_JOURNAL_PATH at one that does")
+        }
+        let authenticator = try await turnOnTwoFactor(phone.api)
+        try await phone.center.enrol(password: password, code: try await authenticator.nextCode())
+        let phoneKeyID = try XCTUnwrap(phone.center.deviceKeyID)
+
+        // A browser signs in and asks for its passkey to be added.
+        let browser = Browser()
+        let web = try await signInFromBrowser(harness, name: "Chrome", authenticator: authenticator)
+        _ = try await post(harness, "approval-keys/requests", token: web.token, [
+            "public_key": ApprovalKeyEncoding.base64URL(browser.publicKey), "name": "Work laptop", "kind": "passkey",
+            "credential_id": browser.credentialID, "rp_id": browser.rpID, "origin": browser.origin, "synced": false])
+
+        await phone.center.refresh()
+        let request = try XCTUnwrap(phone.center.state?.requests.first)
+        XCTAssertTrue(request.isPasskey)
+        XCTAssertEqual(request.device?.id, web.deviceID)
+        XCTAssertEqual(request.device?.platform, "web")
+        XCTAssertEqual(request.device?.name, "Chrome")
+        let (_, shown) = try await confirming([phone.center]) { try await phone.center.approve(request) }
+        XCTAssertEqual(shown.first?.subject["kind"], "passkey")
+        XCTAssertEqual(shown.first?.subject["synced"], "false")
+        XCTAssertEqual(shown.first?.subject["credential_id_sha256"],
+                       ApprovalSubjects.sha256(browser.credentialID))
+        let passkey = try XCTUnwrap(phone.center.state?.key(browser.keyID))
+        XCTAssertTrue(passkey.isPasskey)
+        XCTAssertEqual(passkey.deviceID, web.deviceID)
+        XCTAssertEqual(passkey.origin, browser.origin)
+        XCTAssertEqual(phone.center.state?.key(phoneKeyID)?.revokesPasskeys, [browser.keyID])
+
+        // The passkey proves itself on its own sign-in, counter 5.
+        let (sameDevice, _) = try await passkeyAttach(harness, browser, token: web.token, count: 5)
+        XCTAssertEqual(sameDevice, 200)
+
+        // The browser signs in again: the move waits for the phone.
+        let webAgain = try await signInFromBrowser(harness, name: "Chrome", authenticator: authenticator)
+        let (moved, answer) = try await passkeyAttach(harness, browser, token: webAgain.token, count: 6)
+        XCTAssertEqual(moved, 202, "\(answer)")
+        await phone.center.refresh()
+        let attach = try XCTUnwrap(phone.center.state?.attachRequests.first)
+        XCTAssertEqual(attach.device.id, webAgain.deviceID)
+        let (_, attachShown) = try await confirming([phone.center]) { try await phone.center.approveAttach(attach) }
+        XCTAssertEqual(attachShown.first?.subject,
+                       ["op": "attach_key", "key_id": browser.keyID, "device": String(webAgain.deviceID)])
+        XCTAssertEqual(phone.center.state?.key(browser.keyID)?.deviceID, webAgain.deviceID)
+        XCTAssertEqual(phone.center.state?.attachRequests, [])
+
+        // Its counter goes backwards: the passkey is suspended, and the
+        // phone keeps it.
+        let (refused, why) = try await passkeyAttach(harness, browser, token: webAgain.token, count: 2)
+        XCTAssertEqual(refused, 403)
+        XCTAssertEqual(why["error"] as? String, "key_suspended")
+        await phone.center.refresh()
+        let suspended = try XCTUnwrap(phone.center.state?.key(browser.keyID))
+        XCTAssertTrue(suspended.isSuspended)
+        _ = try await confirming([phone.center]) { try await phone.center.confirmPasskey(suspended) }
+        XCTAssertEqual(phone.center.state?.key(browser.keyID)?.isSuspended, false)
+
+        // Removing the last app key names the passkey and takes it too.
+        let phoneKey = try XCTUnwrap(phone.center.state?.key(phoneKeyID))
+        let (_, removal) = try await confirming([phone.center]) { try await phone.center.revoke(phoneKey) }
+        XCTAssertTrue(removal.first?.detail?.contains("Work laptop") ?? false)
+        XCTAssertNotNil(phone.center.state?.key(browser.keyID)?.revokedAt)
     }
 }

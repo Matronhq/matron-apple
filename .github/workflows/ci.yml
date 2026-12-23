@@ -5,20 +5,53 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # scripts/record-mac-snapshots.sh starts this to re-record the Mac
+  # snapshot references on the runner that checks them.
+  workflow_dispatch:
+    inputs:
+      record_mac_snapshots:
+        description: Re-record the Mac snapshot references and upload the changed ones
+        type: boolean
+        default: false
 
-# All four jobs only build and test a checkout — none comments on a PR,
+# A new push to a PR cancels that PR's run still in progress: its result
+# would be stale. Runs on main each get their own group and are never
+# cancelled, so every merge commit keeps a complete result.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && format('pr-{0}', github.event.pull_request.number) || format('run-{0}', github.run_id) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# All three jobs only build and test a checkout — none comments on a PR,
 # uploads a release, or otherwise writes back. Declaring read-only here
 # covers every job at once (cla.yml sets its own, wider, permissions).
 permissions:
   contents: read
 
-# Every job runs on macos-26 with its newest stable Xcode, not the image
-# default: voice mode, CarPlay and VoiceCapture sit behind
+# release-build lives in release-build.yml: it runs on main and once
+# before a merge, not on every PR push.
+#
+# Every job runs on GitHub's xcode-27 image (macOS 27) with its newest stable
+# Xcode, not the image default: App Store Connect requires the iOS 27 SDK
+# from April 2027, and voice mode, CarPlay and VoiceCapture sit behind
 # `#if compiler(>=6.2)`, so an older Xcode would skip their code and tests.
+#
+# Mac snapshot tests: the two Mac jobs compare every Mac snapshot with its
+# reference. The references are this runner's own 1× captures, because
+# pixels differ between macOS and Xcode versions and between 1× and Retina
+# screens. When GitHub updates the macOS image, or a change is meant to look
+# different, run scripts/record-mac-snapshots.sh: it starts this workflow
+# with record_mac_snapshots, downloads the re-recorded images and unpacks
+# them into the checkout to commit. A failed comparison uploads the new
+# render as the mac-snapshot-failures-* artifact.
+env:
+  # Recording writes only the images that differ, and missing ones.
+  # Otherwise a missing reference fails instead of being written.
+  SNAPSHOT_MODE: ${{ inputs.record_mac_snapshots && 'failed' || 'never' }}
+
 jobs:
   shared-package-tests:
-    runs-on: macos-26
-    timeout-minutes: 20
+    runs-on: xcode-27
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
         with:
@@ -31,18 +64,47 @@ jobs:
           sudo xcode-select -s "$xcode"
           xcodebuild -version
 
+      - name: Show the display the snapshots render on
+        run: system_profiler SPDisplaysDataType | grep -iE "resolution|retina|scale" || true
+
       - name: Run MatronShared package tests (host = macOS)
         working-directory: MatronShared
         env:
-          # Skip pixel-comparison snapshot tests on CI — NSHostingView renders
-          # differently across macOS / Xcode versions vs. local dev. Snapshots
-          # remain useful for local visual review.
-          MATRON_SKIP_SNAPSHOT_TESTS: "1"
+          # A screen scale other than the references' fails instead of
+          # skipping the comparisons (see SnapshotVariants.swift).
+          MATRON_REQUIRE_SNAPSHOT_TESTS: "1"
+          SNAPSHOT_TESTING_RECORD: ${{ env.SNAPSHOT_MODE }}
+          SNAPSHOT_ARTIFACTS: ${{ runner.temp }}/snapshot-failures
         run: swift test --enable-code-coverage
 
+      - name: Upload failed snapshot renders
+        if: failure() && !inputs.record_mac_snapshots
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-snapshot-failures-shared
+          path: ${{ runner.temp }}/snapshot-failures
+          if-no-files-found: ignore
+          retention-days: 7
+
+      - name: Pack the re-recorded snapshots
+        if: ${{ !cancelled() && inputs.record_mac_snapshots }}
+        run: |
+          git ls-files -z --modified --others --exclude-standard -- 'MatronShared/**/__Snapshots__/**' \
+            | tar --null -cf "$RUNNER_TEMP/mac-snapshots.tar" -T -
+          tar -tf "$RUNNER_TEMP/mac-snapshots.tar" | wc -l
+
+      - name: Upload the re-recorded snapshots
+        if: ${{ !cancelled() && inputs.record_mac_snapshots }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-snapshots-shared
+          path: ${{ runner.temp }}/mac-snapshots.tar
+          retention-days: 7
+
   ios-build-and-test:
-    runs-on: macos-26
-    needs: shared-package-tests
+    # A snapshot-recording run only needs the two Mac jobs.
+    if: ${{ !inputs.record_mac_snapshots }}
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -90,8 +152,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO
 
   mac-build-and-test:
-    runs-on: macos-26
-    needs: shared-package-tests
+    runs-on: xcode-27
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
@@ -124,26 +185,12 @@ jobs:
 
       - name: Run MatronMac tests
         env:
-          # The Mac test bundle has snapshot tests for Mac chrome. Same
-          # rationale as the SPM job: NSHostingView renders
-          # differently across macOS / Xcode versions, so pixel equality is
-          # gated by an env var on CI. Snapshots remain useful for local
-          # visual review.
-          #
-          # We set BOTH names because the `MatronMac` scheme runs two kinds of
-          # snapshot tests under one `xcodebuild test` invocation:
-          #   1. `MatronMacTests/SnapshotHelpers.swift` — Mac-app test bundle.
-          #      Only the `TEST_RUNNER_*`-prefixed var is propagated into the
-          #      runner here (xcodebuild does not inherit the parent shell's
-          #      env into the test runner).
-          #   2. `MatronShared/Tests/DesignSystemSnapshotTests` — SPM tests
-          #      that run transitively because xcodegen wires MatronShared as
-          #      a dep of MatronMac. The unprefixed var is the one that gates
-          #      these (matching the `shared-package-tests` job's `swift test`).
-          # Setting both means both helpers see "skip" regardless of which
-          # propagation path xcodebuild takes for each bundle.
-          MATRON_SKIP_SNAPSHOT_TESTS: "1"
-          TEST_RUNNER_MATRON_SKIP_SNAPSHOT_TESTS: "1"
+          # xcodebuild passes only TEST_RUNNER_* variables into the test
+          # runner, with the prefix stripped. Same settings as the
+          # shared-package-tests job.
+          TEST_RUNNER_MATRON_REQUIRE_SNAPSHOT_TESTS: "1"
+          TEST_RUNNER_SNAPSHOT_TESTING_RECORD: ${{ env.SNAPSHOT_MODE }}
+          TEST_RUNNER_SNAPSHOT_ARTIFACTS: ${{ runner.temp }}/snapshot-failures
         run: |
           xcodebuild test \
             -project Matron.xcodeproj \
@@ -151,51 +198,26 @@ jobs:
             -destination 'platform=macOS' \
             CODE_SIGNING_ALLOWED=NO
 
-  # The jobs above build Debug only. Release differs (-O, whole-module
-  # compilation, Release-only settings), and code can compile in Debug yet
-  # fail in Release — e.g. a SwiftUI body that passes the type-checker's time
-  # limit in Debug and exceeds it in Release. This job compiles both apps in
-  # Release, unsigned, for a generic device, so that can't reach main green.
-  # Build only: no tests, no simulator boot, one checkout for both apps.
-  release-build:
-    runs-on: macos-26
-    needs: shared-package-tests
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v5
+      - name: Upload failed snapshot renders
+        if: failure() && !inputs.record_mac_snapshots
+        uses: actions/upload-artifact@v4
         with:
-          # Nothing here pushes; do not leave the token in .git/config.
-          persist-credentials: false
+          name: mac-snapshot-failures-app
+          path: ${{ runner.temp }}/snapshot-failures
+          if-no-files-found: ignore
+          retention-days: 7
 
-      - name: Select newest Xcode
+      - name: Pack the re-recorded snapshots
+        if: ${{ !cancelled() && inputs.record_mac_snapshots }}
         run: |
-          xcode=$(ls -d /Applications/Xcode_[0-9]*.app | grep -viE 'beta|_rc|release_candidate' | sort -V | tail -1)
-          sudo xcode-select -s "$xcode"
-          xcodebuild -version
+          git ls-files -z --modified --others --exclude-standard -- 'MatronMacTests/__Snapshots__/**' \
+            | tar --null -cf "$RUNNER_TEMP/mac-snapshots.tar" -T -
+          tar -tf "$RUNNER_TEMP/mac-snapshots.tar" | wc -l
 
-      - name: Install xcodegen
-        run: brew install xcodegen
-
-      - name: Generate Xcode project
-        run: xcodegen generate
-
-      - name: Resolve SPM dependencies
-        run: xcodebuild -resolvePackageDependencies -project Matron.xcodeproj -scheme Matron
-
-      - name: Build Matron app (iOS, Release)
-        run: |
-          xcodebuild build \
-            -project Matron.xcodeproj \
-            -scheme Matron \
-            -configuration Release \
-            -destination 'generic/platform=iOS' \
-            CODE_SIGNING_ALLOWED=NO
-
-      - name: Build MatronMac app (macOS, Release)
-        run: |
-          xcodebuild build \
-            -project Matron.xcodeproj \
-            -scheme MatronMac \
-            -configuration Release \
-            -destination 'generic/platform=macOS' \
-            CODE_SIGNING_ALLOWED=NO
+      - name: Upload the re-recorded snapshots
+        if: ${{ !cancelled() && inputs.record_mac_snapshots }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: mac-snapshots-app
+          path: ${{ runner.temp }}/mac-snapshots.tar
+          retention-days: 7

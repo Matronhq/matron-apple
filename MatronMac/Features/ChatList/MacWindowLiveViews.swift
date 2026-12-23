@@ -107,8 +107,16 @@ struct MacDecisionsColumn: View {
     let onSelect: (String) -> Void
     let onOpenConversation: (String) -> Void
 
+    @Environment(\.currentSession) private var session
+
     var body: some View {
-        MacDecisionsAppKitList(vm: vm, originLabels: originLabels, selectedID: selectedID, onSelect: onSelect,
-                               onOpenConversation: onOpenConversation)
+        VStack(spacing: 0) {
+            // The approval key set-up card, above the Needs you list.
+            if let session, vm.forYouTab == .open {
+                ApprovalKeySetupBanner(session: session)
+            }
+            MacDecisionsAppKitList(vm: vm, originLabels: originLabels, selectedID: selectedID, onSelect: onSelect,
+                                   onOpenConversation: onOpenConversation)
+        }
     }
 }

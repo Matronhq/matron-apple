@@ -34,10 +34,16 @@ struct MacTwoFactorSetupKeyView: View {
                 .frame(width: 140, height: 140)
                 .accessibilityLabel("QR code for your authenticator app")
             VStack(alignment: .leading, spacing: 8) {
-                if let url = URL(string: setup.otpauthURI) {
-                    Link(destination: url) {
+                // A button, not a `Link`: the app's link policy sends every
+                // `Link` through the copy prompt unless it is a web link, and
+                // this one is meant for the authenticator app.
+                if let url = TwoFactorSecretFormat.authenticatorURL(setup.otpauthURI) {
+                    Button {
+                        NSWorkspace.shared.open(url)
+                    } label: {
                         Label("Open in authenticator", systemImage: "arrow.up.forward.app")
                     }
+                    .buttonStyle(.link)
                     .accessibilityIdentifier("signin.2fa.openAuthenticator")
                 }
                 Button {
@@ -51,13 +57,13 @@ struct MacTwoFactorSetupKeyView: View {
                 .accessibilityIdentifier("signin.2fa.copyKey")
                 Text(TwoFactorSecretFormat.grouped(setup.secret))
                     .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .textSelection(.enabled)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityIdentifier("twoFactor.setupKey")
                 Text(setup.account)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
         }
     }
@@ -94,3 +100,4 @@ struct MacTwoFactorRecoveryCodesView: View {
         }
     }
 }
+

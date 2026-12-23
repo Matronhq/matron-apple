@@ -34,7 +34,19 @@ enum ApprovalFixtures {
         case waiting
         /// This device signed in again: its key is attached to no sign-in.
         case needsAttach
+        /// This device holds the account's only app key, with two
+        /// passkeys behind it (one suspended), a browser asking for a new
+        /// passkey and another asking to use one after signing in again.
+        case passkeys
     }
+
+    static let passkeyKeyID = "5e2b9d4c1a7f4e3d8c6b0a9f2e1d3c4b5a6f7e8d9c0b1a2f3e4d5c6b7a8f9e0d"
+    static let suspendedPasskeyKeyID = "a17c3e5b9d2f4a6c8e0b1d3f5a7c9e2b4d6f8a0c1e3b5d7f9a2c4e6b8d0f1a3c"
+    static let passkeyRequestKeyID = "e48f2a6c0b9d4e1f7a3c5b8d2e6f0a4c9b1d3e5f7a2c4b6d8e0f1a3c5b7d9e2f"
+    static let browser = ApprovalKeyDevice(id: 21, name: "Chrome on the work laptop", platform: "web",
+                                           signedInAt: Date(timeIntervalSince1970: 1_794_499_400))
+    static let otherBrowser = ApprovalKeyDevice(id: 22, name: "Safari on the studio Mac", platform: "web",
+                                                signedInAt: Date(timeIntervalSince1970: 1_794_499_700))
 
     final class MemoryStore: SessionStore, @unchecked Sendable {
         private var values: [String: String] = [:]
@@ -56,6 +68,8 @@ enum ApprovalFixtures {
         func revokeApprovalKey(keyID: String, approval: SignedApproval) async throws {}
         func revokeApprovalKey(keyID: String, password: String, code: String) async throws {}
         func attachApprovalKey(approval: SignedApproval) async throws -> ApprovalKeyDTO { state.keys[0] }
+        func approveAttachRequest(id: String, approval: SignedApproval) async throws -> ApprovalKeyDTO? { nil }
+        func confirmApprovalKey(keyID: String, approval: SignedApproval) async throws { throw CancellationError() }
     }
 
     private static func key(_ id: String, _ name: String, device: Int64?, via: ApprovalKeyDTO.EnrolledVia,
@@ -84,7 +98,68 @@ enum ApprovalFixtures {
             return ApprovalKeysState(
                 enabled: true, journal: "journal.example",
                 keys: [key(deviceKeyID, thisDevice, device: nil, via: .password, daysAgo: 5), mac])
+        case .passkeys:
+            let origin = "https://chat.example"
+            return ApprovalKeysState(
+                enabled: true, journal: "journal.example",
+                keys: [
+                    ApprovalKeyDTO(keyID: deviceKeyID, name: thisDevice, deviceID: thisDeviceID, enrolledVia: .password,
+                                   createdAt: day.addingTimeInterval(-5 * 86_400),
+                                   revokesPasskeys: [passkeyKeyID, suspendedPasskeyKeyID]),
+                    ApprovalKeyDTO(keyID: passkeyKeyID, name: "Work laptop", deviceID: browser.id, enrolledVia: .device,
+                                   createdAt: day.addingTimeInterval(-3 * 86_400), kind: .passkey,
+                                   origin: origin, rpID: "chat.example", synced: true),
+                    ApprovalKeyDTO(keyID: suspendedPasskeyKeyID, name: "Studio security key", deviceID: nil, enrolledVia: .device,
+                                   createdAt: day.addingTimeInterval(-9 * 86_400), kind: .passkey,
+                                   origin: origin, rpID: "chat.example", synced: false,
+                                   suspendedAt: day.addingTimeInterval(-3600)),
+                ],
+                requests: [ApprovalKeyRequestDTO(
+                    id: "kr_3", keyID: passkeyRequestKeyID, name: "Home desktop", createdAt: day, kind: .passkey,
+                    device: ApprovalKeyDevice(id: 23, name: "Firefox at home", platform: "web",
+                                              signedInAt: day.addingTimeInterval(-120)),
+                    subject: ["op": "enrol_key", "key_id": passkeyRequestKeyID, "kind": "passkey", "rp_id": "chat.example",
+                              "origin": origin, "credential_id_sha256": String(repeating: "3c", count: 32),
+                              "name": "Home desktop", "synced": "false"],
+                    origin: origin, rpID: "chat.example", synced: false)],
+                attachRequests: [ApprovalKeyAttachRequestDTO(
+                    id: "ar_1", keyID: passkeyKeyID, name: "Work laptop", origin: origin, createdAt: day,
+                    device: otherBrowser,
+                    subject: ["op": "attach_key", "key_id": passkeyKeyID, "device": String(otherBrowser.id)])],
+                kinds: [.enclave, .passkey])
         }
+    }
+
+    /// The confirm sheets the passkeys scene leads to, exactly as the
+    /// approval centre words them: approving the new passkey, approving
+    /// the move, keeping the suspended one, and removing the last app key.
+    @MainActor
+    static func passkeyConfirmModels(_ model: ApprovalKeysScreenModel) async -> [(String, ApprovalConfirmView.Model)] {
+        let center = model.center
+        guard let state = center.state else { return [] }
+        let actions: [(String, @MainActor () async throws -> Void)] = [
+            ("confirm-passkey", { try await center.approve(state.requests[0]) }),
+            ("confirm-passkey-attach", { try await center.approveAttach(state.attachRequests[0]) }),
+            ("confirm-passkey-keep", { try await center.confirmPasskey(state.keys[2]) }),
+            ("confirm-remove-last-key", { try await center.revoke(state.keys[0]) }),
+        ]
+        var out: [(String, ApprovalConfirmView.Model)] = []
+        for (name, action) in actions {
+            let task = Task { @MainActor in try? await action() }
+            for _ in 0..<500 where center.prompt == nil { try? await Task.sleep(for: .milliseconds(5)) }
+            if let prompt = center.prompt {
+                let request = prompt.request
+                out.append((name, ApprovalConfirmView.Model(
+                    reference: request.reference, headline: request.headline, button: request.button,
+                    detail: request.detail, box: request.box,
+                    subject: request.subjectLines.map { ApprovalConfirmView.Model.Line(key: $0.key, value: $0.value) },
+                    method: prompt.method, fingerprint: prompt.fingerprint, attachesFirst: prompt.attachesFirst,
+                    isAgentQuestion: request.isAgentQuestion)))
+            }
+            center.cancel()
+            _ = await task.value
+        }
+        return out
     }
 
     /// The keys screen's model for a scene, with the keys already read.
@@ -115,7 +190,7 @@ enum ApprovalFixtures {
             reference: "#7", headline: "Deploy the new build to production", button: "Approve",
             detail: "Build 4.2.0 passed its checks. Roll it out to production now?",
             subject: lines(["op": "deploy", "repo": "example/app", "commit": "9f2c1e7", "target": "production"]),
-            method: method, fingerprint: "7734f909")
+            method: method, fingerprint: "7734f909", isAgentQuestion: true)
     }
 
     /// Approve on a spawn aimed at a protected box, with the task in full.

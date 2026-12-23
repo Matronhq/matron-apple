@@ -9,6 +9,7 @@ final class JournalVoiceSenderTests: XCTestCase {
         var transcripts: [(String, Int)] = []
         var ops: [ClientOp] = []
         var comments: [(itemID: String, body: String, attachments: [TrackerAttachment], action: String?)] = []
+        var queues = true
     }
 
     func makeSender(_ log: Log, transcript: Result<String?, Error> = .success("Merge it.")) -> JournalVoiceSender {
@@ -16,7 +17,7 @@ final class JournalVoiceSenderTests: XCTestCase {
             uploadMedia: { data, type in log.uploads.append((data, type)); return "m-1" },
             mediaTranscript: { ref, wait in log.transcripts.append((ref, wait)); return try transcript.get() },
             sendOp: { log.ops.append($0) },
-            enqueueComment: { log.comments.append(($0, $1, $2, $3)) })
+            enqueueComment: { log.comments.append(($0, $1, $2, $3)); return log.queues })
     }
 
     func testUploadIsAnAudioBlob() async throws {
@@ -57,6 +58,19 @@ final class JournalVoiceSenderTests: XCTestCase {
         XCTAssertEqual(log.comments.first?.attachments,
                        [TrackerAttachment(blobRef: "m-1", mime: "audio/mp4", name: "voice-note.m4a", size: 9)])
         XCTAssertNil(log.comments.first?.action)
+    }
+
+    /// A note the outbox didn't take is not sent: the caller keeps the
+    /// recording for Retry rather than deleting it.
+    func testAVoiceNoteToAnItemThatIsNotQueuedThrows() async {
+        let log = Log()
+        log.queues = false
+        do {
+            try await makeSender(log).sendVoiceNote(blobRef: "m-1", size: 9, to: .item("it_1"))
+            XCTFail("expected notQueued")
+        } catch {
+            XCTAssertEqual(error as? JournalVoiceSender.SendError, .notQueued)
+        }
     }
 
     /// The same comment `ItemDetailViewModel.chooseAction` queues.

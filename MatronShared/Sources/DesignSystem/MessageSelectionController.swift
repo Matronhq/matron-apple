@@ -77,7 +77,14 @@ public final class MessageSelectionController {
             // First occurrence wins, as `firstIndex(of:)` did.
             indexByID = Dictionary(orderedIDs.enumerated().map { ($1, $0) }, uniquingKeysWith: { first, _ in first })
             guard hasSelection, let anchor, let head else { return }
-            guard indexByID[anchor.id] == nil || indexByID[head.id] == nil else { return }
+            guard indexByID[anchor.id] == nil || indexByID[head.id] == nil else {
+                // Both ends are still there, but what lies between them may
+                // not be: a voice note's words arriving add an id inside the
+                // selection. Size the spans again so that id is selected too.
+                applySpans()
+                refreshFinishedTranscriptSoon()
+                return
+            }
             // `clear()` never touches `orderedIDs`, so this cannot recurse.
             clear()
         }
@@ -140,6 +147,7 @@ public final class MessageSelectionController {
     /// span and an unmounted row can still be copied.
     @ObservationIgnored private var spans: [String: NSRange] = [:]
     @ObservationIgnored private var clearMonitor: Any?
+    @ObservationIgnored private var transcriptRefreshPending = false
 
     private final class WeakTarget {
         weak var target: CrossSelectionTarget?
@@ -158,8 +166,11 @@ public final class MessageSelectionController {
         // sized from the provider's attributed string, which need not match
         // what the mounted view actually lays out, and a range past (or
         // short of) its storage would mis-highlight. `spans[id]` takes the
-        // live-sized range too, so copy and highlight agree.
-        if spans[id] != nil, let range = span(for: id, length: target.storageLength) {
+        // live-sized range too, so copy and highlight agree. A text view
+        // that is new inside the selection (a voice note's words arriving)
+        // has no stored range yet and takes its span the same way.
+        if let range = span(for: id, length: target.storageLength) {
+            if spans[id] != range { refreshFinishedTranscriptSoon() }
             spans[id] = range
             target.setCrossSelection(range)
             highlighted.insert(id)
@@ -216,6 +227,25 @@ public final class MessageSelectionController {
         installClearMonitor()
     }
 
+    /// A finished selection can still gain text: a voice note's words
+    /// arriving, an unmounted row with no supplied content mounting, or a
+    /// row coming back with text of another length. The
+    /// snapshot the menus copy from is then taken again, so "Copy N
+    /// Messages" copies what is highlighted. On the next main-queue turn,
+    /// never inline: a text view registers from inside view updates, and
+    /// the provider reads the timeline's rows.
+    private func refreshFinishedTranscriptSoon() {
+        guard finishedTranscript != nil, !transcriptRefreshPending else { return }
+        transcriptRefreshPending = true
+        DispatchQueue.main.async { [weak self] in
+            guard let self else { return }
+            self.transcriptRefreshPending = false
+            // Cleared in the meantime: there is nothing to snapshot.
+            guard self.finishedTranscript != nil else { return }
+            self.finishedTranscript = self.transcriptProvider?()
+        }
+    }
+
     public func clear() {
         for id in highlighted { target(for: id)?.setCrossSelection(nil) }
         highlighted = []
@@ -245,13 +275,21 @@ public final class MessageSelectionController {
 
     /// Live target's markdown; otherwise, for an unmounted row, the verbatim
     /// source when the whole row is selected, a reconstruction of the
-    /// selected part when only some is, and `nil` when nothing is.
+    /// selected part when only some is, and `""` when nothing is. `nil`
+    /// only when the row has no text at all: callers read that as "no text
+    /// view" (an image without a caption copies as its marker).
+    ///
+    /// The unmounted row's range is worked out here from the provider's
+    /// text as it is now, not read from `spans`: that was sized when the
+    /// selection last moved, and the text can change length afterwards (a
+    /// tracker link's title arriving adds a chip), which would turn a
+    /// whole-row selection into a prefix.
     private func spanText(for id: String) -> String? {
         if let target = target(for: id) { return target.crossSelectionMarkdown() }
-        guard let (attributed, source) = contentProvider?(id), let range = spans[id] else { return nil }
+        guard let (attributed, source) = contentProvider?(id) else { return nil }
+        guard let range = span(for: id, length: attributed.length), range.length > 0 else { return "" }
         if range.location == 0, range.length == attributed.length { return source }
-        if range.length > 0 { return MarkdownReconstruction.markdown(from: attributed, in: range) }
-        return nil
+        return MarkdownReconstruction.markdown(from: attributed, in: range)
     }
 
     /// ⌘C / Edit ▸ Copy / the AppKit item's fallback. Uses the LIVE provider,

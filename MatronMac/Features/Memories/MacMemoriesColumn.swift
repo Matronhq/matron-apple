@@ -111,7 +111,8 @@ struct MacMemoryDetail: View {
             memory: memory,
             onSave: { draft in
                 let isNew = memory == nil
-                let error = await viewModel.save(isNew: isNew, name: draft.name, type: draft.type,
+                let error = await viewModel.save(isNew: isNew, name: draft.name, type: draft.type, scope: draft.scope,
+                                                 openedScope: draft.openedScope,
                                                  description: draft.description, body: draft.body)
                 if error == nil { selection = Self.selection(afterSavingNew: isNew, name: draft.name) }
                 return error
@@ -121,6 +122,7 @@ struct MacMemoryDetail: View {
                 let error = await viewModel.delete(name: memory.name)
                 if error == nil, selection == .memory(memory.name) { selection = nil }
                 return error
-            })
+            },
+            suggestions: .init(memories: viewModel, local: localViewModel))
     }
 }

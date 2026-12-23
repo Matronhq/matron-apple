@@ -85,7 +85,7 @@ struct CoordinatorChooserSheet: View {
                     if viewModel.isLoading {
                         ProgressView()
                     } else if chats.isEmpty {
-                        Text("No conversations match.").foregroundStyle(.secondary)
+                        Text("No conversations match.").foregroundStyle(.matronSecondary)
                     }
                     ForEach(chats) { summary in
                         Button { onPick(summary.id) } label: { ChatRow(summary: summary) }

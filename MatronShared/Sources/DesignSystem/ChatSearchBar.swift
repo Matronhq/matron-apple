@@ -58,7 +58,7 @@ public struct ChatSearchBar: View {
     public var body: some View {
         HStack(spacing: 8) {
             Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             // Not auto-focused when opened by a search-result tap: that bar
             // appears mid-jump-to-match, and popping the keyboard (iOS)
             // would cover the very message the jump landed on. Find in
@@ -69,7 +69,7 @@ public struct ChatSearchBar: View {
                 .onSubmit(onSubmit)
             Text(positionLabel)
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .monospacedDigit()
                 // Fixed at the widest realistic label so stepping through
                 // matches doesn't wobble the chevrons.
@@ -88,7 +88,7 @@ public struct ChatSearchBar: View {
             .accessibilityLabel("Newer match")
             Button(action: onClose) {
                 Image(systemName: "xmark.circle.fill")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
             .keyboardShortcut(fieldFocused || closesOnEscapeUnfocused ? .cancelAction : nil)
             .help("Done")

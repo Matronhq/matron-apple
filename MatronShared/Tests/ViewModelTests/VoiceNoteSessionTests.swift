@@ -359,6 +359,37 @@ final class VoiceNoteSessionTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
     }
 
+    /// A note voice mode could not send joins the list with Retry and
+    /// Discard, and Retry sends that file to its place.
+    func test_keepUnsent_putsANoteFromVoiceModeOnTheRetryList() async throws {
+        let session = makeSession()
+        let inbox = Inbox()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("voice-\(UUID()).m4a")
+        try Data("AUDIO".utf8).write(to: url)
+        await session.keepUnsent(url, to: chatA, deliver: inbox.deliver, generation: session.generation).value
+        let failure = try XCTUnwrap(session.failures.first)
+        XCTAssertEqual(failure.target, chatA)
+        XCTAssertEqual(failure.message, VoiceNoteSession.unsentFromVoiceModeMessage)
+        XCTAssertTrue(failure.canRetry)
+        await session.retry(failure.id)?.value
+        XCTAssertEqual(inbox.delivered.map(\.0), [url])
+        XCTAssertTrue(session.failures.isEmpty)
+    }
+
+    /// Handed over after a sign-out: the old account's note is deleted,
+    /// not put on the next account's list.
+    func test_keepUnsent_afterASignOut_dropsTheNote() async throws {
+        let session = makeSession()
+        let inbox = Inbox()
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("voice-\(UUID()).m4a")
+        try Data("AUDIO".utf8).write(to: url)
+        let before = session.generation
+        session.reset()
+        await session.keepUnsent(url, to: chatA, deliver: inbox.deliver, generation: before).value
+        XCTAssertTrue(session.failures.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+    }
+
     func test_discardFailed_deletesTheFile() async throws {
         let session = makeSession()
         let inbox = Inbox()
@@ -712,7 +743,7 @@ extension VoiceNoteSessionTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("failed-\(UUID())")
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         let session = makeSession(failedNotes: directory)
-        session.restoreSavedFailures { _ in nil }
+        session.restoreSavedFailures { _, _ in nil }
         let inbox = Inbox()
         inbox.result = "offline"
         try await session.start(item7, deliver: inbox.deliver)
@@ -725,8 +756,10 @@ extension VoiceNoteSessionTests {
         XCTAssertTrue(relaunched.failures.isEmpty, "nothing is read before sign-in")
         let resolved = Inbox()
         var asked: [VoiceNoteSession.Target] = []
-        relaunched.restoreSavedFailures { target in
+        var kinds: [VoiceNoteSession.Delivery] = []
+        relaunched.restoreSavedFailures { target, delivery in
             asked.append(target)
+            kinds.append(delivery)
             return resolved.deliver
         }
         let back = try XCTUnwrap(relaunched.failures.first)
@@ -737,6 +770,7 @@ extension VoiceNoteSessionTests {
 
         await relaunched.retry(back.id)?.value
         XCTAssertEqual(asked, [item7])
+        XCTAssertEqual(kinds, [.replyBox], "a note started in a reply box goes back through one")
         XCTAssertEqual(resolved.delivered.count, 1)
         XCTAssertTrue(relaunched.failures.isEmpty)
         XCTAssertTrue(makeSessionAfterRestart(directory).failures.isEmpty, "a sent note is gone from disk")
@@ -747,7 +781,7 @@ extension VoiceNoteSessionTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("failed-\(UUID())")
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         let session = makeSession(failedNotes: directory)
-        session.restoreSavedFailures { _ in nil }
+        session.restoreSavedFailures { _, _ in nil }
         let inbox = Inbox()
         inbox.result = "offline"
         for target in [chatA, chatB] {
@@ -770,7 +804,7 @@ extension VoiceNoteSessionTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("failed-\(UUID())")
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         let session = makeSession(failedNotes: directory)
-        session.restoreSavedFailures { _ in nil }
+        session.restoreSavedFailures { _, _ in nil }
         let inbox = Inbox()
         inbox.result = "offline"
         try await session.start(chatA, deliver: inbox.deliver)
@@ -780,12 +814,12 @@ extension VoiceNoteSessionTests {
         try Data("locked".utf8).write(to: list)
 
         let relaunched = makeSession(failedNotes: directory)
-        relaunched.restoreSavedFailures { _ in nil }
+        relaunched.restoreSavedFailures { _, _ in nil }
         XCTAssertTrue(relaunched.failures.isEmpty)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: directory.path).count, 2, "the recording stays")
 
         try good.write(to: list)
-        relaunched.restoreSavedFailures { _ in nil }
+        relaunched.restoreSavedFailures { _, _ in nil }
         XCTAssertEqual(relaunched.failures.map(\.target), [chatA])
     }
 
@@ -796,7 +830,7 @@ extension VoiceNoteSessionTests {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent("failed-\(UUID())")
         addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
         let session = makeSession(failedNotes: directory)
-        session.restoreSavedFailures { _ in nil }
+        session.restoreSavedFailures { _, _ in nil }
         let inbox = Inbox()
         inbox.result = "offline"
         try await session.start(chatA, deliver: inbox.deliver)
@@ -812,7 +846,7 @@ extension VoiceNoteSessionTests {
             await held.wait()
             return 5
         })
-        slow.restoreSavedFailures { _ in inbox.deliver }
+        slow.restoreSavedFailures { _, _ in inbox.deliver }
         let retry = slow.retry(id)
         while await !held.isStarted() { await Task.yield() }
         XCTAssertEqual(makeSessionAfterRestart(directory).failures.map(\.id), [id], "still saved mid-retry")
@@ -822,9 +856,78 @@ extension VoiceNoteSessionTests {
         XCTAssertTrue(makeSessionAfterRestart(directory).failures.isEmpty, "gone once sent")
     }
 
+    /// A note voice mode couldn't send is retried on its own, even after
+    /// the app restarts: the row is saved as note-alone, so the relaunched
+    /// session asks for that delivery, not the place's reply box (which
+    /// would send a draft left there with it). If that Retry fails again,
+    /// the new row is still note-alone.
+    func test_aNoteAloneFailure_staysNoteAloneAcrossARestart() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("failed-\(UUID())")
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let session = makeSession(failedNotes: directory)
+        session.restoreSavedFailures { _, _ in nil }
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent("voice-\(UUID()).m4a")
+        try Data("AUDIO".utf8).write(to: url)
+        await session.keepUnsent(url, to: chatA, deliver: Inbox().deliver, generation: session.generation).value
+        let id = try XCTUnwrap(session.failures.first?.id)
+
+        let replyBox = Inbox()
+        let alone = Inbox()
+        alone.result = "still offline"
+        let relaunched = makeSession(failedNotes: directory)
+        relaunched.restoreSavedFailures { _, delivery in
+            delivery == .noteAlone ? alone.deliver : replyBox.deliver
+        }
+        await relaunched.retry(id)?.value
+        XCTAssertEqual(alone.delivered.count, 1)
+        XCTAssertTrue(replyBox.delivered.isEmpty, "never through the place's reply box")
+
+        // Failed again: a second relaunch still sends it alone.
+        let again = try XCTUnwrap(relaunched.failures.first)
+        let third = makeSession(failedNotes: directory)
+        var kinds: [VoiceNoteSession.Delivery] = []
+        let sent = Inbox()
+        third.restoreSavedFailures { _, delivery in
+            kinds.append(delivery)
+            return sent.deliver
+        }
+        XCTAssertEqual(third.failures.map(\.id), [again.id])
+        await third.retry(again.id)?.value
+        XCTAssertEqual(kinds, [.noteAlone])
+        XCTAssertEqual(sent.delivered.count, 1)
+        XCTAssertTrue(makeSessionAfterRestart(directory).failures.isEmpty)
+    }
+
+    /// A list saved before rows carried their delivery reads back as the
+    /// reply box, as every row went then.
+    func test_aSavedListWithoutDelivery_readsBackAsTheReplyBox() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("failed-\(UUID())")
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let id = UUID()
+        try Data("AUDIO".utf8).write(to: directory.appendingPathComponent("\(id.uuidString).m4a"))
+        let old = """
+        [{"id":"\(id.uuidString)","target":{"kind":{"conversation":{"_0":"A"}},"title":"Chat A"},\
+        "message":"offline","duration":5,"file":"\(id.uuidString).m4a"}]
+        """
+        try Data(old.utf8).write(to: directory.appendingPathComponent("failures.json"))
+
+        let session = makeSession(failedNotes: directory)
+        var kinds: [VoiceNoteSession.Delivery] = []
+        let inbox = Inbox()
+        session.restoreSavedFailures { _, delivery in
+            kinds.append(delivery)
+            return inbox.deliver
+        }
+        XCTAssertEqual(session.failures.map(\.id), [id])
+        await session.retry(id)?.value
+        XCTAssertEqual(kinds, [.replyBox])
+        XCTAssertEqual(inbox.delivered.count, 1)
+    }
+
     private func makeSessionAfterRestart(_ directory: URL) -> VoiceNoteSession {
         let session = makeSession(failedNotes: directory)
-        session.restoreSavedFailures { _ in nil }
+        session.restoreSavedFailures { _, _ in nil }
         return session
     }
 }

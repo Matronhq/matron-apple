@@ -385,6 +385,101 @@ final class MacChatViewTranscriptTests: XCTestCase {
         XCTAssertEqual(out.text, "[05/09/2026, 14:33] Me: [File: notes.pdf] meeting notes")
     }
 
+    // MARK: Voice notes
+
+    private func voiceNote(_ id: String, _ note: VoiceNoteTranscript, caption: String? = nil) -> TimelineItem {
+        TimelineItem(id: id, sender: "alice", timestamp: t,
+                     kind: .file(url: nil, filename: "voice.m4a", caption: caption, sizeBytes: nil, expired: false),
+                     isOwn: true, voiceNote: note)
+    }
+
+    /// A voice note's words take a place of their own in the drag order,
+    /// above the note's own id (its typed text); a note without words, and
+    /// any other row, has one id.
+    func test_selectionOrder_putsAVoiceNotesWordsBeforeTheNote() {
+        let rows: [TimelineRow] = [
+            .message(item("1", .text(body: "a", formattedHTML: nil), own: false)),
+            .message(voiceNote("v", .words("spoken words"))),
+            .message(voiceNote("pending", .transcribing)),
+            .message(voiceNote("silent", VoiceNoteTranscript.none)),
+            .message(item("2", .text(body: "b", formattedHTML: nil), own: false)),
+        ]
+        XCTAssertEqual(MacChatView.selectionOrder(for: rows), ["1", "v:voice", "v", "pending", "silent", "2"])
+    }
+
+    /// The words and the typed text make one entry, however much of each
+    /// the drag took.
+    func test_voiceNote_wordsAndTypedText_areOneEntry() {
+        let items = [voiceNote("v", .words("spoken words here"), caption: "typed with it")]
+        let spans = [SelectedSpan(id: "v:voice", text: "words here"), SelectedSpan(id: "v", text: "typed")]
+        let out = MacChatView.transcript(from: items, spans: spans, locale: gb, timeZone: utc)
+        XCTAssertEqual(out.messageCount, 1)
+        XCTAssertEqual(out.text, "[05/09/2026, 14:33] Me: [Voice note] words here\ntyped")
+    }
+
+    /// A drag that ends in the words never reaches the note's own id.
+    func test_voiceNote_selectionEndingInTheWords_copiesThem() {
+        let items = [
+            item("1", .text(body: "before", formattedHTML: nil), own: false),
+            voiceNote("v", .words("spoken words here"), caption: "typed with it"),
+        ]
+        let spans = [SelectedSpan(id: "1", text: "before"), SelectedSpan(id: "v:voice", text: "spoken")]
+        let out = MacChatView.transcript(from: items, spans: spans, locale: gb, timeZone: utc)
+        XCTAssertEqual(out.text, """
+        [05/09/2026, 14:33] claude: before
+        [05/09/2026, 14:33] Me: [Voice note] spoken
+        """)
+    }
+
+    /// A drag up from below that stops in the typed text takes none of the
+    /// words: the entry is the typed text alone.
+    func test_voiceNote_selectionOfTypedTextOnly_leavesTheWordsOut() {
+        let items = [voiceNote("v", .words("spoken words here"), caption: "typed with it")]
+        let out = MacChatView.transcript(
+            from: items, spans: [SelectedSpan(id: "v", text: "with it")], locale: gb, timeZone: utc)
+        XCTAssertEqual(out.text, "[05/09/2026, 14:33] Me: with it")
+    }
+
+    /// The table timeline copies rows that are not mounted from this: a
+    /// voice note's words under their own id, captions under the row's.
+    func test_hostedSelectionText_holdsWordsAndCaptions() {
+        let rows: [TimelineRow] = [
+            .message(item("1", .text(body: "a", formattedHTML: nil), own: false)),
+            .message(voiceNote("v", .words("spoken words"), caption: "typed with it")),
+            .message(voiceNote("pending", .transcribing)),
+            .message(item("img", .image(url: nil, caption: "sunset", sizeBytes: nil, expired: false), own: false)),
+            .message(item("bare", .image(url: nil, caption: "", sizeBytes: nil, expired: false), own: false)),
+        ]
+        XCTAssertEqual(MacChatView.hostedSelectionText(for: rows),
+                       ["v:voice": "spoken words", "v": "typed with it", "img": "sunset"])
+    }
+
+    /// No text for either span (nothing of an unmounted row is selected):
+    /// the note is left out, never copied whole.
+    func test_voiceNote_spansWithoutText_areSkipped() {
+        let items = [voiceNote("v", .words("spoken words here"), caption: "typed with it")]
+        let spans = [SelectedSpan(id: "v:voice", text: nil), SelectedSpan(id: "v", text: nil)]
+        let out = MacChatView.transcript(from: items, spans: spans, locale: gb, timeZone: utc)
+        XCTAssertEqual(out.messageCount, 0)
+    }
+
+    /// Words on screen with nothing of them selected (the pointer sat in
+    /// the gap above them) contribute nothing.
+    func test_voiceNote_nothingSelected_isSkipped() {
+        let items = [voiceNote("v", .words("spoken words here"))]
+        let spans = [SelectedSpan(id: "v:voice", text: ""), SelectedSpan(id: "v", text: nil)]
+        let out = MacChatView.transcript(from: items, spans: spans, locale: gb, timeZone: utc)
+        XCTAssertEqual(out.messageCount, 0)
+    }
+
+    /// A note with no words yet is a file like any other.
+    func test_voiceNote_withoutWords_copiesAsAFile() {
+        let items = [voiceNote("v", .transcribing)]
+        let out = MacChatView.transcript(
+            from: items, spans: [SelectedSpan(id: "v", text: nil)], locale: gb, timeZone: utc)
+        XCTAssertEqual(out.text, "[05/09/2026, 14:33] Me: [File: voice.m4a]")
+    }
+
     func test_spanWithUnknownID_isIgnored() {
         let out = MacChatView.transcript(from: [], spans: [SelectedSpan(id: "ghost", text: "x")], locale: gb, timeZone: utc)
         XCTAssertEqual(out.messageCount, 0)

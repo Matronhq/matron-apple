@@ -173,6 +173,27 @@ final class MacItemReplyComposerTests: XCTestCase {
 
     // MARK: - Voice hotkey ownership
 
+    func test_recordingANote_replacesTheReplyField() async {
+        let composer = ItemCommentComposer(draft: .constant("A draft"), isBusy: false,
+                                           onSubmit: {}, onAttach: {}, onVoiceNote: {})
+            .environment(\.itemCommentField, MacItemDetailHost.replyField(stagingInto: FakeStager(),
+                                                                          pasteboard: makePasteboard([])))
+        let hosting = NSHostingView(rootView: composer.environment(\.itemCommentRecording, nil))
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 600, height: 300),
+                              styleMask: [.titled], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        windows.append(window)
+        window.contentView = hosting
+        hosting.frame = window.contentRect(forFrameRect: window.frame)
+        hosting.layoutSubtreeIfNeeded()
+        XCTAssertNotNil(Self.firstComposerTextView(in: hosting))
+
+        let recording = ItemCommentRecording(start: Date(), onCancel: {}, microphone: AnyView(EmptyView()))
+        hosting.rootView = composer.environment(\.itemCommentRecording, recording)
+        hosting.layoutSubtreeIfNeeded()
+        await waitUntil { Self.firstComposerTextView(in: hosting) == nil }
+    }
+
     /// Review, PR #274: the chat composer decides who owns the F5 voice
     /// hotkey by asking whether ANOTHER composer's text view has the caret.
     /// The reply field is the same `ComposerTextView` class but has no

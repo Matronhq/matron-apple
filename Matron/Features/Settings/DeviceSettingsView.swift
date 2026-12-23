@@ -116,6 +116,14 @@ struct DeviceSettingsView: View {
                         Label("People", systemImage: "person.2.circle")
                     }
                     .accessibilityIdentifier("settings.people")
+                    if IntegrationIdentities.isEnabled {
+                        NavigationLink {
+                            IntegrationsScreen(model: deps.makeIntegrationsViewModel(for: session))
+                        } label: {
+                            Label("Integrations", systemImage: IntegrationIdentities.symbol)
+                        }
+                        .accessibilityIdentifier("settings.integrations")
+                    }
                 }
                 CoordinatorSettingRow(session: session, deps: deps)
                 Section {
@@ -136,6 +144,7 @@ struct DeviceSettingsView: View {
                     }
                 }
                 NewChatDefaultsSection(store: deps.newChatDefaults(for: session))
+                DisplayModeSettingsSection(store: deps.userSettings(for: session))
                 ForYouSettingsSection(store: deps.userSettings(for: session))
                 SyncScopeSettingsSection(engine: deps.syncEngine(for: session))
                 AutoArchiveSettingsSection(store: deps.userSettings(for: session))

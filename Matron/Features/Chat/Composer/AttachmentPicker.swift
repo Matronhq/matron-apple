@@ -31,7 +31,7 @@ struct AttachmentPicker: View {
             Image(systemName: "plus.circle")
                 .font(.title2)
                 .fontWeight(.semibold)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .padding(.horizontal, 2)
                 // Fill the height ComposerView pins on this picker so the
                 // whole accessory column stays tappable, not just the glyph.

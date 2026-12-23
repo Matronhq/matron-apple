@@ -135,6 +135,14 @@ final class ChatTimelineBridge {
         if isFollowingTail != following { isFollowingTail = following }
     }
 
+    /// Set after an own send from further up: the jump button shows the
+    /// "Sent ✓" pill.
+    private(set) var sentPill: SentWhileReading?
+
+    func setSentPill(_ pill: SentWhileReading?) {
+        if sentPill != pill { sentPill = pill }
+    }
+
     func setLoadingFirstRows(_ loading: Bool) {
         if isLoadingFirstRows != loading { isLoadingFirstRows = loading }
     }
@@ -213,6 +221,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate, 
     // `TimelineRestoreTests`, `TimelineInvariantTests`).
     var exhaustedHeadID: String? { session.exhaustedHeadID }
     var extendRequestCount: Int { session.extendRequestCount }
+    var extendCompletedCount: Int { session.extendCompletedCount }
     var hasPendingRestore: Bool { session.hasPendingRestore }
     var isSuspended: Bool { session.isSuspended }
     var invariantSnapCount: Int { session.invariantSnapCount }
@@ -496,6 +505,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate, 
             _ = viewModel.windowTailAnchorID
             _ = viewModel.pendingFocusID
             _ = viewModel.lastRenderableItemID
+            _ = viewModel.lastOwnSend?.generation
             _ = stripViewModel.children
             for case .message(let item) in viewModel.windowedRows {
                 if case .image(let url?, _, _, _) = item.kind { _ = viewModel.imagePixelSize(for: url) }
@@ -645,6 +655,10 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate, 
         bridge.setFollowing(following)
     }
 
+    func sentPillChanged(_ pill: SentWhileReading?) {
+        bridge.setSentPill(pill)
+    }
+
     /// The INVARIANT breadcrumb's real offset (diagnostics only).
     var currentOffsetY: CGFloat? { isViewLoaded ? collectionView.contentOffset.y : nil }
 
@@ -777,8 +791,16 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate, 
            cell.isTextHit(collectionView.convert(point, to: cell)) {
             return nil
         }
+        // Reply quotes the whole message: a sent one (its id is its seq), not
+        // a local echo or the streaming row.
+        var reply: [UIMenuElement] = []
+        if let quote = factory.actions.quote, case .text(let content)? = contents[id], Int64(content.itemID) != nil {
+            reply = [UIAction(title: "Reply", image: UIImage(systemName: "arrowshape.turn.up.left")) { _ in
+                quote(content, nil)
+            }]
+        }
         return UIContextMenuConfiguration(identifier: id as NSString, previewProvider: nil) { _ in
-            UIMenu(children: [UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
+            UIMenu(children: reply + [UIAction(title: "Copy", image: UIImage(systemName: "doc.on.doc")) { _ in
                 Pasteboard.copy(body)
             }])
         }

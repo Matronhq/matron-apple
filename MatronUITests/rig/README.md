@@ -18,6 +18,18 @@ xcrun simctl status_bar <sim udid> override --time "9:41" --batteryState charged
 xcodebuild test-without-building ... -only-testing:MatronUITests/MarketingScreenshots
 ```
 
+Fleet shots (this week on Projects, a mission page, a For you question,
+routines, memories, the Coordinator's chat): add `seed-fleet.mjs` to the
+copy, rebuild with `RIG_FLEET=1` and run
+`-only-testing:MatronUITests/MarketingScreenshots/testCaptureFleet`. The
+seed sets a Coordinator, which adds its tab, and writes this week's
+Projects cards as it. With `RIG_FLEET=1` the journal's routine sweep is off,
+so the starter routines don't fire for real and fail in the shots. For the
+Coordinator handing work to a session, rebuild with `RIG_FLEET=1
+RIG_FLEET_COORDINATOR=dispatch` and run `testCaptureFleetDispatch`. On an
+iPhone 17 Pro Max the PNGs come out at 1320 × 2868, the size the site uses.
+`RIG_DD` points the rig at another derived-data folder.
+
 Notes that cost time to learn:
 - Agent `publish` types are enumerated server-side ('rich' no longer exists);
   text payloads use `{body}` not `{text}`.
@@ -57,8 +69,9 @@ xcodebuild test-without-building -project Matron.xcodeproj -scheme Matron \
 
 The same seed adds the "Selection rig" conversation that
 `ChatSelectionUITests` drives (`-only-testing:MatronUITests/ChatSelectionUITests`).
-`ComposerKeyboardUITests` (selection and caret drags in the composer keep
-the keyboard) uses it too.
+`ComposerAttachmentPreviewUITests` (a staged picture opens full size from its
+thumbnail) and `ComposerKeyboardUITests` (selection and caret drags in the composer keep
+the keyboard) use it too.
 `RIG_APP=<path to Matron.app>` makes `rebuild-rig.sh` install a build from
 another derived-data folder.
 
@@ -90,6 +103,11 @@ xcodebuild test-without-building -project Matron.xcodeproj -scheme Matron \
   -destination "id=$RIG_UDID" -derivedDataPath /tmp/matron-dd \
   -only-testing:MatronUITests/ItemThreadUITests
 ```
+
+`ComposerKeyboardUITests` drives the same item: its
+`test_itemReply_staysAboveTheKeyboardWhenACommentArrives` posts comments as
+the rig's agent, so pass `TEST_RUNNER_RIG_AGENT_TOKEN` as for the timeline
+rig. `TEST_RUNNER_RIG_PORT` points that suite at a rig on another port.
 
 `test_captureBothThreads` writes pictures of the same steps in the native
 thread and the SwiftUI one to `SCREENSHOT_DIR` (default
@@ -189,6 +207,10 @@ swipe-between-tabs gesture, but the runner's element queries between
 swipes stall the main thread too, so compare those runs only with each
 other. `xcodebuild` sometimes hangs after the test passes; the totals are
 written by then.
+
+The For you search tests (`-only-testing:MatronUITests/ForYouSearchUITests`)
+run on the same seed with an ordinary Debug test build. Run them on an
+iOS 26 and an iOS 27 simulator: the search field works differently on each.
 
 ## Security settings rig (Settings → Security sheets)
 

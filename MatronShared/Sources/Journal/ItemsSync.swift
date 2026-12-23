@@ -100,6 +100,9 @@ public actor ItemsSync {
     /// as loaded); the in-flight run repeats once more after it finishes.
     private var inFlightRefetches: [String: Task<Void, Never>] = [:]
     private var refetchAgain: Set<String> = []
+    /// Items whose last refetch failed (offline, server error), for
+    /// `refreshItemSucceeded`.
+    private var failedRefetches: Set<String> = []
     /// Per-SCOPE list-refresh coalescing (fix round 3). `refreshItem` has
     /// always coalesced; `refresh(scope:)` did not, so a reconnect, a panel
     /// pull-to-refresh and a tracker-link miss retry
@@ -813,6 +816,14 @@ public actor ItemsSync {
         await run.value
     }
 
+    /// `refreshItem`, then whether the item and its thread are now stored
+    /// from the journal: false when the fetch failed. The background
+    /// preview prefetch uses it to try an item again later.
+    public func refreshItemSucceeded(id: String) async -> Bool {
+        await refreshItem(id: id)
+        return !failedRefetches.contains(id)
+    }
+
     private func refreshItemOnce(id: String) async {
         // Read before the fetch: the mission the cached row names now is
         // the one an item moved OFF.
@@ -823,9 +834,11 @@ public actor ItemsSync {
             try store.upsertItems([r.item])
             try store.replaceComments(itemID: id, r.comments)
             refreshedSinceReconcileStart.insert(id)
+            failedRefetches.remove(id)
             setSupported(true)
             refetchMissions(Set([previousMissionID, r.item.missionID].compactMap { $0 }))
         } catch {
+            failedRefetches.insert(id)
             Self.logger.warning("item refetch \(id, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
         }
     }

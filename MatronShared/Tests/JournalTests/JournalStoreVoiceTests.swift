@@ -120,6 +120,37 @@ final class JournalStoreVoiceTests: XCTestCase {
                        AgentReplyRow(seq: 1, messageRef: "m1", body: "Part one.\n\nPart two.\n\nPart three."))
     }
 
+    /// Text published after the turn ended is not a reply: a long
+    /// reply's late chunk, a bridge notice (with a ref or without).
+    func testTextAfterTheTurnEndedIsNotAReply() throws {
+        let store = try makeStore()
+        _ = try store.applyJournalBatch([
+            event(1, type: "session_status", payload: ["state": "running"]),
+            event(2, payload: ["body": "Part one.", "message_ref": "m1"]),
+            event(3, type: "session_status", payload: ["state": "waiting"]),
+            event(4, payload: ["body": "Part two."]),
+            event(5, payload: ["body": "Session restarted.", "message_ref": "n1"]),
+        ])
+        XCTAssertEqual(try store.lastAgentReply(convoID: "c1"),
+                       AgentReplyRow(seq: 2, messageRef: "m1", body: "Part one."))
+        XCTAssertNil(try store.lastAgentReply(convoID: "c1", afterSeq: 3), "nothing after the turn is a new reply")
+        _ = try store.applyJournalBatch([
+            event(6, type: "session_status", payload: ["state": "running"]),
+            event(7, payload: ["body": "Next turn.", "message_ref": "m7"]),
+        ])
+        XCTAssertEqual(try store.lastAgentReply(convoID: "c1", afterSeq: 5)?.seq, 7)
+    }
+
+    /// One signal per change to what the queue reads.
+    func testNeedsYouChangesSignalOnAnItem() async throws {
+        let store = try makeStore()
+        var changes = store.needsYouChangesStream().makeAsyncIterator()
+        try store.upsertItems([TrackerItem(id: "it_1", num: 1, kind: .question, awaiting: .user, title: "Pick",
+                                           originConvoID: "c1")])
+        let signalled: Void? = await changes.next()
+        XCTAssertNotNil(signalled)
+    }
+
     /// A bridge that sends no ref on an unstreamed reply: the newest
     /// assistant text stands alone, and has no spoken summary.
     func testAReplyWithoutARefIsTheNewestAssistantText() throws {

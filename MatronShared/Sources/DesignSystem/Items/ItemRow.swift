@@ -44,6 +44,8 @@ public struct ItemRow: View {
             + (caption.map { ", \($0)" } ?? "")
             + (Self.missionChipText(for: item).map { ", mission \($0)" } ?? "")
             + (item.isConsentAsk ? ", consent ask" : "")
+            + (item.integrationSource.map { ", \($0.fromLabel)" } ?? "")
+            + (item.pendingOwner && item.state == .open ? ", waiting for an agent" : "")
     }
 
     /// The row's words are plain strings (`Text(verbatim:)` and `String`
@@ -96,7 +98,7 @@ public struct ItemRow: View {
             VStack(alignment: .leading, spacing: 2) {
                 titleLine
                 if let preview = Self.bodyPreview(item.body) {
-                    Text(preview).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+                    Text(preview).font(.subheadline).foregroundStyle(.matronSecondary).lineLimit(1)
                 }
                 metaLine
             }
@@ -176,35 +178,47 @@ extension ItemRow {
         if item.isConsentAsk {
             Label(Self.consentLabel, systemImage: "hand.raised")
                 .font(.caption2.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .keepsWholeOnPhone()
         }
-        if let origin { Text(origin).font(.caption2).foregroundStyle(.tertiary).lineLimit(1).shortensFirstOnPhone() }
+        if let source = item.integrationSource {
+            Label(source.fromLabel, systemImage: IntegrationIdentities.symbol)
+                .labelStyle(.tightCaption)
+                .font(.caption2).foregroundStyle(.matronSecondary).lineLimit(1).shortensFirstOnPhone()
+        } else if let origin {
+            Text(origin).font(.caption2).foregroundStyle(.matronSecondary).lineLimit(1).shortensFirstOnPhone()
+        }
     }
+
+    /// What the row says while the user's answer on an integration's
+    /// question waits for an agent to be live to take it.
+    public static let pendingOwnerLabel = "Waiting for an agent"
 
     @ViewBuilder var metaState: some View {
         #if os(macOS)
         if let chip = Self.missionChipText(for: item) { missionChip(chip) }
         #endif
         if item.needsUser && item.kind == .notice {
-            Text(ItemGlyph.label(.notice)).font(.caption2.weight(.semibold)).foregroundStyle(.secondary)
+            Text(ItemGlyph.label(.notice)).font(.caption2.weight(.semibold)).foregroundStyle(.matronSecondary)
         } else if item.needsUser {
             Text(verbatim: "Needs you").font(.caption2.weight(.semibold)).foregroundStyle(.orange)
+        } else if item.pendingOwner && item.state == .open {
+            Text(verbatim: Self.pendingOwnerLabel).font(.caption2).foregroundStyle(.matronSecondary)
         } else if item.state == .closed {
             // A `nil` resolution still gets a caption — "Closed"
             // — rather than showing nothing at all, which made
             // a closed item indistinguishable from an open one
             // with no badge (review, 2026-09-29).
             Text(closedCaption ?? item.resolution.map(ItemGlyph.label) ?? "Closed")
-                .font(.caption2).foregroundStyle(.tertiary)
+                .font(.caption2).foregroundStyle(.matronSecondary)
         } else if let closedCaption {
             // An answered item on the Done tab that is still open.
-            Text(closedCaption).font(.caption2).foregroundStyle(.tertiary)
+            Text(closedCaption).font(.caption2).foregroundStyle(.matronSecondary)
         } else if item.awaiting == .agent {
-            Text(verbatim: "With the agent").font(.caption2).foregroundStyle(.tertiary)
+            Text(verbatim: "With the agent").font(.caption2).foregroundStyle(.matronSecondary)
         }
         if item.commentCount > 0 { commentCountLabel }
-        Text(verbatim: "#\(item.num)").font(.caption2.monospacedDigit()).foregroundStyle(.tertiary)
+        Text(verbatim: "#\(item.num)").font(.caption2.monospacedDigit()).foregroundStyle(.matronSecondary)
             .keepsWholeOnPhone()
     }
 
@@ -215,7 +229,7 @@ extension ItemRow {
             Image(systemName: "bubble.left")
             Text(verbatim: String(item.commentCount))
         }
-        .font(.caption2).foregroundStyle(.tertiary)
+        .font(.caption2).foregroundStyle(.matronSecondary)
         .keepsWholeOnPhone()
     }
 
@@ -227,10 +241,22 @@ extension ItemRow {
     func missionChip(_ chip: String) -> some View {
         Label(chip, systemImage: MissionGlyph.symbol())
             .font(.caption2.monospacedDigit())
-            .foregroundStyle(.tertiary)
+            .foregroundStyle(.matronSecondary)
             .frame(height: 13)
     }
     #endif
+}
+
+/// A caption label whose glyph sits right beside its text, not a
+/// Label's wide gap away.
+struct TightCaptionLabelStyle: LabelStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 3) { configuration.icon; configuration.title }
+    }
+}
+
+extension LabelStyle where Self == TightCaptionLabelStyle {
+    static var tightCaption: TightCaptionLabelStyle { TightCaptionLabelStyle() }
 }
 
 private extension View {
@@ -255,6 +281,6 @@ private extension View {
     /// Secondary foreground for a notice's title; every other row keeps
     /// whatever foreground it inherits (a selected Mac row's included).
     @ViewBuilder func lighterForNotice(_ isNotice: Bool) -> some View {
-        if isNotice { foregroundStyle(.secondary) } else { self }
+        if isNotice { foregroundStyle(.matronSecondary) } else { self }
     }
 }

@@ -280,6 +280,7 @@ struct TimelineItemView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     AttachmentFile(
                         filename: filename,
+                        title: item.voiceNote == nil ? nil : "Voice note",
                         sizeBytes: sizeBytes,
                         contentType: contentType,
                         poster: isExpired ? nil : url.flatMap { videoPoster?($0, filename, contentType, sizeBytes) },
@@ -301,6 +302,15 @@ struct TimelineItemView: View {
                         onDownload: url.flatMap { url in onSaveFile.map { save in { save(url, filename, contentType) } } },
                         dragItem: url.flatMap { url in dragFile.map { drag in { drag(url, filename, contentType) } } }
                     )
+                    // One width for every file bubble, as for pictures: the
+                    // card's spacer would otherwise stretch it across the
+                    // whole column.
+                    .frame(maxWidth: AttachmentFile.cardWidth, alignment: .leading)
+                    // A voice note's words sit under its player, above
+                    // anything typed with it.
+                    if let voiceNote = item.voiceNote {
+                        voiceNoteWords(voiceNote)
+                    }
                     if let caption, !caption.isEmpty {
                         TimelineItemPlatform.caption(caption, itemID: item.id)
                     }
@@ -315,13 +325,19 @@ struct TimelineItemView: View {
             .accessibilityLabel(Self.accessibilityLabel(
                 for: item,
                 body: {
-                    let base: String
+                    var base: String
+                    let what = item.voiceNote == nil ? "File attachment: \(filename)" : "Voice note"
                     if isExpired {
-                        base = "File attachment: \(filename), expired"
+                        base = "\(what), expired"
                     } else if isLoading {
-                        base = "File attachment: \(filename), downloading"
+                        base = "\(what), downloading"
                     } else {
-                        base = "File attachment: \(filename)"
+                        base = what
+                    }
+                    switch item.voiceNote {
+                    case .words(let words)?: base += ". \(words)"
+                    case .transcribing?: base += ". Transcribing"
+                    case .none?, nil: break
                     }
                     return caption.flatMap { $0.isEmpty ? nil : "\(base). \($0)" } ?? base
                 }()))
@@ -329,7 +345,7 @@ struct TimelineItemView: View {
         case .stateChange(let text):
             HStack {
                 Spacer()
-                Text(text).font(.caption2).foregroundStyle(.secondary)
+                Text(text).font(.caption2).foregroundStyle(.matronSecondary)
                 Spacer()
             }
             .padding(.vertical, 4)
@@ -355,18 +371,9 @@ struct TimelineItemView: View {
             .accessibilityLabel(Self.accessibilityLabel(
                 for: item, body: DiffCard.accessibilitySummary(for: evt)))
 
-        case .liveOutput(_, let evt):
-            // Terminal output wants columns. The session comes from the
-            // shared store so a row recycled by LazyVStack reattaches to its
-            // accumulated output.
-            TimelineItemPlatform.toolCard {
-                LiveOutputCard(session: LiveOutputSessionStore.shared.session(for: evt, convoID: convoID),
-                               eventTimestamp: item.timestamp)
-            }
-
         case .toolStreamLive(_, let command, let text, let headTruncated):
-            // Ephemeral live tile (journal tool_stream) — same width as the
-            // legacy liveOutput tile; terminal output wants columns.
+            // Ephemeral live tile (journal tool_stream); terminal output
+            // wants columns.
             TimelineItemPlatform.toolCard {
                 ToolStreamCard(command: command, text: text, headTruncated: headTruncated)
             }
@@ -458,7 +465,7 @@ struct TimelineItemView: View {
             HStack(spacing: 8) {
                 Text(outcome.displayLine)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                 if let roomID = outcome.openableRoomID, let onOpenSpawnRoom {
                     Button("Open") { onOpenSpawnRoom(roomID) }
                         .font(.caption)
@@ -536,7 +543,7 @@ struct TimelineItemView: View {
                 Spacer()
                 Text("[unsupported event: \(eventType)]")
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                 Spacer()
             }
             .padding(.vertical, 4)
@@ -570,6 +577,32 @@ struct TimelineItemView: View {
     /// Composes the accessibility label for a row. "Me" rather than the
     /// raw sender id so VoiceOver doesn't leak the user's full handle on
     /// every own-message read-out (QA finding #13).
+    /// A voice note's words, under its player: what was said, marked off
+    /// by a bar at the leading edge so it reads apart from anything typed
+    /// with it. Drawn as message text, so it selects and its links open.
+    @ViewBuilder
+    private func voiceNoteWords(_ voiceNote: VoiceNoteTranscript) -> some View {
+        switch voiceNote {
+        case .words(let words):
+            TimelineItemPlatform.caption(words, itemID: VoiceNoteTranscript.selectionID(for: item.id))
+                .padding(.leading, 10)
+                .overlay(alignment: .leading) {
+                    Capsule()
+                        .fill(Color.accentColor.opacity(0.45))
+                        .frame(width: 3)
+                }
+                .accessibilityIdentifier("voice-note-transcript")
+        case .transcribing:
+            Text("Transcribing…")
+                .font(.subheadline)
+                .italic()
+                .foregroundStyle(.matronSecondary)
+                .accessibilityIdentifier("voice-note-transcribing")
+        case .none:
+            EmptyView()
+        }
+    }
+
     static func accessibilityLabel(for item: TimelineItem, body: String) -> String {
         let senderName = item.isOwn ? "Me" : displayName(for: item.sender)
         return "\(senderName): \(body)"

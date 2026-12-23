@@ -32,7 +32,7 @@ struct MacPeopleSettingsPane: View {
             Section("Contacts") {
                 if model.contacts.isEmpty {
                     Text(model.isLoading ? "Loading…" : PeopleText.noContacts)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 } else {
                     ForEach(model.contacts) { ContactRow(contact: $0) }
                 }
@@ -40,7 +40,7 @@ struct MacPeopleSettingsPane: View {
             if model.federationOff {
                 Section {
                     Text(ContactInviteError.federationOff.localizedDescription)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
             } else {
                 Section {
@@ -65,7 +65,7 @@ struct MacPeopleSettingsPane: View {
                 } footer: {
                     Text(PeopleText.inviteFooter)
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
                 if !model.openInvites.isEmpty {
                     Section(PeopleText.openInvites) {

@@ -75,6 +75,7 @@ final class VoiceTypesTests: XCTestCase {
         }
         XCTAssertFalse(VoiceItem.needsScreen(item()))
         XCTAssertTrue(VoiceItem.needsScreen(item(labels: ["secret"])))
+        XCTAssertTrue(VoiceItem.needsScreen(item(labels: ["secret-view"])), "View is signed on screen, for the box")
         XCTAssertTrue(VoiceItem.needsScreen(item(labels: ["consent"])))
         XCTAssertTrue(VoiceItem.needsScreen(item(links: [TrackerLink(url: "matron://consent/spawn/req_1")])))
         let voice = VoiceItem(item(labels: ["secret"]), sections: [])

@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// Terminal-style output pane shared by `LiveOutputCard` (legacy viewer
-/// WebSocket) and `ToolStreamCard` (journal tool_stream overlay): fixed dark
+/// Terminal-style output pane for `ToolStreamCard` (journal tool_stream
+/// overlay): fixed dark
 /// palette in both app themes so ANSI colors read the same everywhere;
 /// `defaultScrollAnchor(.bottom)` gives sticky-tail behavior — pinned to the
 /// newest output unless the user scrolls up, matching the web tile.

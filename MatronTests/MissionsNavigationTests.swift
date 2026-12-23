@@ -3,8 +3,11 @@ import XCTest
 
 @MainActor
 final class MissionsNavigationTests: XCTestCase {
-    func testTabOrderIsCoordinatorDecisionsConversationsMoreSearch() {
-        XCTAssertEqual(AppShellNavigation.barTabs, [.coordinator, .decisions, .conversations, .more, .search])
+    func testTabOrderIsCoordinatorDecisionsProjectsMoreSearch() {
+        XCTAssertEqual(AppShellNavigation.barTabs(missionsSupported: true), [.coordinator, .decisions, .missions, .more, .search])
+        XCTAssertEqual(AppShellNavigation.barTabs(missionsSupported: false),
+                       [.coordinator, .decisions, .conversations, .more, .search],
+                       "a journal without projects shows Conversations in their place")
     }
 
     /// Both routes ride the one `PathPrefixedRoute` round-trip, and their

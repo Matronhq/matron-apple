@@ -23,8 +23,7 @@ final class ImageViewerUITests: XCTestCase {
     /// which one is tapped depends on how much of the chat is on screen.
     @discardableResult
     private func openAPicture() -> Int {
-        let tab = app.tabBars.buttons["Conversations"]
-        if tab.waitForExistence(timeout: 10) { tab.tap() }
+        app.openConversations()
         let row = app.staticTexts.matching(NSPredicate(format: "label ENDSWITH %@", "Photo swipe check")).firstMatch
         XCTAssertTrue(row.waitForExistence(timeout: 20), "no chat titled Photo swipe check — seed-photos.mjs not run?")
         row.tap()

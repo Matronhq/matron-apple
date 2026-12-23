@@ -1,13 +1,18 @@
 import Foundation
 import MatronEvents
 import MatronJournal
+import MatronModels
 
 /// Pure mapping from journal events to the render model. Unknown types get
 /// a labeled fallback so the protocol can grow without lockstep upgrades.
 public enum JournalTimelineMapper {
     /// `person:<name>` is another person's words, copied into this room by
     /// the journal (sharing phase 2): shown by their name like any sender.
+    ///
+    /// `integration:<name>` is an integration's message in its own feed
+    /// (integration identities), shown by the integration's name.
     public static func displayName(fromSender sender: String) -> String {
+        if let integration = IntegrationIdentities.displayName(fromSender: sender) { return integration }
         if let colon = sender.firstIndex(of: ":"),
            ["user", "agent", "person"].contains(String(sender[..<colon])) {
             return String(sender[sender.index(after: colon)...])
@@ -19,6 +24,8 @@ public enum JournalTimelineMapper {
         let payload = event.payload
         let kind: TimelineItem.Kind
         var inReplyTo: String?
+        var turnCauses: [TurnCause] = []
+        var voiceNote: VoiceNoteTranscript?
 
         switch event.type {
         case JournalEventType.readMarker, JournalEventType.edit,
@@ -100,18 +107,14 @@ public enum JournalTimelineMapper {
                 kind = .systemNotice(eventID: String(event.seq), notice)
             } else {
                 kind = .text(body: payload["body"] as? String ?? "", formattedHTML: nil)
+                turnCauses = TurnCause.parseList(payload["turn_causes"])
             }
 
         case JournalEventType.toolOutput:
-            // A tool_output carrying a viewer_url is a live command-output
-            // announcement (the bridge's Bash live-output shape) — render
-            // the streaming tile. Everything else stays a static card.
-            if let live = LiveOutputEvent.parse(payload: payload) {
-                kind = .liveOutput(eventID: String(event.seq), live)
-            } else {
-                kind = .toolCall(eventID: String(event.seq),
-                                 toolCallEvent(fromToolOutput: payload, ts: event.ts))
-            }
+            // Always a static card. Live output arrives as `tool_stream`
+            // events; the app no longer opens a socket named in a payload.
+            kind = .toolCall(eventID: String(event.seq),
+                             toolCallEvent(fromToolOutput: payload, ts: event.ts))
 
         case JournalEventType.diff:
             kind = .diff(eventID: String(event.seq), DiffEvent.parse(payload: payload))
@@ -236,6 +239,7 @@ public enum JournalTimelineMapper {
                 kind = .file(url: url, filename: payload["name"] as? String ?? "file",
                              caption: caption, sizeBytes: size, expired: expired,
                              contentType: payload["content_type"] as? String)
+                voiceNote = voiceNoteTranscript(payload: payload, isOwn: event.sender == ownSender)
             }
 
         default:
@@ -249,8 +253,27 @@ public enum JournalTimelineMapper {
             kind: kind,
             isOwn: event.sender == ownSender,
             sendState: .sent,
-            inReplyToEventID: inReplyTo
+            inReplyToEventID: inReplyTo,
+            turnCauses: turnCauses,
+            voiceNote: voiceNote
         )
+    }
+
+    /// A voice note is audio the user sent from the composer's recorder:
+    /// an audio file of their own that was not picked as a file
+    /// (`as_file`), which the bridge transcribes for the agent. Its words
+    /// start unknown (`VoiceNoteFold` and the journal fill them in), except
+    /// once the journal has deleted the audio: it keeps its own transcript
+    /// on the event then (`transcript`, `transcript_by: "journal"`).
+    static func voiceNoteTranscript(payload: [String: Any], isOwn: Bool) -> VoiceNoteTranscript? {
+        guard isOwn, (payload["content_type"] as? String)?.lowercased().hasPrefix("audio/") == true,
+              payload["as_file"] as? Bool != true
+        else { return nil }
+        if let words = (payload["transcript"] as? String)?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !words.isEmpty {
+            return .words(words)
+        }
+        return VoiceNoteTranscript.none
     }
 
     /// The journal server's tool-log TTL (docs/protocol.md Retention).

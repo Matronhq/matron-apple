@@ -64,7 +64,7 @@ public struct ChatHeaderSubtitle: View {
     private var contextText: some View {
         Text(context ?? "")
             .font(.caption2)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
             .lineLimit(1)
             // The tail of a path is the part worth keeping.
             .truncationMode(.middle)

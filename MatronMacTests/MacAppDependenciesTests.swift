@@ -417,7 +417,12 @@ final class MacAppDependenciesTests: XCTestCase {
     func test_stackCheck_followsSignOut() async throws {
         deps = AppDependencies()
         let old = signIn(device: "23", token: "old")
-        let stack = ObjectIdentifier(deps.core(for: old))
+        // Held for the whole test: an ObjectIdentifier is only unique among
+        // live objects, so once the old stack is freed the new sign-in's
+        // stack can be allocated at its address and compare equal.
+        let oldCore = deps.core(for: old)
+        defer { withExtendedLifetime(oldCore) {} }
+        let stack = ObjectIdentifier(oldCore)
         XCTAssertTrue(deps.isCurrent(stack: stack, session: old))
 
         deps.signOut()

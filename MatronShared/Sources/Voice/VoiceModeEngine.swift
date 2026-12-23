@@ -153,6 +153,10 @@ public enum VoiceModeEngine {
         case turnStarted(convoID: String)
         case turnEnded(convoID: String)
         case playbackFinished(Int)
+        /// Nothing could say this line (no cloud voice, no on-device one).
+        /// The loop moves on as after `playbackFinished`, and the line is
+        /// kept as `State.unspoken` for the screen.
+        case playbackFailed(Int)
         /// A timer went off. `token` is the one its `startTimer` carried;
         /// a firing whose token is not the timer's current one is ignored.
         case timerFired(TimerID, token: Int)
@@ -195,6 +199,10 @@ public enum VoiceModeEngine {
         public var after: AfterPlayback = .listen
         /// The line being spoken, for a phone screen. Never for a car's.
         public var caption: String?
+        /// The last line that could not be said, for a phone screen to
+        /// show as such. Cleared when the next line is tried or he
+        /// finishes saying something.
+        public var unspoken: String?
         public var capture: CaptureMode?
         public var audioActive = false
         public var heard = ""
@@ -340,6 +348,16 @@ private struct Machine {
             s.working.remove(convoID)
         case .playbackFinished(let id):
             playbackFinished(id)
+        case .playbackFailed(let id):
+            guard s.phase == .speaking, let line = s.playing, line.id == id else { return }
+            let start = fx.count
+            playbackFinished(id)
+            // The error sound, where the audio stays on to play it: moving
+            // on to waiting lets go of the audio, which would cut it off.
+            if s.audioActive { fx.insert(.earcon(.error), at: start) }
+            // Moving on may have started the next line already: that one
+            // is on the screen then, and this one is not kept.
+            if s.playing == nil { s.unspoken = line.text }
         case .timerFired(let id, let token):
             // Not armed, or armed again since this one was started: stale.
             guard s.timers[id] == token else { return }
@@ -438,6 +456,7 @@ private struct Machine {
         }
         let utterance = Engine.Utterance(id: s.nextUtterance, text: text, level: level)
         s.nextUtterance += 1
+        s.unspoken = nil
         s.playing = utterance
         s.after = then
         s.caption = text
@@ -799,6 +818,7 @@ private struct Machine {
     }
 
     mutating func finishUtterance() {
+        s.unspoken = nil
         cancel(.noSpeech)
         cancel(.silence)
         cancel(.maxUtterance)

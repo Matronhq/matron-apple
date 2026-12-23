@@ -43,10 +43,10 @@ struct MacBoxDefaultsSheet: View {
                         VStack(alignment: .leading, spacing: 4) {
                             if defaults.agent == "codex" {
                                 Text(draftProblem ?? BoxDefaults.codexModelHelp)
-                                    .foregroundStyle(draftProblem == nil ? Color.secondary : Color.red)
+                                    .foregroundStyle(draftProblem == nil ? Color.matronSecondaryLabel : Color.red)
                             }
                             Text(BoxDefaults.helpText)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.matronSecondary)
                             if let error = viewModel.errorMessage {
                                 Text(error).foregroundStyle(.red)
                             }
@@ -55,7 +55,7 @@ struct MacBoxDefaultsSheet: View {
                     }
                 } else {
                     Text("This journal does not support box defaults yet.")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
             }
             .formStyle(.grouped)

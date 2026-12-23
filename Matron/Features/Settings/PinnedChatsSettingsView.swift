@@ -40,7 +40,7 @@ struct PinnedChatsSettingsView: View {
             MatronGroupedRows {
             if store.isSupported == false {
                 Text("This journal server doesn't support pinned chats yet.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             } else {
                 Section {
                     ForEach(store.pins) { pin in
@@ -50,10 +50,10 @@ struct PinnedChatsSettingsView: View {
                                 Text(pin.label)
                                 Text(title(of: pin))
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.matronSecondary)
                                     .lineLimit(1)
                             }
-                            .foregroundStyle(pin.missing ? Color.secondary : Color.primary)
+                            .foregroundStyle(pin.missing ? Color.matronSecondaryLabel : Color.primary)
                         }
                         .contentShape(Rectangle())
                         .onTapGesture { if !pin.missing { editTarget = .edit(pin) } }

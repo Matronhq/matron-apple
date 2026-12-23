@@ -20,7 +20,9 @@ struct MacMarkdownPreviewPanel: View {
                 shareURL: model.shareURL,
                 onRetry: { model.retry() },
                 onDownload: model.download,
-                closesOnEscape: model.closesOnEscape,
+                // The inspector binds Esc itself, under the side-panel
+                // rule (`MacSidePanel.escapeMayClose`).
+                closesOnEscape: false,
                 onClose: { model.close() }
             )
             // A new file starts at the top, not at the old one's offset.
@@ -46,10 +48,15 @@ struct MacMarkdownPreviewPanel: View {
 /// (one pane, the content still mounted underneath) when they don't.
 struct MacMarkdownPreviewInspector: ViewModifier {
     let model: MarkdownPreviewModel
-    /// The panel's width while it sits beside the content; dragged with the
-    /// divider, kept for the window's lifetime.
+    /// Where each chat's panel width is kept (the side-panel rule), and the
+    /// entry for what the column shows now. `nil` signed out.
+    var widthMemory: MacSidePanelMemory? = nil
+    var widthKey: String = ""
+    /// The panel's width while it sits beside the content: the chat's own
+    /// (`widthMemory`), dragged with the divider, reset by a double-click.
     @State private var panelWidth = MacMarkdownPanelLayout.idealPanelWidth
     @State private var dragStart: CGFloat?
+    @State private var draggedWidth: CGFloat?
 
     func body(content: Content) -> some View {
         // Read here, in `body`, so Observation re-runs this modifier when a
@@ -78,6 +85,30 @@ struct MacMarkdownPreviewInspector: ViewModifier {
                 }
             }
         }
+        // The chat's width, read again whenever the chat changes or the panel
+        // opens (another panel may have set it meanwhile).
+        .onChange(of: widthKey, initial: true) { _, key in
+            panelWidth = widthMemory?.width(for: key) ?? MacMarkdownPanelLayout.idealPanelWidth
+        }
+        .onChange(of: isOpen) { _, open in
+            if open { panelWidth = widthMemory?.width(for: widthKey) ?? MacMarkdownPanelLayout.idealPanelWidth }
+        }
+        // Esc closes the preview, unless another view holds the key (the
+        // chat's search bar) or an editable field other than the message
+        // bar has the keyboard, which then gets its Esc.
+        .background {
+            Button("") {
+                let responder = NSApp.keyWindow?.firstResponder
+                guard MacSidePanel.escapeMayClose(firstResponder: responder) else {
+                    _ = responder?.tryToPerform(#selector(NSResponder.cancelOperation(_:)), with: nil)
+                    return
+                }
+                model.close()
+            }
+            .keyboardShortcut(isOpen && model.closesOnEscape ? .cancelAction : nil)
+            .opacity(0)
+            .accessibilityHidden(true)
+        }
     }
 
     /// A 1 pt line with a wider grab area for resizing the panel.
@@ -94,12 +125,29 @@ struct MacMarkdownPreviewInspector: ViewModifier {
                     .pointerStyle(.columnResize)
                     .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
                         .onChanged { value in
-                            let start = dragStart ?? panelWidth
+                            // From where the divider is drawn, which a narrow
+                            // column may hold short of the chat's width.
+                            let start = dragStart ?? MacMarkdownPanelLayout.clampedPanelWidth(panelWidth, total: total)
                             if dragStart == nil { dragStart = start }
-                            panelWidth = MacMarkdownPanelLayout.clampedPanelWidth(
-                                start - value.translation.width, total: total)
+                            let asked = MacSidePanel.clamp(start - value.translation.width)
+                            // The divider moves only as far as the column
+                            // allows; nothing is asked for until it does.
+                            guard abs(MacMarkdownPanelLayout.clampedPanelWidth(asked, total: total) - start) >= 1
+                                    || draggedWidth != nil else { return }
+                            draggedWidth = asked
+                            // The preferred width: the layout caps it to the
+                            // column, and a wider window shows all of it.
+                            panelWidth = asked
                         }
-                        .onEnded { _ in dragStart = nil })
+                        .onEnded { _ in
+                            dragStart = nil
+                            if let draggedWidth { widthMemory?.setWidth(draggedWidth, for: widthKey) }
+                            draggedWidth = nil
+                        })
+                    .onTapGesture(count: 2) {
+                        panelWidth = MacMarkdownPanelLayout.idealPanelWidth
+                        widthMemory?.setWidth(nil, for: widthKey)
+                    }
             }
     }
 }
@@ -107,9 +155,11 @@ struct MacMarkdownPreviewInspector: ViewModifier {
 /// Where the markdown panel goes in a detail column `total` points wide.
 /// Pure, so the narrow-window rules are pinned by unit tests.
 struct MacMarkdownPanelLayout: Equatable {
-    static let minPanelWidth: CGFloat = 320
-    static let idealPanelWidth: CGFloat = 480
-    static let maxPanelWidth: CGFloat = 900
+    /// The side-panel rule's range (`MacSidePanel`): 320–520, 380 to start.
+    static let minPanelWidth: CGFloat = MacSidePanel.minWidth
+    static let idealPanelWidth: CGFloat = MacSidePanel.defaultWidth
+    static let maxPanelWidth: CGFloat = MacSidePanel.maxWidth
+
     /// The narrowest the conversation or item keeps beside the panel;
     /// below that the panel covers it instead of squeezing it.
     static let minContentWidth: CGFloat = 360
@@ -158,17 +208,22 @@ extension EnvironmentValues {
 
 /// Registers a view that binds Esc itself while `holds` is true (the
 /// chat's search bar), so the window's markdown panel gives Esc up
-/// meanwhile instead of competing for it.
+/// meanwhile instead of competing for it. Each mounted copy registers
+/// under its own key, so a rebuilt view's old copy leaving cannot clear
+/// the new copy's hold.
 struct MacMarkdownPreviewEscapeHolder: ViewModifier {
     let holder: String
     let holds: Bool
     @Environment(MarkdownPreviewModel.self) private var markdownPreview: MarkdownPreviewModel?
+    @State private var instance = UUID()
+
+    private var key: String { "\(holder)#\(instance.uuidString)" }
 
     func body(content: Content) -> some View {
         content
             .onChange(of: holds, initial: true) { _, holds in
-                markdownPreview?.holdEscape(holder, holds)
+                markdownPreview?.holdEscape(key, holds)
             }
-            .onDisappear { markdownPreview?.holdEscape(holder, false) }
+            .onDisappear { markdownPreview?.holdEscape(key, false) }
     }
 }

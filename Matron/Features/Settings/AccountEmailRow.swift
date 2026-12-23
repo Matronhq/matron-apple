@@ -17,7 +17,7 @@ struct AccountEmailRow: View {
                 HStack(spacing: 12) {
                     switch model.phase {
                     case .loading: ProgressView()
-                    case .failed: Text("Unknown").foregroundStyle(.secondary)
+                    case .failed: Text("Unknown").foregroundStyle(.matronSecondary)
                     default:
                         Text(model.valueText ?? "")
                             .lineLimit(1)

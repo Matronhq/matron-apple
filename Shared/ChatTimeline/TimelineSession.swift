@@ -4,6 +4,7 @@ import os
 import MatronChat
 import MatronModels
 import MatronViewModels
+import MatronDesignSystem
 
 /// Un-gated breadcrumbs for the UIKit timeline — same subsystem as the
 /// SwiftUI path's `ios-chat-view`, so field traces read as one story.
@@ -12,9 +13,9 @@ import MatronViewModels
 let timelineLogger = Logger(subsystem: "chat.matron", category: "ios-chat-timeline")
 
 /// The platform-neutral rules of the chat timeline (spec 2026-09-26, moved
-/// out of `ChatTimelineController` for the Mac timeline): follow-tail and
-/// own-send pinning, scroll-position restore, jumps, paging at the edges,
-/// suspend/resume and the blank-chat invariant. It owns the
+/// out of `ChatTimelineController` for the Mac timeline): follow-tail, the
+/// own send that keeps a reader's place, scroll-position restore, jumps,
+/// paging at the edges, suspend/resume and the blank-chat invariant. It owns the
 /// `TimelineScrollModel` and is the ONLY writer of the surface's offset —
 /// always the value the model decided, through `performLayoutUpdate`.
 @MainActor
@@ -30,7 +31,8 @@ final class TimelineSession {
     /// not the reader's.
     private(set) var isApplyingLayout = false
     private(set) var isTornDown = false
-    private var lastTailID: String?
+    /// The last Send tap this session has acted on (see `handleOwnSend`).
+    private var seenSendGeneration: Int?
     private var extendInFlight = false
     /// The window head an extend last came back with unchanged AND the
     /// view model confirmed exhausted: near-top stops asking until the
@@ -38,6 +40,9 @@ final class TimelineSession {
     /// test seam, never written from outside the controller.
     private(set) var exhaustedHeadID: String?
     private(set) var extendRequestCount = 0
+    /// Older-history reveals that have finished, latch decided. A test
+    /// seam like `extendRequestCount`: a test waits on this, not a timer.
+    private(set) var extendCompletedCount = 0
     /// Set when a jump lands: `afterApply` must not fire pagination edge
     /// triggers off the back of that same apply (spec §2 Jumps — a jump
     /// landing near the top or bottom must not read as the user paging).
@@ -71,6 +76,14 @@ final class TimelineSession {
     /// The blank-chat tripwire's fire count (spec §2 invariant). A test seam
     /// and a field-diagnostics counter; should stay 0 forever.
     private(set) var invariantSnapCount = 0
+    /// Set while the reader has sent from further up and not been back to
+    /// the tail since: the message rows there were at the Send tap.
+    private var sentFromRows: Set<String>?
+    /// What the jump button's pill shows, or nil for the plain button.
+    private(set) var sentPill: SentWhileReading?
+    /// `sentFromRows` per room, so a controller replaced mid-read (a Mac
+    /// side pane opening) brings the pill back along with the reader's place.
+    private static var sentFromRowsByRoom: [String: Set<String>] = [:]
 
     init(viewModel: ChatViewModel, surface: any TimelineSurface, metrics: TimelineScrollModel.Metrics = .init()) {
         self.viewModel = viewModel
@@ -86,6 +99,12 @@ final class TimelineSession {
         // Read at mount, not in `init`: a controller can exist before its
         // room's position is stored (`TimelineHarness(attach: false)`).
         pendingRestore = ChatScrollPositionMemory.retrievePosition(roomID: viewModel.roomID)
+        // Only a Send tap after this point counts; the pill comes back only
+        // with the place it was shown at.
+        seenSendGeneration = viewModel.lastOwnSend?.generation
+        sentFromRows = pendingRestore != nil ? Self.sentFromRowsByRoom[viewModel.roomID] : nil
+        Self.sentFromRowsByRoom[viewModel.roomID] = sentFromRows
+        surface?.sentPillChanged(nil)
         if pendingRestore != nil {
             // Same as the SwiftUI path: a remembered position opens released.
             scrollModel.stopFollowing()
@@ -212,7 +231,10 @@ final class TimelineSession {
         // in the same pass (a focus handled first would be overwritten).
         handlePendingRestore()
         handlePendingFocus()
-        handleTailChange()
+        handleOwnSend()
+        // Every pass, applied or not: a reply can land outside the window
+        // on screen (a window detached from the tail).
+        refreshSentPill()
         // A prepend that lands while the reader is still near the top keeps
         // revealing; a detached window's bottom keeps sliding. A jump's own
         // landing apply is excluded (`suppressEdgeTriggersUntilScroll`):
@@ -254,20 +276,58 @@ final class TimelineSession {
         present()
         surface?.setContentOffset(scrollModel.contentOffsetY)
         surface?.followingChanged(scrollModel.isFollowingTail)
+        refreshSentPill()
     }
 
     // MARK: Position rules
 
-    /// Your own outgoing message always returns you to the bottom.
-    private func handleTailChange() {
-        let tail = viewModel.lastRenderableItemID
-        defer { lastTailID = tail }
-        guard let tail, let previous = lastTailID, tail != previous,
-              viewModel.lastRenderableItemIsOwn, !scrollModel.isFollowingTail else { return }
-        timelineLogger.breadcrumb("follow-tail ON (own send)")
-        storedSinceLastMove = false
-        if !viewModel.windowContainsTail { viewModel.resetHistoryWindow() }
-        performLayoutUpdate { model in model.followTail() }
+    /// A Send tap while reading further up keeps your place: the jump
+    /// button becomes the "Sent ✓" pill, counting the replies since. Sent
+    /// from the tail, the timeline follows the message as before. Runs on
+    /// the next sync pass, and before a scroll that leaves the tail, so the
+    /// follow state read is the one the tap was made in.
+    private func handleOwnSend() {
+        guard let send = viewModel.lastOwnSend, send.generation != seenSendGeneration else { return }
+        seenSendGeneration = send.generation
+        guard !scrollModel.isFollowingTail else { return }
+        timelineLogger.breadcrumb("stay (own send while reading)")
+        sentFromRows = send.rowIDsBefore
+        Self.sentFromRowsByRoom[viewModel.roomID] = send.rowIDsBefore
+    }
+
+    /// Recount the pill, or drop it once the reader follows the tail again
+    /// (a jump, or scrolling down to it).
+    private func refreshSentPill() {
+        if sentFromRows != nil, scrollModel.isFollowingTail {
+            sentFromRows = nil
+            Self.sentFromRowsByRoom[viewModel.roomID] = nil
+        }
+        let pill = sentFromRows.map { Self.sentPill(rows: viewModel.rows, rowIDsBefore: $0) }
+        guard pill != sentPill else { return }
+        sentPill = pill
+        surface?.sentPillChanged(pill)
+    }
+
+    /// The pill for a send whose tap found `rowIDsBefore`: the send is the
+    /// newest own message that wasn't there, and the replies are the other
+    /// side's messages after it. Older history pages in above the first
+    /// row there was, so it never counts.
+    static func sentPill(rows: [TimelineRow], rowIDsBefore: Set<String>) -> SentWhileReading {
+        var messages: [TimelineItem] = []
+        for case .message(let item) in rows { messages.append(item) }
+        let start = messages.firstIndex { rowIDsBefore.contains($0.id) } ?? 0
+        var replies = 0
+        for item in messages[start...].reversed() where !rowIDsBefore.contains(item.id) {
+            if item.isOwn {
+                return SentWhileReading(sendID: item.id, replies: replies, delivered: item.sendState == .sent)
+            }
+            switch item.kind {
+            case .text, .image, .file: replies += 1
+            default: break
+            }
+        }
+        // The tap's echo hasn't landed yet.
+        return SentWhileReading(sendID: nil, replies: replies, delivered: false)
     }
 
     /// The jump-to-latest button.
@@ -298,6 +358,7 @@ final class TimelineSession {
     /// still the user leaving the tail, so it releases follow-tail here
     /// (iOS `scrollViewShouldScrollToTop`).
     func userWillScrollToTop() {
+        handleOwnSend()
         landedAnchorHoldsTop = false
         if scrollModel.isFollowingTail {
             scrollModel.stopFollowing()
@@ -315,6 +376,7 @@ final class TimelineSession {
     }
 
     func userDragBegan() {
+        handleOwnSend()
         suppressEdgeTriggersUntilScroll = false
         landedAnchorHoldsTop = false
         storedSinceLastMove = false
@@ -331,6 +393,7 @@ final class TimelineSession {
             storedSinceLastMove = false
             timelineLogger.breadcrumb("follow-tail ON (settled at tail)")
             surface?.followingChanged(true)
+            refreshSentPill()
         }
     }
 
@@ -507,6 +570,7 @@ final class TimelineSession {
             // call at all) — not real exhaustion either (review fix round 1).
             self.exhaustedHeadID = (self.viewModel.reachedHistoryStart && newHead == head) ? head : nil
             self.extendInFlight = false
+            self.extendCompletedCount += 1
             timelineLogger.diag("history reveal → head \(newHead ?? "nil") (was \(head ?? "nil")), reachedHistoryStart=\(self.viewModel.reachedHistoryStart)")
         }
     }

@@ -37,6 +37,8 @@ private actor LockedJournal: ApprovalKeysProviding, AccountUnlocking {
     func revokeApprovalKey(keyID: String, approval: SignedApproval) async throws { throw JournalAPIError.accountLocked }
     func revokeApprovalKey(keyID: String, password: String, code: String) async throws { throw JournalAPIError.accountLocked }
     func attachApprovalKey(approval: SignedApproval) async throws -> ApprovalKeyDTO { throw JournalAPIError.accountLocked }
+    func approveAttachRequest(id: String, approval: SignedApproval) async throws -> ApprovalKeyDTO? { throw JournalAPIError.accountLocked }
+    func confirmApprovalKey(keyID: String, approval: SignedApproval) async throws { throw JournalAPIError.accountLocked }
 
     func unlockAccount(approval: SignedApproval) async throws -> AccountUnlockResult {
         unlocks.append(approval)

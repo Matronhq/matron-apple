@@ -38,7 +38,7 @@ struct TwoFactorSettingsSection: View {
         LabeledContent {
             switch model.phase {
             case .loading: ProgressView()
-            case .failed: Text("Unknown").foregroundStyle(.secondary)
+            case .failed: Text("Unknown").foregroundStyle(.matronSecondary)
             default: Text(model.statusText ?? "")
             }
         } label: {

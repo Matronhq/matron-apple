@@ -16,7 +16,7 @@ public struct ContextGaugeLabel: View {
     public var body: some View {
         Text("Context: \(UsageMetersFormat.compactTokens(context.tokens))/\(UsageMetersFormat.compactTokens(context.window))")
             .font(font)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
             .accessibilityLabel("Context: \(UsageMetersFormat.spokenTokens(context.tokens)) of \(UsageMetersFormat.spokenTokens(context.window)) tokens")
     }
 }
@@ -71,7 +71,7 @@ public struct UsageBarsView: View {
                         .gridColumnAlignment(.trailing)
                         .monospacedDigit()
                     Text(UsageMetersFormat.resetDisplay(resetsAt: limit.resetsAt, raw: limit.resets, now: now) ?? "")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(Color.matronTextSecondary)
                 }
                 .accessibilityElement(children: .ignore)
                 .accessibilityLabel(accessibilityText(for: limit, now: now))

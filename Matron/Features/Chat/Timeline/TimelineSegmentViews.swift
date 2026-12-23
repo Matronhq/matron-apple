@@ -55,6 +55,7 @@ final class CodeBlockSegmentView: UIView, UITextViewDelegate {
         }
         scrollView.showsHorizontalScrollIndicator = false
         scrollView.alwaysBounceVertical = false
+        scrollView.hideScrollEdgeEffects()
         scrollView.backgroundColor = .systemGray6
         scrollView.layer.cornerRadius = 6
         scrollView.clipsToBounds = true
@@ -69,7 +70,9 @@ final class CodeBlockSegmentView: UIView, UITextViewDelegate {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) is not supported") }
 
-    func configure(language: String?, code: String, style: TimelineTextStyle) {
+    func configure(language: String?, code: String, style: TimelineTextStyle, onOwnBubble: Bool = false) {
+        // The header sits on the bubble, not on the code background.
+        languageLabel.textColor = onOwnBubble ? .matronTextSecondaryOnOwnBubble : .secondaryLabel
         self.code = code
         languageLabel.font = style.codeHeaderFont
         languageLabel.text = (language?.isEmpty ?? true) ? "code" : language
@@ -148,8 +151,23 @@ final class CodeBlockSegmentView: UIView, UITextViewDelegate {
         let copyMessage = UIAction(title: "Copy Message", image: UIImage(systemName: "doc.on.doc")) { _ in
             Pasteboard.copy(body)
         }
-        return UIMenu(children: suggestedActions + [copyMessage])
+        // Reply quotes the selected code, as the prose text view's menu does.
+        var reply: [UIMenuElement] = []
+        if let quoteSelection = quoteSelection?(), range.length > 0,
+           NSMaxRange(range) <= (textView.text as NSString).length {
+            let passage = (textView.text as NSString).substring(with: range)
+            reply = [UIAction(title: "Reply", image: UIImage(systemName: "arrowshape.turn.up.left")) { _ in
+                quoteSelection(passage)
+                textView.selectedRange = NSRange(location: 0, length: 0)
+            }]
+        }
+        return UIMenu(children: reply + suggestedActions + [copyMessage])
     }
+
+    /// Reply with a quote of the selected code: asked when the menu opens,
+    /// and `nil` (or answering `nil`) offers no Reply — a message not sent
+    /// yet, or a chat with no message bar.
+    var quoteSelection: (() -> ((String) -> Void)?)?
 
     override func layoutSubviews() {
         super.layoutSubviews()

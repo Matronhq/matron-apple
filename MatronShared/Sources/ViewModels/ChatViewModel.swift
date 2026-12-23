@@ -226,11 +226,26 @@ public final class ChatViewModel {
     /// in `applyDerivedRecompute()`.
     public private(set) var lastRenderableItemID: TimelineItem.ID?
 
-    /// Whether the current tail row is the user's own message. The views
-    /// use this on tail changes: your own outgoing message always returns
-    /// you to the bottom (standard chat behaviour), even if follow-tail
-    /// mode was disarmed at the moment you sent.
+    /// Whether the current tail row is the user's own message.
     public private(set) var lastRenderableItemIsOwn = false
+
+    /// The user's latest tap on Send in this chat's composer, with the
+    /// message rows there were at that moment: the timeline tells the
+    /// send's own rows (its echo, then the journal row) and the replies
+    /// after it from everything that was already there.
+    public struct OwnSend: Sendable {
+        public let generation: Int
+        public let rowIDsBefore: Set<String>
+    }
+
+    public private(set) var lastOwnSend: OwnSend?
+
+    /// The composer's Send, at the tap (`ComposerViewModel.onSend`).
+    public func noteOwnSend() {
+        var ids = Set<String>()
+        for case .message(let item) in rows { ids.insert(item.id) }
+        lastOwnSend = OwnSend(generation: (lastOwnSend?.generation ?? 0) + 1, rowIDsBefore: ids)
+    }
 
     /// Every scroll-target id in the current snapshot: `item.id` for
     /// message rows (the views tag rows with the ITEM id, not
@@ -356,6 +371,9 @@ public final class ChatViewModel {
         }
         if let seq = parkedSeq {
             pendingChatSearchFocusSeq = nil
+            // The quiet view may have been turned on after the jump was
+            // parked (the Coordinator starting quiet): check the fold again.
+            if let owner = focusOwner { revealIfFolded(seq: seq, owner: owner, landing: true) }
             Task { @MainActor [weak self] in await self?.focus(seq: seq) }
         }
     }
@@ -434,6 +452,69 @@ public final class ChatViewModel {
     /// also re-bucket without going through `applySnapshot`. Single
     /// pass — filter + bucket + first/last extraction in one walk so
     /// we don't traverse `items` four times.
+    /// The quiet view (where the Coordinator starts in the Quiet display
+    /// mode): the user's messages, the replies to them and the cards that
+    /// need them, with every run of other rows folded into one row
+    /// (`QuietTimeline`). The view sets it from
+    /// `UserSettingsStore.coordinatorStartsQuiet`; a change rebuilds the rows.
+    public var quietView: Bool = false {
+        didSet {
+            guard quietView != oldValue else { return }
+            applyDerivedRecompute()
+        }
+    }
+
+    /// Rows the quiet view hid in the last pass: a jump to one of them
+    /// switches to Everything first (`focusOrPark`).
+    @ObservationIgnored private var quietHiddenIDs: Set<String> = []
+
+    /// Leaves the quiet view for a jump that needs a folded or unloaded
+    /// row, and remembers it (`leftQuietForJump`), so the chat coming back
+    /// (from the milestone it opened, say) does not fold that row again.
+    /// Nothing is saved: a new display mode, or a new launch, starts from
+    /// the mode again.
+    private func showEverything(marking: Bool = true) {
+        quietView = false
+        // Unmarked (a parked jump), the background events stay shown until
+        // the Coordinator next starts its quiet view; folding them under
+        // someone reading search results would be the bigger surprise.
+        if marking { markQuietJump() }
+    }
+
+    /// Whether a jump left the quiet view, or landed while it was off and
+    /// must not be folded by it coming on: `startQuietView` then keeps
+    /// everything shown until the display mode changes.
+    public private(set) var leftQuietForJump = false
+    /// The display mode revision (`UserSettingsStore.displayModeRevision`)
+    /// the jump happened under, and the one the view last started from.
+    private var quietJumpRevision: Int?
+    private var quietStartRevision = 0
+
+    /// Before the Coordinator has started its quiet view the revision isn't
+    /// known: the jump then belongs to whichever mode it next starts in.
+    private func markQuietJump() {
+        leftQuietForJump = true
+        quietJumpRevision = hasStartedQuietView ? quietStartRevision : nil
+    }
+    private var hasStartedQuietView = false
+
+    /// Where the Coordinator chat starts: the quiet view when the display
+    /// mode says so (`startsQuiet`), unless a jump showed everything under
+    /// this same mode (`revision`); a new mode, here or from another
+    /// device, starts from the mode again.
+    public func startQuietView(_ startsQuiet: Bool, revision: Int) {
+        quietStartRevision = revision
+        hasStartedQuietView = true
+        if leftQuietForJump, quietJumpRevision == nil || quietJumpRevision == revision {
+            quietJumpRevision = revision
+            quietView = false
+            return
+        }
+        leftQuietForJump = false
+        quietJumpRevision = nil
+        quietView = startsQuiet
+    }
+
     private func applyDerivedRecompute() {
         // Single pass over items so a 1000-item room doesn't walk
         // four arrays. Filter hidden items inline and capture the
@@ -457,7 +538,28 @@ public final class ChatViewModel {
         // whole snapshot (a decision follows its card), so they are read in
         // a walk of their own before the rows are built.
         let fold = TimelineConsentFold.read(items)
+        // A voice note's words show in its own bubble; the bridge's copy of
+        // them is not drawn on its own.
+        let voiceFold = VoiceNoteFold.read(items, journalWords: journalVoiceWords(items))
+        voiceNoteForCopy = voiceFold.noteForCopy
+        var voiceLookupsWanted: [URL] = []
+        // Planned without the tracker rows the consent fold drops (or the
+        // voice-note copies), so a row that is not on screen does not split
+        // a run of background rows.
+        let quiet = quietView
+            ? QuietTimeline.plan(fold.hiddenItemRows.isEmpty && voiceFold.hiddenCopyRows.isEmpty
+                ? items
+                : items.filter { !fold.hiddenItemRows.contains($0.id) && !voiceFold.hiddenCopyRows.contains($0.id) })
+            : nil
+        quietHiddenIDs = quiet?.hidden ?? []
         for var item in items {
+            if voiceFold.hiddenCopyRows.contains(item.id) { continue }
+            if let note = item.voiceNote, case .file(let url, _, _, _, let expired, _) = item.kind {
+                let shown = voiceNoteTranscript(
+                    note, copied: voiceFold.words[item.id], url: expired ? nil : url, sentAt: item.timestamp,
+                    wanted: &voiceLookupsWanted)
+                if shown != note { item = item.withVoiceNote(shown) }
+            }
             // An item shows once, at its latest card, in its latest state —
             // never a stale "Needs you" card above the "Done" one.
             if case .itemMarker(let eventID, _) = item.kind {
@@ -522,6 +624,13 @@ public final class ChatViewModel {
                     qrReleaseValues[promptID] = values
                 }
                 continue
+            }
+            // The quiet view: a hidden row is replaced by its run's fold row
+            // (at the run's first row) or dropped. Everything above has
+            // already read it.
+            if let quiet, quiet.hidden.contains(item.id) {
+                guard let foldRow = quiet.folds[item.id] else { continue }
+                item = foldRow
             }
             // `hasMultipleSenders` only counts the durable message kinds
             // that ever render an avatar (`.text` / `.image` / `.file`) —
@@ -595,6 +704,185 @@ public final class ChatViewModel {
         self.hasMultipleSenders = nextHasMultipleSenders
         self.rowAnchorIDsCache = nil
         recomputeWindow()
+        for url in voiceLookupsWanted { lookUpVoiceTranscript(url) }
+    }
+
+    // MARK: Voice-note words
+
+    /// What the app learnt from the journal about a voice note's words,
+    /// keyed by the note's media URL. Asked for while the bridge's
+    /// copy of the words is not in the timeline yet (`VoiceNoteFold`).
+    enum VoiceLookup: Equatable {
+        case asking
+        case transcribing
+        case words(String)
+        case none
+        /// Still transcribing after every round. Says nothing, like
+        /// `none`, but a fresh note whose copy lands later is asked once
+        /// more: by then the journal has its words (`VoiceNoteFold`).
+        case timedOut
+    }
+
+    @ObservationIgnored private var voiceLookups: [URL: VoiceLookup] = [:]
+    /// The voice-note row each hidden bridge copy shows in, by the copy's
+    /// row id: a search hit or jump to the copy lands on its note.
+    @ObservationIgnored private var voiceNoteForCopy: [String: String] = [:]
+    /// The running lookups, so leaving the chat stops them.
+    @ObservationIgnored private var voiceLookupTasks: [URL: Task<Void, Never>] = [:]
+    /// How many times each note's lookup got no answer. After
+    /// `maxUnansweredVoiceLookups` the note is given up on, until the chat
+    /// is next opened: a journal that stays out of reach is not asked
+    /// every 30 seconds for ever.
+    @ObservationIgnored private var voiceLookupsUnanswered: [URL: Int] = [:]
+    static let maxUnansweredVoiceLookups = 3
+    /// Set when `stop()` cut lookups short, so the next `start()` asks again.
+    @ObservationIgnored private var voiceLookupsCut = false
+    /// Notes being asked about now. A handful at a time: opening an old
+    /// conversation full of voice notes must not fire a request for each.
+    @ObservationIgnored private var voiceLookupsInFlight = 0
+    static let maxVoiceLookupsInFlight = 3
+    /// How long after sending a note it reads "Transcribing…" while the
+    /// app is still asking the journal. An older note waits for the answer
+    /// silently: its words are almost always there already.
+    static let freshVoiceNoteWindow: TimeInterval = 10 * 60
+    /// How many times a note the journal is still transcribing is asked
+    /// about again, each a long poll of `voiceLookupWait` seconds.
+    static let maxVoiceLookupRounds = 6
+    static let voiceLookupWait = 20
+    /// How long a lookup that got no answer waits before it may be asked
+    /// again.
+    static let voiceLookupRetryDelay: UInt64 = 30_000_000_000
+
+    /// The clock `voiceNoteTranscript` judges a note's age by; tests pin it.
+    @ObservationIgnored var now: () -> Date = Date.init
+
+    /// The words a voice note's bubble shows: the bridge's copy when it is
+    /// in the timeline, else the words the note carries (an expired note
+    /// keeps the journal's), else what the journal said. A note that has
+    /// none of these is added to `wanted`, to ask the journal.
+    private func voiceNoteTranscript(_ note: VoiceNoteTranscript, copied: String?, url: URL?, sentAt: Date,
+                                     wanted: inout [URL]) -> VoiceNoteTranscript {
+        let fresh = now().timeIntervalSince(sentAt) < Self.freshVoiceNoteWindow
+        if let copied {
+            // A fresh note is asked about even with a copy: the journal's
+            // words confirm which copy is whose when two notes were sent
+            // close together (`VoiceNoteFold`).
+            if fresh, let url, voiceLookups[url] == nil || voiceLookups[url] == .timedOut { wanted.append(url) }
+            return .words(copied)
+        }
+        if case .words = note { return note }
+        guard let url else { return .none }
+        switch voiceLookups[url] {
+        case .words(let words): return .words(words)
+        case .transcribing: return .transcribing
+        case .none?, .timedOut: return .none
+        case .asking: break
+        case nil: wanted.append(url)
+        }
+        return fresh ? .transcribing : .none
+    }
+
+    /// The journal's words for each voice note the app has asked about,
+    /// by row id.
+    private func journalVoiceWords(_ items: [TimelineItem]) -> [String: String] {
+        guard !voiceLookups.isEmpty else { return [:] }
+        var words: [String: String] = [:]
+        for item in items where item.voiceNote != nil {
+            if case .file(let url?, _, _, _, _, _) = item.kind, case .words(let w)? = voiceLookups[url] {
+                words[item.id] = w
+            }
+        }
+        return words
+    }
+
+    /// Asks the journal for a voice note's words, waiting while it is
+    /// still transcribing, and redraws the rows when the answer changes
+    /// what the bubble says.
+    private func lookUpVoiceTranscript(_ url: URL) {
+        let before = voiceLookups[url]
+        guard before == nil || before == .timedOut,
+              voiceLookupsInFlight < Self.maxVoiceLookupsInFlight else { return }
+        voiceLookups[url] = .asking
+        voiceLookupsInFlight += 1
+        let media = media
+        voiceLookupTasks[url] = Task { [weak self] in
+            var answer: VoiceLookup? = VoiceLookup.none
+            var wait = 0
+            for _ in 0..<Self.maxVoiceLookupRounds {
+                let reply = await media.voiceTranscript(mxcURL: url, waitSeconds: wait)
+                // `stop()` has already reset this lookup.
+                guard !Task.isCancelled, let self else { return }
+                switch reply {
+                case .words(let words):
+                    answer = .words(words)
+                case .none:
+                    answer = VoiceLookup.none
+                case .unanswered:
+                    // Not an answer: forget the lookup after a pause, so it
+                    // is asked again rather than never.
+                    answer = nil
+                case .transcribing:
+                    answer = .transcribing
+                    if self.voiceLookups[url] != .transcribing {
+                        self.voiceLookups[url] = .transcribing
+                        self.applyDerivedRecompute()
+                    }
+                    wait = Self.voiceLookupWait
+                    continue
+                }
+                break
+            }
+            guard !Task.isCancelled, let self else { return }
+            self.voiceLookupsInFlight -= 1
+            if let answer {
+                // Still transcribing after every round: say nothing rather
+                // than "Transcribing…" for ever. The bridge's copy still
+                // lands. A second time out is final.
+                self.voiceLookups[url] = answer == .transcribing
+                    ? (before == .timedOut ? VoiceLookup.none : .timedOut) : answer
+                self.voiceLookupTasks[url] = nil
+                // Redraws the bubble, and asks about any note that waited
+                // for a free slot.
+                self.applyDerivedRecompute()
+                return
+            }
+            let misses = self.voiceLookupsUnanswered[url, default: 0] + 1
+            self.voiceLookupsUnanswered[url] = misses
+            guard misses < Self.maxUnansweredVoiceLookups else {
+                self.voiceLookups[url] = VoiceLookup.none
+                self.voiceLookupTasks[url] = nil
+                self.applyDerivedRecompute()
+                return
+            }
+            // A free slot goes to any note that waited for one.
+            self.applyDerivedRecompute()
+            try? await Task.sleep(nanoseconds: Self.voiceLookupRetryDelay)
+            guard !Task.isCancelled else { return }
+            self.voiceLookups[url] = nil
+            self.voiceLookupTasks[url] = nil
+            self.applyDerivedRecompute()
+        }
+    }
+
+    /// Stops every running lookup and forgets the ones it cut short, so
+    /// the next `start()` asks about them again.
+    private func cancelVoiceLookups() {
+        // Notes given up on as unanswered are asked again on the next open.
+        for (url, misses) in voiceLookupsUnanswered where misses >= Self.maxUnansweredVoiceLookups {
+            voiceLookups[url] = nil
+            voiceLookupsCut = true
+        }
+        voiceLookupsUnanswered = [:]
+        guard !voiceLookupTasks.isEmpty else { return }
+        for (url, task) in voiceLookupTasks {
+            task.cancel()
+            if voiceLookups[url] == .asking || voiceLookups[url] == .transcribing {
+                voiceLookups[url] = nil
+            }
+        }
+        voiceLookupTasks = [:]
+        voiceLookupsInFlight = 0
+        voiceLookupsCut = true
     }
 
     /// Backing memo for `rowAnchorIDs`. `@ObservationIgnored` — the set
@@ -1186,12 +1474,38 @@ public final class ChatViewModel {
     /// `stepChatSearch` — the chevrons are tappable in the same
     /// pre-first-snapshot window their bar appears in.
     private func focusOrPark(seq: Int64, owner: FocusOwner) async {
+        // A milestone's marker, or a search match, folded away in the quiet
+        // view: show everything so the jump lands on it. A milestone's marker
+        // is always folded; a search match not loaded yet (or parked before
+        // the first snapshot) may be. A loaded row that no view draws (an
+        // item card's text mirror) leaves the view as it is.
         focusOwner = owner
         if hasReceivedFirstSnapshot, observationTask != nil {
+            revealIfFolded(seq: seq, owner: owner, landing: true)
             pendingChatSearchFocusSeq = nil
             await focus(seq: seq)
         } else {
+            // Parked: reveal now if the quiet view would hide the target,
+            // but mark the jump only when it lands (a dismissed search
+            // never does).
+            revealIfFolded(seq: seq, owner: owner, landing: false)
             pendingChatSearchFocusSeq = seq
+        }
+    }
+
+    /// Leaves the quiet view when `seq` is folded away in it (or may be, not
+    /// loaded yet), so a jump lands on it.
+    private func revealIfFolded(seq: Int64, owner: FocusOwner, landing: Bool) {
+        guard quietView else {
+            // Landing while the quiet view is off (before the Coordinator
+            // started it): it must not fold the target when it comes on.
+            if landing, owner == .milestone || owner == .search { markQuietJump() }
+            return
+        }
+        let id = String(seq)
+        let notLoaded = !hasReceivedFirstSnapshot || !items.contains { $0.id == id }
+        if owner == .milestone || quietHiddenIDs.contains(id) || (owner == .search && notLoaded) {
+            showEverything(marking: landing)
         }
     }
 
@@ -1311,6 +1625,19 @@ public final class ChatViewModel {
         }
     }
 
+    /// The agent's replies to one of the user's own messages, oldest first,
+    /// for "Your requests". A failed read is logged.
+    /// `nil` when the read failed, so the screen can offer a retry rather
+    /// than say there is no answer.
+    public func answers(to request: OwnMessageSummary) async -> [AskAnswer]? {
+        do {
+            return try await timeline.answers(toOwnMessage: request.seq, limit: 20)
+        } catch {
+            Self.logger.error("answers read failed room=\(self.roomID, privacy: .public): \(String(describing: error), privacy: .public)")
+            return nil
+        }
+    }
+
     /// Scrolls the transcript to one of the user's own messages picked from
     /// "Your requests". Same park-until-live jump as a milestone, with its
     /// own `FocusOwner` so dismissing the search bar can't kill it.
@@ -1323,6 +1650,8 @@ public final class ChatViewModel {
     /// see `applyDerivedRecompute`), so the scan can stop at the first
     /// row past the target.
     private func nearestMessageID(atOrBefore seq: Int64) -> String? {
+        // A voice note's copy has no row: its words show in the note.
+        if let note = voiceNoteForCopy[String(seq)] { return note }
         var best: String?
         for row in rows {
             guard case .message(let item) = row, let rowSeq = Int64(item.id) else { continue }
@@ -1947,6 +2276,12 @@ public final class ChatViewModel {
         // clears that cache) the meters correctly start blank instead of
         // presenting pre-wipe usage as current.
         sessionStatus = nil
+        // Lookups the last `stop()` cut short: an unchanged first snapshot
+        // skips the recompute that would ask again.
+        if voiceLookupsCut {
+            voiceLookupsCut = false
+            applyDerivedRecompute()
+        }
         let timeline = self.timeline
         // Box wrapping a single-shot CheckedContinuation. The observation
         // Task resumes it on the first snapshot processed (or on stream
@@ -2080,6 +2415,7 @@ public final class ChatViewModel {
         historyRefillTask = nil
         focusTask?.cancel()
         focusTask = nil
+        cancelVoiceLookups()
         // Leaving the room drops any parked jump, whoever owns it: a
         // target parked before this view's first snapshot must not fire
         // on the room's next open, days later.
@@ -2297,11 +2633,13 @@ public final class ChatViewModel {
         guard !inFlightRequests.contains(url) else { return nil }
         inFlightRequests.insert(url)
         Task { [weak self, media] in
-            // `fetchOutcome`, not `sizedImage(for:)` — a reaped image's 404
+            // An outcome, not `sizedImage(for:)` — a reaped image's 404
             // must land in `unavailableMedia` (permanent, drives the
             // "Image expired" placeholder) rather than the retry-bounded
-            // `failedRequests` LRU (Bugbot, PR #139).
-            let outcome = await media.fetchOutcome(mxcURL: url)
+            // `failedRequests` LRU (Bugbot, PR #139). The journal's small
+            // copy, not the file: the timeline draws it in a 280-pt box,
+            // and the fullscreen viewer fetches the original.
+            let outcome = await media.previewOutcome(mxcURL: url)
             // Off the main actor: an animated GIF's frame timings are read
             // from the whole file, which is not free for a long one.
             let img: SizedImage? = await Task.detached(priority: .userInitiated) {

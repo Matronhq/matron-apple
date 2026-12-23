@@ -22,7 +22,7 @@ public struct ProjectFileTile: View {
             thumbnail
             Text(ProjectFeedFormat.fileName(file)).font(nameFont).foregroundStyle(Color.primary).lineLimit(1)
             Text(ProjectFeedFormat.fileMeta(file, now: now)).font(metaFont.monospacedDigit())
-                .foregroundStyle(.secondary).lineLimit(1)
+                .foregroundStyle(.matronSecondary).lineLimit(1)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())

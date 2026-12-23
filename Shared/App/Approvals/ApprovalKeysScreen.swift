@@ -15,7 +15,9 @@ struct ApprovalKeysScreen: View {
             MatronGroupedRows {
                 thisDevice
                 if !model.requests.isEmpty { requests }
+                if !model.attachRequests.isEmpty { attachRequests }
                 if !model.rows.isEmpty { keys }
+                if !model.passkeyRows.isEmpty { passkeys }
             }
         }
         #if os(macOS)
@@ -51,7 +53,7 @@ struct ApprovalKeysScreen: View {
             }
             Button("Cancel", role: .cancel) { removing = nil }
         } message: {
-            Text("It will no longer approve anything, and can't be added back. Boxes that pin it keep trusting it until their key file is changed.")
+            Text(removing.map { model.removalMessage($0.key) } ?? "")
         }
     }
 
@@ -62,14 +64,14 @@ struct ApprovalKeysScreen: View {
             HStack(alignment: .top, spacing: 12) {
                 Image(systemName: model.statusSymbol)
                     .font(.title2)
-                    .foregroundStyle(model.center.status == .ready ? Color.green : Color.secondary)
+                    .foregroundStyle(model.center.status == .ready ? Color.green : Color.matronSecondaryLabel)
                     .frame(width: 30)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(model.statusTitle).font(.headline)
                     if !model.statusDetail.isEmpty {
                         Text(model.statusDetail)
                             .font(.subheadline)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
                 }
@@ -124,6 +126,17 @@ struct ApprovalKeysScreen: View {
                     VStack(alignment: .leading, spacing: 4) {
                         Text(request.name).font(.body)
                         FingerprintText(request.fingerprint)
+                        if request.isPasskey {
+                            Text(model.passkeyLine(origin: request.origin, synced: request.synced))
+                                .font(.footnote)
+                                .foregroundStyle(.matronSecondary)
+                        }
+                        if let line = model.deviceLine(request) {
+                            Text(line)
+                                .font(.footnote)
+                                .foregroundStyle(.matronSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
                     }
                     Spacer()
                     Button("Approve…") { Task { await model.approve(request) } }
@@ -142,51 +155,109 @@ struct ApprovalKeysScreen: View {
         }
     }
 
+    // MARK: Passkeys moving to a new sign-in
+
+    private var attachRequests: some View {
+        Section {
+            ForEach(model.attachRequests) { request in
+                HStack(alignment: .center, spacing: 12) {
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(request.name).font(.body)
+                        FingerprintText(request.fingerprint)
+                        Text("Asked from " + request.device.line())
+                            .font(.footnote)
+                            .foregroundStyle(.matronSecondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                        if let origin = request.origin {
+                            Text(origin)
+                                .font(.footnote)
+                                .foregroundStyle(.matronSecondary)
+                        }
+                    }
+                    Spacer()
+                    Button("Approve…") { Task { await model.approve(request) } }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(model.isBusy || !model.center.canSign)
+                        .accessibilityIdentifier("approvalKeys.approveAttach")
+                }
+                .padding(.vertical, 2)
+            }
+        } header: {
+            Text("Passkeys signing in again")
+        } footer: {
+            Text(model.center.canSign
+                 ? "A browser that signed in again asks to use its passkey there. Approve only if you just signed in on that device yourself."
+                 : "Only a device that has a key can approve these.")
+        }
+    }
+
     // MARK: Keys
 
     private var keys: some View {
         Section {
             ForEach(model.rows) { row in
-                HStack(alignment: .center, spacing: 12) {
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 6) {
-                            Text(row.key.name)
-                                .font(.body)
-                                .strikethrough(!row.isLive)
-                                .foregroundStyle(row.isLive ? .primary : .secondary)
-                            if row.isThisDevice {
-                                Text("This device")
-                                    .font(.caption.weight(.semibold))
-                                    .padding(.horizontal, 6)
-                                    .padding(.vertical, 2)
-                                    .background(Color.accentColor.opacity(0.18), in: Capsule())
-                            }
-                        }
-                        FingerprintText(row.key.fingerprint)
-                        Text(row.detail)
-                            .font(.footnote)
-                            .foregroundStyle(.secondary)
-                        if let state = row.state {
-                            Text(state)
-                                .font(.footnote)
-                                .foregroundStyle(row.isLive ? Color.orange : Color.secondary)
-                        }
-                    }
-                    Spacer()
-                    if row.isLive {
-                        Button("Remove", role: .destructive) { removing = row }
-                            .buttonStyle(.borderless)
-                            .disabled(model.isBusy)
-                            .accessibilityIdentifier("approvalKeys.remove")
-                    }
-                }
-                .padding(.vertical, 2)
+                keyRow(row)
             }
         } header: {
             Text("Keys on this account")
         } footer: {
             Text(ApprovalKeysScreenModel.pinningNote)
         }
+    }
+
+    private var passkeys: some View {
+        Section {
+            ForEach(model.passkeyRows) { row in
+                keyRow(row)
+            }
+        } header: {
+            Text("Passkeys")
+        } footer: {
+            Text(ApprovalKeysScreenModel.passkeysNote)
+        }
+    }
+
+    private func keyRow(_ row: ApprovalKeysScreenModel.KeyRow) -> some View {
+        HStack(alignment: .center, spacing: 12) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(row.key.name)
+                        .font(.body)
+                        .strikethrough(!row.isLive)
+                        .foregroundStyle(row.isLive ? AnyShapeStyle(.primary) : AnyShapeStyle(.matronSecondary))
+                    if row.isThisDevice {
+                        Text("This device")
+                            .font(.caption.weight(.semibold))
+                            .padding(.horizontal, 6)
+                            .padding(.vertical, 2)
+                            .background(Color.accentColor.opacity(0.18), in: Capsule())
+                    }
+                }
+                FingerprintText(row.key.fingerprint)
+                Text(row.detail)
+                    .font(.footnote)
+                    .foregroundStyle(.matronSecondary)
+                if let state = row.state {
+                    Text(state)
+                        .font(.footnote)
+                        .foregroundStyle(row.isLive ? Color.orange : Color.matronSecondaryLabel)
+                }
+            }
+            Spacer()
+            if row.isSuspended {
+                Button("Keep…") { Task { await model.confirm(row.key) } }
+                    .buttonStyle(.borderless)
+                    .disabled(model.isBusy || !model.center.canSign)
+                    .accessibilityIdentifier("approvalKeys.confirm")
+            }
+            if row.isLive {
+                Button("Remove", role: .destructive) { removing = row }
+                    .buttonStyle(.borderless)
+                    .disabled(model.isBusy)
+                    .accessibilityIdentifier("approvalKeys.remove")
+            }
+        }
+        .padding(.vertical, 2)
     }
 }
 
@@ -205,10 +276,7 @@ struct FingerprintText: View {
     }
 
     /// "7734f909" → "7734 f909".
-    static func grouped(_ fingerprint: String) -> String {
-        guard fingerprint.count == 8 else { return fingerprint }
-        return fingerprint.prefix(4) + " " + fingerprint.suffix(4)
-    }
+    static func grouped(_ fingerprint: String) -> String { FingerprintFormat.grouped(fingerprint) }
 }
 
 /// The password-and-code form: setting this device's key up, or removing a
@@ -230,7 +298,8 @@ struct ApprovalKeyPasswordForm: View {
         case .setUp:
             return "A new key is made in this device's secure hardware and added to your account. Afterwards, dangerous actions need \(method) on a device that holds a key. A recovery code can't be used here."
         case .remove(let key):
-            return "Removes \(key.name) (\(FingerprintText.grouped(key.fingerprint))) with your password and a code, because this device has no key to sign with."
+            return "Removes \(key.name) (\(FingerprintText.grouped(key.fingerprint))) with your password and a code, because this device has no key to sign with. "
+                + model.removalMessage(key)
         }
     }
 
@@ -332,7 +401,7 @@ struct ApprovalKeysRowLabel: View {
                     if !model.summary.isEmpty {
                         Text(model.summary)
                             .font(.footnote)
-                            .foregroundStyle(model.needsAttention ? Color.orange : Color.secondary)
+                            .foregroundStyle(model.needsAttention ? Color.orange : Color.matronSecondaryLabel)
                     }
                 }
                 if model.needsAttention {

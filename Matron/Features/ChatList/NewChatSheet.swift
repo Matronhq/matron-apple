@@ -132,7 +132,7 @@ struct NewChatSheet: View {
             Section {
                 if agents.isEmpty {
                     Text("No agents yet — pair one in Settings → Manage Devices.")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
                 ForEach(agents) { agent in
                     agentRow(agent)
@@ -160,15 +160,15 @@ struct NewChatSheet: View {
             } label: {
                 HStack(spacing: 10) {
                     Image(systemName: agent.symbolName)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                     VStack(alignment: .leading, spacing: 2) {
                         HStack(spacing: 6) {
                             Text(agent.name.isEmpty ? "Unnamed agent" : agent.name)
-                                .foregroundStyle(agent.connected ? .primary : .secondary)
+                                .foregroundStyle(agent.connected ? AnyShapeStyle(.primary) : AnyShapeStyle(.matronSecondary))
                             if let email = viewModel.capacities[agent.id]?.accountEmail {
                                 Text(email)
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.matronSecondary)
                                     .lineLimit(1)
                                     .truncationMode(.middle)
                             }
@@ -177,7 +177,7 @@ struct NewChatSheet: View {
                              ? "Connected"
                              : "Asleep · Last seen \(agent.lastSeenText())"))
                             .font(.caption)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                         // Offline rows carry a block too, from the
                         // cache: the host suspends idle boxes, so
                         // quota is how the user decides which one to
@@ -239,7 +239,7 @@ struct NewChatSheet: View {
                             if let since = viewModel.wakeStartedAt {
                                 Text(since, style: .relative)
                                     .font(.caption)
-                                    .foregroundStyle(.secondary)
+                                    .foregroundStyle(.matronSecondary)
                             }
                         }
                     }
@@ -251,10 +251,10 @@ struct NewChatSheet: View {
                 if let foldersError = viewModel.foldersError {
                     Text(foldersError)
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 } else if viewModel.folders.isEmpty, !viewModel.isWakingBox, !viewModel.wakeGaveUp {
                     Text("No recent folders on \(agent.name).")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
                 ForEach(viewModel.folders) { folder in
                     Button {
@@ -267,7 +267,7 @@ struct NewChatSheet: View {
                                 .truncationMode(.head)
                             Text(folder.lastUsedText())
                                 .font(.caption)
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.matronSecondary)
                         }
                         // A List button's label inherits the accent tint,
                         // so .primary/.secondary would resolve to translucent

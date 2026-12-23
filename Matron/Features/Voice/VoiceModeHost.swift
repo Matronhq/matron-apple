@@ -1,5 +1,6 @@
 import SwiftUI
 import UIKit
+import MatronChat
 import MatronDesignSystem
 import MatronJournal
 import MatronModels
@@ -22,7 +23,7 @@ enum VoiceModeScreenMapping {
         }
         return VoiceModeScreen.Model(title: state.title, boxName: state.current?.boxName ?? state.boxName, phase: phase,
                                      caption: state.caption ?? confirmCaption(state), labels: state.labels,
-                                     unsentCount: unsentCount)
+                                     unsentCount: unsentCount, unspoken: state.unspoken)
     }
 
     /// The engine clears its caption when a confirmation's clip ends, but
@@ -49,10 +50,16 @@ final class VoiceModeSession {
     @ObservationIgnored private let player: SpeechPlayer
     @ObservationIgnored private var connectionTask: Task<Void, Never>?
 
-    /// - Parameter keepsScreenAwake: `false` for a sitting on the car's
-    ///   display, which has no business with the iPhone's idle timer.
+    /// - Parameters:
+    ///   - keepsScreenAwake: `false` for a sitting on the car's display,
+    ///     which has no business with the iPhone's idle timer.
+    ///   - voiceNotes: hands the voice-note list, once there is one, to the
+    ///     closure it is given. Notes voice mode could not send go on it
+    ///     when it ends, each with Retry and Discard. On the car the list
+    ///     belongs to the iPhone's screen, which may come up later.
     init(entry: VoiceModeEntry, session: UserSession, deps: AppDependencies, settings: VoiceSettings,
-         keepsScreenAwake: Bool = true) {
+         keepsScreenAwake: Bool = true,
+         voiceNotes: @escaping @MainActor (@escaping @MainActor (VoiceNoteSession) -> Void) -> Void = { _ in }) {
         let audio = VoiceAudioEngine()
         let scope: JournalVoiceFeed.Scope
         switch entry {
@@ -66,12 +73,46 @@ final class VoiceModeSession {
             capture: VoiceCapture(audio: audio), audio: VoiceAudioSession(engine: audio), player: player,
             sender: deps.voiceSender(for: session), feed: feed, settings: settings,
             setScreenAwake: { if keepsScreenAwake { UIApplication.shared.isIdleTimerDisabled = $0 } })
+        let store = deps.journalStore(for: session)
+        let sender = deps.voiceSender(for: session)
+        runner.onUnsent = { note in
+            voiceNotes { list in
+                // Only onto this account's list: after a sign-out the
+                // note is the old account's, and is deleted.
+                guard CarPlayLink.shared.session?.isSameSignIn(as: session) == true else {
+                    try? FileManager.default.removeItem(at: note.url)
+                    return
+                }
+                list.keepUnsent(note.url, to: Self.voiceNoteTarget(note.target, store: store),
+                                deliver: Self.noteOnly(sender: sender, to: note.target), generation: list.generation)
+            }
+        }
         // A note kept while offline goes as soon as the socket is back.
         let sync = deps.syncEngine(for: session)
         connectionTask = Task { [weak runner] in
             for await state in sync.stateStream() {
                 if case .running = state { runner?.connectionRestored() }
             }
+        }
+    }
+
+    /// Retry for a note recorded in voice mode: the note alone
+    /// (`VoiceNoteAlone`).
+    static func noteOnly(sender: any VoiceSending, to target: VoiceModeEngine.SendTarget) -> VoiceNoteSession.Deliver {
+        VoiceNoteAlone.deliver(sender: sender, to: target)
+    }
+
+    /// Where an unsent note goes on the voice-note list, named as the
+    /// list names it.
+    static func voiceNoteTarget(_ target: VoiceModeEngine.SendTarget, store: JournalStore) -> VoiceNoteSession.Target {
+        switch target {
+        case .conversation(let id):
+            let stored = (try? store.conversation(id: id))?.title ?? ""
+            let title = SessionTag.splitTitle(stored).title
+            return .init(kind: .conversation(id), title: title.isEmpty ? "this conversation" : title)
+        case .item(let id):
+            let title = (try? store.item(id: id))?.title ?? ""
+            return .init(kind: .item(id), title: title.isEmpty ? "this item" : title)
         }
     }
 
@@ -153,7 +194,9 @@ struct VoiceModeHost: View {
         // yet: it is dropped, and none can start while voice mode is on.
         voiceNotes?.cancel()
         voiceNotes?.isVoiceModeOn = true
-        let made = VoiceModeSession(entry: entry, session: session, deps: deps, settings: settings)
+        let voiceNotes = self.voiceNotes
+        let made = VoiceModeSession(entry: entry, session: session, deps: deps, settings: settings,
+                                    voiceNotes: { body in if let voiceNotes { body(voiceNotes) } })
         made.runner.onEnded = { _ in onClose() }
         voice = made
         made.start(entry)

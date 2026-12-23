@@ -6,15 +6,21 @@ import MatronModels
 /// the image out at an exact fitted rect for zoom/pan; see
 /// `AttachmentFullscreenViewer`). `animation` carries the frames when the
 /// file is an animated GIF, APNG or WebP; `image` is then its first frame.
+///
+/// `isPreview` marks a stand-in: the small copy the thread or timeline
+/// already drew. The viewer shows it at once and swaps in the original
+/// when that arrives; if the original cannot be fetched the stand-in stays.
 public struct ViewerImage {
     public let image: Image
     public let pixelSize: CGSize?
     public let animation: AnimatedImageSource?
+    public let isPreview: Bool
 
-    public init(image: Image, pixelSize: CGSize? = nil, animation: AnimatedImageSource? = nil) {
+    public init(image: Image, pixelSize: CGSize? = nil, animation: AnimatedImageSource? = nil, isPreview: Bool = false) {
         self.image = image
         self.pixelSize = pixelSize
         self.animation = animation
+        self.isPreview = isPreview
     }
 }
 
@@ -40,12 +46,17 @@ public struct ImageGallery {
         /// The file's own name, when the source knows one (tracker
         /// attachments do) — the suggested name for Download.
         public let name: String?
+        /// Only a small copy is left (the journal deleted the original and
+        /// kept its preview): what loads is final, and there is nothing to
+        /// download.
+        public let previewOnly: Bool
 
-        public init(id: String, url: URL?, expired: Bool, name: String? = nil) {
+        public init(id: String, url: URL?, expired: Bool, name: String? = nil, previewOnly: Bool = false) {
             self.id = id
             self.url = url
             self.expired = expired
             self.name = name
+            self.previewOnly = previewOnly
         }
     }
 

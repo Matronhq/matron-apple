@@ -22,6 +22,12 @@ public final class MessageBodyView: NSView {
 
     /// For hit tests and menus.
     public var textView: NSTextView { bodyTextView }
+    /// Reply with a quote from this message's menu: the selected passage,
+    /// or `nil` for the whole message. `nil` offers no Reply.
+    public var onReply: ((String?) -> Void)? {
+        get { bodyTextView.onReply }
+        set { bodyTextView.onReply = newValue }
+    }
 
     private let bodyTextView = MessageCopyTextView()
     private var rendered: MarkdownAttributed.Rendered?

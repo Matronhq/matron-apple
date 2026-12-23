@@ -47,7 +47,7 @@ public struct LinkedMissionChip: View {
 
     public var body: some View {
         HStack(spacing: 4) {
-            Text(linked.label).foregroundStyle(.secondary)
+            Text(linked.label).foregroundStyle(.matronSecondary)
             Button(action: action) {
                 Text(verbatim: "#\(linked.link.num)").monospacedDigit().fontWeight(.medium)
                     .foregroundStyle(.blue)

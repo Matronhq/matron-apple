@@ -50,7 +50,7 @@ public struct SearchResultRow: View {
             sessionShort: sessionShort, roomBoxNames: roomBoxNames,
             roomBoxShorts: roomBoxShorts, colorScheme: colorScheme)
         guard let subChatTitle else { return line }
-        return line + Text(" › \(subChatTitle)").foregroundColor(.secondary)
+        return line + Text(" › \(subChatTitle)").foregroundStyle(.matronSecondary)
     }
 
     private var snippetLine: Text {
@@ -70,7 +70,7 @@ public struct SearchResultRow: View {
                         // shows only the newest one's snippet.
                         Text("\(matchCount)")
                             .font(.caption2.weight(.semibold))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                             .padding(.horizontal, 6)
                             .padding(.vertical, 1)
                             .background(Capsule().fill(Color.secondary.opacity(0.15)))
@@ -80,11 +80,11 @@ public struct SearchResultRow: View {
                     // `.relative` style ticks every second, and the width
                     // churn made the whole results list jump each tick.
                     RelativeMinuteTimeView(hit.timestamp)
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(.matronSecondary)
                 }
                 snippetLine
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .lineLimit(3)
             }
         }

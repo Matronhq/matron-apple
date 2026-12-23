@@ -24,6 +24,36 @@ public protocol MediaService: Sendable {
     /// default) rather than extension-only so existentials dispatch to the
     /// live service's override, not statically to the default.
     func fetchOutcome(mxcURL: URL) async -> MediaFetchOutcome
+
+    /// The bytes to draw an image attachment inline: the journal's small
+    /// copy of it (at most 1024 px on its longer side) when it has one,
+    /// else the file itself. `.notFound` as for `fetchOutcome`. The
+    /// fullscreen viewer, Download and Copy still fetch the original.
+    func previewOutcome(mxcURL: URL) async -> MediaFetchOutcome
+
+    /// Puts the journal's small copy of an image in the on-disk cache ahead
+    /// of time, so a thread shows it at once. Never downloads an original
+    /// the journal has a preview for, and never falls back to the original
+    /// when the preview route is missing. True when there is nothing more
+    /// to do (cached, or gone); false for a failure worth trying again.
+    func prefetchPreview(mxcURL: URL) async -> Bool
+
+    /// The words the journal transcribed a voice note into at upload
+    /// (`GET /media/:id/transcript`), waiting up to `waitSeconds` while it
+    /// is still working on them.
+    func voiceTranscript(mxcURL: URL, waitSeconds: Int) async -> VoiceTranscriptAnswer
+}
+
+/// The journal's answer about a voice note's words.
+public enum VoiceTranscriptAnswer: Sendable, Equatable {
+    case words(String)
+    /// Still transcribing when the wait ran out.
+    case transcribing
+    /// No words, and none coming from the journal: transcription is off,
+    /// it failed, or the note was silent.
+    case none
+    /// The request got no answer (offline, a server error): ask again later.
+    case unanswered
 }
 
 /// Outcome of a media fetch where the caller needs to tell "gone forever"
@@ -44,6 +74,17 @@ public extension MediaService {
         if let data = await image(for: mxcURL) { return .data(data) }
         return .failure
     }
+
+    /// Default: no previews, the file itself (fakes, previews).
+    func previewOutcome(mxcURL: URL) async -> MediaFetchOutcome {
+        await fetchOutcome(mxcURL: mxcURL)
+    }
+
+    /// Default: nothing to prefetch into.
+    func prefetchPreview(mxcURL: URL) async -> Bool { true }
+
+    /// Default: no journal to ask (fakes, previews).
+    func voiceTranscript(mxcURL: URL, waitSeconds: Int) async -> VoiceTranscriptAnswer { .none }
 }
 
 public extension MediaService {
@@ -108,12 +149,35 @@ public extension MediaService {
     /// thirty of them stuttered as each scrolled in and could run the app
     /// out of memory. Decoded here, off the main thread, and never
     /// enlarged. `pixelSize` is the decoded bitmap's.
+    ///
+    /// Fetches the journal's preview (`previewOutcome`), not the file: a
+    /// 5 MB screenshot is a 150 KB download.
     func thumbnailImage(for mxc: URL, maxPixel: CGFloat) async -> SizedImage? {
-        guard let data = await image(for: mxc) else { return nil }
-        return await Task.detached(priority: .userInitiated) {
-            SizedImage.decodeThumbnail(data, maxPixel: maxPixel)
-        }.value
+        guard case .data(let data) = await thumbnailOutcome(for: mxc, maxPixel: maxPixel) else { return nil }
+        return data
     }
+
+    /// `thumbnailImage`, telling a blob the journal no longer has
+    /// (`.notFound`, permanent) from a failure worth retrying.
+    func thumbnailOutcome(for mxc: URL, maxPixel: CGFloat) async -> ThumbnailOutcome {
+        switch await previewOutcome(mxcURL: mxc) {
+        case .notFound: return .notFound
+        case .failure: return .failure
+        case .data(let data):
+            let sized = await Task.detached(priority: .userInitiated) {
+                SizedImage.decodeThumbnail(data, maxPixel: maxPixel)
+            }.value
+            return sized.map { .data($0) } ?? .failure
+        }
+    }
+}
+
+/// `MediaService.thumbnailOutcome`'s answer.
+public enum ThumbnailOutcome {
+    case data(SizedImage)
+    /// The journal no longer has the blob (404). Permanent.
+    case notFound
+    case failure
 }
 
 public extension SizedImage {

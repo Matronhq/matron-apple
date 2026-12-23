@@ -70,7 +70,7 @@ final class TimelineInvariantTests: XCTestCase {
         let source = try ["Matron/Features/Chat/Timeline/ChatTimelineController.swift",
                           "Shared/ChatTimeline/TimelineSession.swift"]
             .map { try String(contentsOf: root.appendingPathComponent($0), encoding: .utf8) }.joined(separator: "\n")
-        for crumb in ["follow-tail OFF (user drag)", "follow-tail ON (settled at tail)", "follow-tail ON (own send)",
+        for crumb in ["follow-tail OFF (user drag)", "follow-tail ON (settled at tail)", "stay (own send while reading)",
                       "follow-tail ON (jump button)", "jump → ", "restore → ", "INVARIANT rows=",
                       "timeline anchor ", "timeline dropped duplicate row ids"] {
             XCTAssertTrue(source.contains(crumb), crumb)

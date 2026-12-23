@@ -32,7 +32,7 @@ struct MacDeviceLinkView: View {
                     .textSelection(.enabled)
                 Text("On your new device, open Matron and choose “Scan QR code” — or type the code under “Have a link code?”.")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .multilineTextAlignment(.center)
             case .claimed(let deviceName, let requesterIP):
                 Text("**\(deviceName)** at **\(requesterIP)** wants to sign in to your account. Only approve if this is your device.")
@@ -46,7 +46,7 @@ struct MacDeviceLinkView: View {
                 }
                 Text("This signs a computer into **your** account — only approve if it's yours, in front of you.")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .multilineTextAlignment(.center)
             case .approved:
                 Label("Approved — finishing sign-in on the other device.",
@@ -54,10 +54,10 @@ struct MacDeviceLinkView: View {
                     .foregroundStyle(.green)
             case .denied:
                 Label("Denied. No device was signed in.", systemImage: "hand.raised.fill")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             case .unsupported:
                 Text("Server doesn't support device linking yet.")
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             case .error(let message):
                 Text(message).foregroundStyle(.red)
                 Button("Try again") { Task { await viewModel.start() } }
