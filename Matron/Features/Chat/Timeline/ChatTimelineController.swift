@@ -221,6 +221,7 @@ final class ChatTimelineController: UIViewController, UICollectionViewDelegate, 
     // `TimelineRestoreTests`, `TimelineInvariantTests`).
     var exhaustedHeadID: String? { session.exhaustedHeadID }
     var extendRequestCount: Int { session.extendRequestCount }
+    var extendCompletedCount: Int { session.extendCompletedCount }
     var hasPendingRestore: Bool { session.hasPendingRestore }
     var isSuspended: Bool { session.isSuspended }
     var invariantSnapCount: Int { session.invariantSnapCount }

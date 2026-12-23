@@ -6,6 +6,10 @@ import UIKit
 /// the prepend keeps the anchor exactly (no pins, no retries).
 @MainActor
 final class TimelinePaginationTests: XCTestCase {
+    /// The limit for a wait on an event that a slow CI runner can take
+    /// seconds to reach. It only matters when the event never comes.
+    private static let slowRunnerLimit: TimeInterval = 20
+
     func test_scrollingNearTheTopRevealsOlderRowsWithoutMovingContent() async throws {
         let h = TimelineHarness()
         try await h.start(with: TimelineFixtures.conversation(300))
@@ -79,11 +83,14 @@ final class TimelinePaginationTests: XCTestCase {
         XCTAssertEqual(windowSizeAfterPriming, h.viewModel.rows.count, "window now covers every local row")
         XCTAssertTrue(h.viewModel.reachedHistoryStart, "primed")
 
+        // Each step waits on the event it needs (the rows applied, the
+        // reveal finished), with a long limit: on a slow runner the first
+        // apply of 301 rows has taken over 3 s, and a drag made before it
+        // lands reaches no top and requests nothing.
         h.attach()
-        try await h.settle()
+        try await h.settle(timeout: Self.slowRunnerLimit)
         h.drag(to: 10)
-        try await Task.sleep(nanoseconds: 50_000_000) // let the extend Task actually start
-        try await waitUntil(timeout: 5) { !h.viewModel.isExtendingWindow && !h.viewModel.isPaginatingBackward }
+        try await waitUntil(timeout: Self.slowRunnerLimit) { h.controller.extendCompletedCount == 1 }
         // Genuinely nothing local or remote to reveal from here — this one
         // SHOULD latch.
         XCTAssertEqual(h.controller.extendRequestCount, 1)
@@ -93,11 +100,10 @@ final class TimelinePaginationTests: XCTestCase {
         // elsewhere, a mirror refresh) — `reachedHistoryStart` is still
         // (stalely) true, but there is real local room to grow into again.
         h.service.emit(TimelineFixtures.conversation(500))
-        try await waitUntil { h.viewModel.items.count == 500 }
-        try await h.settle()
+        try await waitUntil(timeout: Self.slowRunnerLimit) { h.viewModel.items.count == 500 }
+        try await h.settle(timeout: Self.slowRunnerLimit)
         h.drag(to: 10)
-        try await Task.sleep(nanoseconds: 50_000_000) // let the extend Task actually start
-        try await waitUntil(timeout: 5) { !h.viewModel.isExtendingWindow && !h.viewModel.isPaginatingBackward }
+        try await waitUntil(timeout: Self.slowRunnerLimit) { h.controller.extendCompletedCount == 2 }
         XCTAssertEqual(h.controller.extendRequestCount, 2)
         XCTAssertGreaterThan(h.viewModel.visibleWindowSize, windowSizeAfterPriming,
                              "the extend actually grew the window — real progress")

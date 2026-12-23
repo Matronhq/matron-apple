@@ -40,6 +40,9 @@ final class TimelineSession {
     /// test seam, never written from outside the controller.
     private(set) var exhaustedHeadID: String?
     private(set) var extendRequestCount = 0
+    /// Older-history reveals that have finished, latch decided. A test
+    /// seam like `extendRequestCount`: a test waits on this, not a timer.
+    private(set) var extendCompletedCount = 0
     /// Set when a jump lands: `afterApply` must not fire pagination edge
     /// triggers off the back of that same apply (spec §2 Jumps — a jump
     /// landing near the top or bottom must not read as the user paging).
@@ -567,6 +570,7 @@ final class TimelineSession {
             // call at all) — not real exhaustion either (review fix round 1).
             self.exhaustedHeadID = (self.viewModel.reachedHistoryStart && newHead == head) ? head : nil
             self.extendInFlight = false
+            self.extendCompletedCount += 1
             timelineLogger.diag("history reveal → head \(newHead ?? "nil") (was \(head ?? "nil")), reachedHistoryStart=\(self.viewModel.reachedHistoryStart)")
         }
     }
