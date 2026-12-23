@@ -250,6 +250,25 @@ final class ChatViewModelTests: XCTestCase {
         XCTAssertEqual(vm.items.first?.id, "1")
     }
 
+    /// A Send tap records the message rows already there, for the
+    /// timeline's "Sent ✓" pill.
+    @MainActor
+    func test_noteOwnSend_recordsTheRowsThereAtTheTap() async throws {
+        let fake = FakeTimelineService()
+        let item = TimelineItem(id: "1", sender: "@a:s", timestamp: .now,
+                                kind: .text(body: "hi", formattedHTML: nil), isOwn: false)
+        fake.snapshotsToEmit = [[item]]
+        let vm = ChatViewModel(roomID: "!r:s", timeline: fake, media: FakeMediaService())
+        let task = await vm.start()
+        await task.value
+        XCTAssertNil(vm.lastOwnSend)
+        vm.noteOwnSend()
+        XCTAssertEqual(vm.lastOwnSend?.generation, 1)
+        XCTAssertEqual(vm.lastOwnSend?.rowIDsBefore, ["1"])
+        vm.noteOwnSend()
+        XCTAssertEqual(vm.lastOwnSend?.generation, 2)
+    }
+
     /// A global-search row previews one message; opening the chat from it
     /// must land on that message, not on the newest match.
     @MainActor
@@ -3254,6 +3273,70 @@ final class ChatViewModelTests: XCTestCase {
         XCTAssertEqual(vm.pendingFocusID, "121")
         XCTAssertEqual(fake.paginateCalls, 0, "the target row is already loaded — nothing to page in")
         vm.stop()
+    }
+
+    /// A milestone jump in the quiet view switches to Everything. Nothing
+    /// is saved: the key the old Quiet / Everything switch was kept under
+    /// stays unwritten.
+    @MainActor
+    func test_jumpToMilestone_inTheQuietView_showsEverythingAndSavesNothing() async throws {
+        let oldKey = "coordinator.quietView"
+        UserDefaults.standard.removeObject(forKey: oldKey)
+        let fake = PagingFakeTimelineService(loaded: [row(120, own: false)], olderPages: [])
+        let vm = ChatViewModel(roomID: "r1", timeline: fake, media: FakeMediaService())
+        vm.startQuietView(true, revision: 0)
+        XCTAssertTrue(vm.quietView)
+        // Live, so the jump lands now rather than parking.
+        await vm.start()
+        for _ in 0..<200 where vm.items.isEmpty { try await Task.sleep(for: .milliseconds(5)) }
+
+        await vm.jumpToMilestone(seq: 120)
+        XCTAssertFalse(vm.quietView, "the milestone's marker is folded in the quiet view")
+        XCTAssertNil(UserDefaults.standard.object(forKey: oldKey))
+        // The chat coming back under the same display mode keeps everything
+        // shown; a new mode (here or from another device) starts from it.
+        vm.startQuietView(true, revision: 0)
+        XCTAssertFalse(vm.quietView)
+        XCTAssertTrue(vm.leftQuietForJump)
+        vm.startQuietView(true, revision: 2)
+        XCTAssertTrue(vm.quietView)
+        XCTAssertFalse(vm.leftQuietForJump)
+        vm.stop()
+    }
+
+    /// A jump parked before the first snapshot, with the quiet view turned
+    /// on after it was parked (the Coordinator starting quiet): the fold is
+    /// checked again when the jump fires, and starting the quiet view again
+    /// under the same mode keeps the target shown.
+    @MainActor
+    func test_parkedMilestoneJump_revealsTheRowTheQuietViewFoldedAfterwards() async throws {
+        let fake = PagingFakeTimelineService(loaded: [row(120, own: false)], olderPages: [])
+        let vm = ChatViewModel(roomID: "r1", timeline: fake, media: FakeMediaService())
+        await vm.jumpToMilestone(seq: 120)
+        XCTAssertFalse(vm.leftQuietForJump, "parked, not landed: nothing marked yet")
+        vm.quietView = true
+        await vm.start()
+        for _ in 0..<200 where vm.quietView { try await Task.sleep(for: .milliseconds(5)) }
+        XCTAssertFalse(vm.quietView, "the parked jump reveals its folded target")
+        vm.startQuietView(true, revision: 0)
+        XCTAssertFalse(vm.quietView, "the Coordinator starting again under the same mode keeps it")
+        vm.stop()
+    }
+
+    /// A jump parked before the first snapshot with the quiet view on, then
+    /// dropped before it lands (a dismissed search, the chat left): the
+    /// quiet view was revealed for it but nothing was marked, so the
+    /// Coordinator starts quiet again.
+    @MainActor
+    func test_aParkedJumpThatNeverLands_leavesNoMark() async throws {
+        let fake = PagingFakeTimelineService(loaded: [row(120, own: false)], olderPages: [])
+        let vm = ChatViewModel(roomID: "r1", timeline: fake, media: FakeMediaService())
+        vm.startQuietView(true, revision: 0)
+        await vm.jumpToMilestone(seq: 120)
+        XCTAssertFalse(vm.quietView, "revealed for the parked jump")
+        XCTAssertFalse(vm.leftQuietForJump, "not landed: nothing marked")
+        vm.startQuietView(true, revision: 0)
+        XCTAssertTrue(vm.quietView)
     }
 }
 

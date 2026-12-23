@@ -396,6 +396,11 @@ struct MatronMacApp: App {
                         .tabItem { Label("Devices", systemImage: "laptopcomputer.and.iphone") }.tag("Devices")
                         MacPeopleSettingsPane(api: dependencies.contactsService(for: session))
                             .tabItem { Label("People", systemImage: "person.2.circle") }.tag("People")
+                        if IntegrationIdentities.isEnabled {
+                            MacIntegrationsSettingsPane { dependencies.makeIntegrationsViewModel(for: session) }
+                                .tabItem { Label("Integrations", systemImage: IntegrationIdentities.symbol) }
+                                .tag("Integrations")
+                        }
                         MacAdvancedSettingsPane(session: session, deps: dependencies)
                             .tabItem { Label("Advanced", systemImage: "gearshape.2") }.tag("Advanced")
                     }
@@ -405,6 +410,9 @@ struct MatronMacApp: App {
                         .frame(width: 420, height: 200)
                 }
             }
+            // Settings is a scene of its own: it needs the app's link
+            // policy installed here too, like the main window.
+            .inAppLinks()
             // Every sign-out path clears `session`; the window closes then
             // instead of lingering over the sign-in screen.
             .closesOnSignOut(isSignedIn: session != nil)

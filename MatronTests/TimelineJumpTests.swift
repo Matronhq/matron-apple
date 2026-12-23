@@ -9,6 +9,7 @@ import MatronViewModels
 final class TimelineJumpTests: XCTestCase {
     func test_focusLandsTheRowAtTheTop_andFlashesIt() async throws {
         let h = TimelineHarness()
+        try h.showInAppScene(for: self)
         try await h.start(with: TimelineFixtures.conversation(200))
         await h.viewModel.focus(seq: 150)
         try await waitUntil { h.viewModel.pendingFocusID == nil }
@@ -16,13 +17,20 @@ final class TimelineJumpTests: XCTestCase {
         XCTAssertFalse(h.bridge.isFollowingTail)
         let index = try XCTUnwrap(h.controller.scrollModel.index(of: "150"))
         let cell = try XCTUnwrap(h.collectionView.cellForItem(at: IndexPath(item: index, section: 0)))
-        XCTAssertTrue(cell.subviews.contains { $0.accessibilityIdentifier == "chat.timeline.flash" })
+        let flashed = { cell.subviews.contains { $0.accessibilityIdentifier == "chat.timeline.flash" } }
+        XCTAssertTrue(flashed())
+        // The flash holds for 0.4 s before it fades: still there a moment
+        // later, so it isn't cut short.
+        let later = Date().addingTimeInterval(0.2)
+        while Date() < later { try await Task.sleep(nanoseconds: 10_000_000) }
+        XCTAssertTrue(flashed(), "the flash is still showing 0.2 s after the jump")
     }
 
     /// Bugbot "Jump flash survives cell reuse": a second jump onto the same
     /// cell replaces the flash, and a recycled cell never carries one over.
     func test_jumpFlash_isReplacedNotStacked_andClearedOnReuse() async throws {
         let h = TimelineHarness()
+        try h.showInAppScene(for: self)
         try await h.start(with: TimelineFixtures.conversation(200))
         await h.viewModel.focus(seq: 150)
         try await waitUntil { h.viewModel.pendingFocusID == nil }

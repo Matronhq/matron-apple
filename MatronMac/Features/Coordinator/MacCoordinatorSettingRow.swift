@@ -40,7 +40,7 @@ struct MacCoordinatorSettingRow: View {
                     Button("Clear", role: .destructive) { save(nil) }
                 }
             } else {
-                Text("No coordinator conversation yet.").foregroundStyle(.secondary)
+                Text("No coordinator conversation yet.").foregroundStyle(.matronSecondary)
                 Button("Choose…") { showingChooser = true }
             }
             consentToggle

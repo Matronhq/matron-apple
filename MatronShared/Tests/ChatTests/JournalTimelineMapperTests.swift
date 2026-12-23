@@ -44,21 +44,18 @@ final class JournalTimelineMapperTests: XCTestCase {
         XCTAssertEqual(tool.status, .ok)
     }
 
-    func testToolOutputWithViewerURLBecomesLiveOutput() throws {
-        // The bridge's live-output payload: {tool_use_id, command,
-        // viewer_url} — renders the streaming tile, not the static card.
+    func testToolOutputWithViewerURLStaysToolCall() throws {
+        // A payload naming a viewer socket gets the static card: the app
+        // never connects to an address a payload names.
         let item = try XCTUnwrap(map(event(3, type: "tool_output", payload: [
             "tool_use_id": "toolu_01ABC",
             "command": "grep -rn \"needle\" src/ | head -40",
             "viewer_url": "https://viewer2.example.com/live?token=eyJhbGc",
             "expires_at": 1_760_000_000,
         ])))
-        guard case .liveOutput(let eventID, let live) = item.kind else { return XCTFail() }
+        guard case .toolCall(let eventID, let tool) = item.kind else { return XCTFail() }
         XCTAssertEqual(eventID, "3")
-        XCTAssertEqual(live.toolUseID, "toolu_01ABC")
-        XCTAssertEqual(live.command, "grep -rn \"needle\" src/ | head -40")
-        XCTAssertEqual(live.viewerURL.host, "viewer2.example.com")
-        XCTAssertEqual(live.expiresAt, Date(timeIntervalSince1970: 1_760_000_000))
+        XCTAssertEqual(tool.argsJSON, "grep -rn \"needle\" src/ | head -40")
     }
 
     func testToolOutputCommandWithoutViewerURLStaysToolCall() throws {

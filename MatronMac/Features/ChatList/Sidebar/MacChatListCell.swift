@@ -96,6 +96,17 @@ final class MacChatListCell: MacDrawnCellView {
         didSet { if backgroundStyle != oldValue { needsDisplay = true } }
     }
 
+    /// The grey (out of focus) selection changes no background style, so
+    /// the row view's own selection is what says to redraw.
+    private var selectionObservation: NSKeyValueObservation?
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        selectionObservation = (superview as? NSTableRowView)?.observe(\.isSelected) { [weak self] _, _ in
+            MainActor.assumeIsolated { self?.needsDisplay = true }
+        }
+    }
+
     override func viewDidChangeEffectiveAppearance() {
         super.viewDidChangeEffectiveAppearance()
         needsDisplay = true
@@ -195,14 +206,14 @@ final class MacChatListCell: MacDrawnCellView {
         // snippet, then the time; the time keeps its width.
         let lineTop = top + Metrics.detailTop
         let snippetText = row.summary.snippet.isEmpty ? " " : row.summary.snippet
-        let snippetString = detailString(snippetText, color: .secondaryLabelColor)
+        let snippetString = detailString(snippetText, color: .matronTextSecondary)
         var snippet: NSRect?
         var dot: NSRect?
         var timeFrame: NSRect?
         if let time {
-            let timeWidth = fittedWidth(detailString(time, color: .secondaryLabelColor), in: .greatestFiniteMagnitude)
+            let timeWidth = fittedWidth(detailString(time, color: .matronTextSecondary), in: .greatestFiniteMagnitude)
             let dotWidth = row.summary.snippet.isEmpty
-                ? 0 : fittedWidth(dotString(color: .secondaryLabelColor), in: .greatestFiniteMagnitude)
+                ? 0 : fittedWidth(dotString(color: .matronTextSecondary), in: .greatestFiniteMagnitude)
             let fixed = timeWidth + Metrics.itemSpacing + (dotWidth > 0 ? dotWidth + Metrics.itemSpacing : 0)
             // A truncated snippet is as wide as what it draws, so the `·`
             // and the time follow its ellipsis (as SwiftUI's `Text` does).
@@ -272,7 +283,9 @@ final class MacChatListCell: MacDrawnCellView {
 
     /// One colour for the selected row's secondary text, so the string
     /// caches below see the same colour object on every draw.
-    static let emphasizedSecondary = NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.75)
+    /// 90%: 4.6:1 on the system's blue selection in light, where 75% was
+    /// 3.7:1.
+    static let emphasizedSecondary = NSColor.alternateSelectedControlTextColor.withAlphaComponent(0.9)
 
     static func detailString(_ text: String, color: NSColor) -> NSAttributedString {
         cachedString(StringKey(kind: .detail, parts: [text], colors: [color])) {
@@ -335,7 +348,7 @@ final class MacChatListCell: MacDrawnCellView {
     static func titleString(for summary: ChatSummary, isDark: Bool, primary: NSColor,
                             secondary: NSColor) -> NSAttributedString {
         let parts: [String?] = [summary.title, summary.sessionShort, summary.boxShort, summary.boxName]
-            + summary.roomBoxShorts + ["|"] + summary.roomBoxNames
+            + summary.roomBoxShorts + ["|"] + summary.roomBoxNames + [summary.isIntegrationFeed ? "feed" : nil]
         return cachedString(StringKey(kind: .title(isDark: isDark), parts: parts, colors: [primary, secondary])) {
             makeTitleString(for: summary, isDark: isDark, primary: primary, secondary: secondary)
         }
@@ -349,7 +362,19 @@ final class MacChatListCell: MacDrawnCellView {
         }
         let scheme: ColorScheme = isDark ? .dark : .light
         let letters = summary.roomBoxShorts, names = summary.roomBoxNames
-        if letters.count >= 2, letters.count == names.count {
+        if summary.isIntegrationFeed {
+            // An integration's feed: the plug stands where a box tag would.
+            if let plug = NSImage(systemSymbolName: IntegrationIdentities.symbol, accessibilityDescription: "Integration")?
+                .withSymbolConfiguration(.init(pointSize: Fonts.title.pointSize - 1, weight: .regular)
+                    .applying(.init(paletteColors: [secondary]))) {
+                let attachment = NSTextAttachment()
+                attachment.image = plug
+                attachment.bounds = NSRect(x: 0, y: Fonts.title.descender / 2, width: plug.size.width, height: plug.size.height)
+                line.append(NSAttributedString(attachment: attachment))
+                append(" ", primary)
+            }
+            append(summary.title, primary)
+        } else if letters.count >= 2, letters.count == names.count {
             for (index, (letter, name)) in zip(letters, names).enumerated() {
                 if index > 0 { append(letters.count == 2 ? "↔" : ",", secondary) }
                 append(letter, tint(for: name, scheme), Fonts.titleTag)
@@ -398,7 +423,11 @@ final class MacChatListCell: MacDrawnCellView {
         guard let row else { return }
         let emphasized = backgroundStyle == .emphasized
         let primary: NSColor = emphasized ? .alternateSelectedControlTextColor : .labelColor
-        let secondary: NSColor = emphasized ? Self.emphasizedSecondary : .secondaryLabelColor
+        // A selected row out of focus keeps the normal background style
+        // and draws on the grey selection fill.
+        let selected = (superview as? NSTableRowView)?.isSelected == true
+        let secondary: NSColor = emphasized ? Self.emphasizedSecondary
+            : selected ? .matronTextSecondaryOnSelected : .matronTextSecondary
         let title = Self.titleString(for: row.summary, isDark: isDark, primary: primary, secondary: secondary)
         let layout = Self.layout(for: row, time: timeText, title: title, in: bounds.size)
 
@@ -421,7 +450,7 @@ final class MacChatListCell: MacDrawnCellView {
                           lineHeight: Metrics.detailLineHeight)
         }
         for (badge, frame) in layout.badges {
-            draw(badge, in: frame, secondary: secondary)
+            draw(badge, in: frame, secondary: secondary, emphasized: emphasized)
         }
     }
 
@@ -482,13 +511,18 @@ final class MacChatListCell: MacDrawnCellView {
         context.restoreGState()
     }
 
-    private func draw(_ badge: Badge, in frame: NSRect, secondary: NSColor) {
+    private func draw(_ badge: Badge, in frame: NSRect, secondary: NSColor, emphasized: Bool) {
         switch badge {
         case .silenced:
             guard let image = Self.silencedImage else { return }
             Self.drawSymbol(image, color: secondary, in: frame)
+        case .new where emphasized:
+            // On the focused selection's fill a tint of the accent is the
+            // fill itself: a white pill, lettered in the selection colour.
+            drawPill(text: "New", textColor: .selectedContentBackgroundColor,
+                     fill: .alternateSelectedControlTextColor, icon: nil, in: frame)
         case .new:
-            drawPill(text: "New", textColor: .controlAccentColor,
+            drawPill(text: "New", textColor: .matronAccentOnTint,
                      fill: NSColor.controlAccentColor.withAlphaComponent(0.15), icon: nil, in: frame)
         case .needsYou(let text):
             drawPill(text: text, textColor: .white, fill: .systemOrange, icon: Self.needsYouImage, in: frame)
@@ -544,6 +578,7 @@ final class MacChatListCell: MacDrawnCellView {
         var parts = [SessionTag.accessibilityTitle(chatTitle: summary.title, boxName: summary.boxName,
                                                    sessionShort: summary.sessionShort,
                                                    roomBoxNames: summary.roomBoxNames)]
+        if summary.isIntegrationFeed { parts.append("integration feed") }
         if !summary.snippet.isEmpty { parts.append(summary.snippet) }
         if summary.unreadCount > 0 { parts.append("\(summary.unreadCount) unread") }
         if summary.needsUserCount > 0 { parts.append("\(summary.needsUserCount) needs you") }

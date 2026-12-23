@@ -52,11 +52,11 @@ struct ConversationMissionRow: View {
 
     var body: some View {
         HStack(alignment: .firstTextBaseline, spacing: 10) {
-            Text(verbatim: "#\(link.mission.num)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
+            Text(verbatim: "#\(link.mission.num)").font(.subheadline.monospacedDigit()).foregroundStyle(.matronSecondary)
             VStack(alignment: .leading, spacing: 4) {
                 Text(link.mission.title).font(link.isEarlier ? .body : .body.weight(.semibold)).lineLimit(2)
                 HStack(spacing: 6) {
-                    Text(ProjectsFormat.headerLine(link, timeZone: timeZone)).font(.caption).foregroundStyle(.secondary)
+                    Text(ProjectsFormat.headerLine(link, timeZone: timeZone)).font(.caption).foregroundStyle(.matronSecondary)
                     if let pid = link.mission.projectID, let title = projectTitles[pid] {
                         ProjectChip(title: title, action: onOpenProject.map { open in { open(pid) } })
                     }

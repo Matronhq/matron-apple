@@ -33,7 +33,7 @@ public struct ToolCallCard: View {
             Button { expanded.toggle() } label: {
                 HStack(spacing: 8) {
                     Image(systemName: expanded ? "chevron.down" : "chevron.right")
-                        .font(.caption2).foregroundStyle(.secondary)
+                        .font(.caption2).foregroundStyle(.matronSecondary)
                     statusIcon
                     Text(event.tool).font(.system(.callout, design: .monospaced)).bold()
                     if let badge = outcomeBadge {
@@ -44,13 +44,13 @@ public struct ToolCallCard: View {
                             .background(Color.red.opacity(0.12))
                             .clipShape(Capsule())
                     }
-                    Text(event.argSummary).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(event.argSummary).font(.caption).foregroundStyle(.matronSecondary).lineLimit(1)
                     Spacer()
                     #if os(macOS)
                     if !expanded && isHovering {
                         Text("Click to expand")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                             .transition(.opacity)
                     }
                     #endif
@@ -99,7 +99,7 @@ public struct ToolCallCard: View {
                     // output was purged after the 24h tool-log TTL — command
                     // and exit code stay, no snippet area, no fetch button.
                     Label("Output expired", systemImage: "clock.badge.exclamationmark")
-                        .font(.caption).foregroundStyle(.secondary)
+                        .font(.caption).foregroundStyle(.matronSecondary)
                         .padding(.top, 4)
                 } else if let result = event.resultText {
                     VStack(alignment: .leading, spacing: 2) {
@@ -135,7 +135,7 @@ public struct ToolCallCard: View {
     /// are grouped in a tight `spacing: 2` VStack by the caller, and the
     /// outer VStack's `spacing: 8` supplies the gap between sections.
     private func sectionHeader(_ s: String) -> some View {
-        Text(s).font(.caption2).foregroundStyle(.secondary)
+        Text(s).font(.caption2).foregroundStyle(.matronSecondary)
     }
 
     /// Light-surfaced code block — the "Command" block's home.

@@ -30,11 +30,14 @@ public struct VoiceModeScreen: View {
         public var labels: [String]
         /// Voice notes kept until the connection is back.
         public var unsentCount: Int
+        /// A line that could not be said aloud: shown, marked as such,
+        /// while no other caption is up.
+        public var unspoken: String?
 
         public init(title: String, boxName: String? = nil, phase: Phase, caption: String? = nil,
-                    labels: [String] = [], unsentCount: Int = 0) {
+                    labels: [String] = [], unsentCount: Int = 0, unspoken: String? = nil) {
             self.title = title; self.boxName = boxName; self.phase = phase; self.caption = caption
-            self.labels = labels; self.unsentCount = unsentCount
+            self.labels = labels; self.unsentCount = unsentCount; self.unspoken = unspoken
         }
     }
 
@@ -85,7 +88,7 @@ public struct VoiceModeScreen: View {
             if let box = model.boxName, !box.isEmpty {
                 Text(box)
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
             if model.unsentCount > 0 {
                 Text(Self.unsentText(model.unsentCount))
@@ -118,6 +121,19 @@ public struct VoiceModeScreen: View {
                 .lineLimit(8)
                 .minimumScaleFactor(0.7)
                 .frame(maxWidth: .infinity)
+        } else if let unspoken = model.unspoken, !unspoken.isEmpty {
+            VStack(spacing: 8) {
+                Label(Self.unspokenNotice, systemImage: "speaker.slash.fill")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(.orange)
+                Text(unspoken)
+                    .font(.title3)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(8)
+                    .minimumScaleFactor(0.7)
+            }
+            .frame(maxWidth: .infinity)
+            .accessibilityElement(children: .combine)
         }
     }
 
@@ -199,6 +215,8 @@ public struct VoiceModeScreen: View {
         case .listening, .sending: return "Voice mode"
         }
     }
+
+    static let unspokenNotice = "Couldn't say this aloud"
 
     static func unsentText(_ count: Int) -> String {
         count == 1 ? "1 voice note waiting for a connection" : "\(count) voice notes waiting for a connection"

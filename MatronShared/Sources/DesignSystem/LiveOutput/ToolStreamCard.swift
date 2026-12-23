@@ -1,8 +1,7 @@
 import SwiftUI
 
-/// Live tool-output tile for the journal `tool_stream` overlay — the
-/// ephemeral sibling of `LiveOutputCard`, fed accumulated stream text by the
-/// timeline instead of owning a socket. It has no terminal states: the tile
+/// Live tool-output tile for the journal `tool_stream` overlay, fed
+/// accumulated stream text by the timeline. It has no terminal states: the tile
 /// only exists while the command runs; completion replaces it with the
 /// durable row's `ToolCallCard`.
 public struct ToolStreamCard: View {
@@ -47,13 +46,13 @@ public struct ToolStreamCard: View {
                 Text("running…")
             }
             .font(.caption2)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
             Button {
                 withAnimation(.easeInOut(duration: 0.15)) { expanded.toggle() }
             } label: {
                 Image(systemName: expanded ? "chevron.down" : "chevron.right")
                     .font(.caption2.weight(.semibold))
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .frame(width: 20, height: 20)
                     .contentShape(Rectangle())
             }

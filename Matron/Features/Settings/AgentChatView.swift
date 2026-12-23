@@ -30,7 +30,7 @@ struct AgentChatView: View {
                 Section {
                     Text("This server doesn't support agent chats yet.")
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
             } else if !viewModel.hasLoaded && !viewModel.isLoading && viewModel.errorMessage != nil {
                 // The first load failed and nothing is in flight: the error
@@ -46,7 +46,7 @@ struct AgentChatView: View {
                     } else if viewModel.pending.isEmpty {
                         Text("No requests waiting.")
                             .font(.callout)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                     } else {
                         ForEach(viewModel.pending) { row in
                             pendingRow(row)
@@ -76,7 +76,7 @@ struct AgentChatView: View {
             }
             Text("Asked \(row.ageText())")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             HStack(spacing: 8) {
                 Button("Decline") {
                     Task { await viewModel.answer(row, decision: .deny) }
@@ -97,7 +97,7 @@ struct AgentChatView: View {
 
     private func labelled(_ label: String, _ value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
-            Text(label).font(.caption).foregroundStyle(.secondary)
+            Text(label).font(.caption).foregroundStyle(.matronSecondary)
             Text(value).font(.callout)
         }
     }

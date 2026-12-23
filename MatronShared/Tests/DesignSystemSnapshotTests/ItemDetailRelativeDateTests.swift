@@ -23,8 +23,12 @@ final class ItemDetailRelativeDateTests: XCTestCase {
     /// each one as the page used to.
     func testAThreadsCaptionsAreCheap() {
         let dates = (0..<200).map { now.addingTimeInterval(-Double($0 * 600 + 120)) }
+        // The best of several runs, so one slow pass on a busy CI runner
+        // can't decide the comparison.
         func time(_ work: () -> Void) -> TimeInterval {
-            let start = Date(); work(); return Date().timeIntervalSince(start)
+            (0..<7).map { _ in
+                let start = Date(); work(); return Date().timeIntervalSince(start)
+            }.min()!
         }
         _ = ItemDetailView.relativeDate(dates[0], now: now)
         let perCaption = time {

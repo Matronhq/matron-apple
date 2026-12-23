@@ -72,6 +72,13 @@ final class VoiceModeScreenSnapshotTests: XCTestCase {
                        named: "voice-working-unsent")
     }
 
+    /// A line nothing could say: shown, marked as unspoken.
+    func testALineThatCouldNotBeSaid() {
+        assertVariants(of: screen(.init(title: "Auth refactor", boxName: "aspen", phase: .listening,
+                                        unspoken: "The deploy finished. Shall I merge?")),
+                       named: "voice-unspoken")
+    }
+
     func testAsking() {
         assertVariants(of: screen(.init(title: "Auth refactor", boxName: "aspen", phase: .asking,
                                         caption: "Did you mean Allow once?",

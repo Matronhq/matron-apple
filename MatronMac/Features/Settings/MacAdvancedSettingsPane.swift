@@ -25,7 +25,7 @@ struct MacAdvancedSettingsPane: View {
             } footer: {
                 Text("Concurrent reads: reads the chat history beside incoming messages instead of waiting for them. Takes effect the next time Matron opens.")
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
         }
         .formStyle(.grouped)

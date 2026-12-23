@@ -100,6 +100,9 @@ public protocol TimelineService: Sendable {
     /// Coordinator's "Your requests" list. Empty when the
     /// transport has no mirror to ask.
     func ownMessages(limit: Int) async throws -> [OwnMessageSummary]
+    /// The agent's replies to the user's message `seq`, oldest first
+    /// (`JournalStore.answers`). Empty when the transport has no mirror.
+    func answers(toOwnMessage seq: Int64, limit: Int) async throws -> [AskAnswer]
 
     /// Retries a pending/failed own-message (the timeline's tap-to-retry
     /// affordance). `itemID` is the timeline item's id. Implementations
@@ -160,6 +163,7 @@ public extension TimelineService {
 
     /// Default: no mirror, so no list. `JournalTimelineService` overrides.
     func ownMessages(limit: Int) async throws -> [OwnMessageSummary] { [] }
+    func answers(toOwnMessage seq: Int64, limit: Int) async throws -> [AskAnswer] { [] }
 
     /// Defaults: drop the progress handler and forward to the plain sends.
     func sendImage(_ data: Data, filename: String, mimeType: String, caption: String?,

@@ -209,6 +209,7 @@ public final class SearchViewModel {
     /// prefix (an agent's is its box). `nil` for a sender in neither form.
     public func senderLabel(for hit: SearchHit) -> String? {
         if let ownSender, hit.sender == ownSender { return "You" }
+        if let integration = IntegrationIdentities.displayName(fromSender: hit.sender) { return integration }
         for prefix in ["user:", "agent:"] where hit.sender.hasPrefix(prefix) {
             let name = String(hit.sender.dropFirst(prefix.count))
             return name.isEmpty ? nil : name

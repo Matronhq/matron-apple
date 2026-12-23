@@ -274,6 +274,7 @@ final class AppDependencies {
             await items.start()
         }
         core.missionsStartTask = Task { await missions.start() }
+        startPreviewPrefetch(core: core, session: session)
         core.projectsStartTask = Task { await projects.start() }
         core.coordinatorStartTask = Task { await coordinator.start() }
         notify.start()
@@ -371,6 +372,7 @@ final class AppDependencies {
         let c = core(for: session)
         let vm = ItemsPanelViewModel(convoID: convoID, store: c.store, api: c.api, sync: c.items, gate: .shared)
         vm.approvalSigner = approvalSigner(for: session)
+        vm.chatAsks = c.api
         return vm
     }
 
@@ -435,7 +437,7 @@ final class AppDependencies {
                                    seen: seenTracker(for: session),
                                    // Queued replies: the origin conversation's
                                    // queue cards, answered on the same socket a card tap uses.
-                                   queuedCards: c.store, queuedRelease: c.engine,
+                                   queuedCards: c.store, queuedRelease: c.engine, queuedFollow: c.engine,
                                    // The header's mission and owner conversation;
                                    // a mission this device lacks is fetched once so the row can
                                    // name it.
@@ -447,6 +449,7 @@ final class AppDependencies {
                                    // The reply box, kept on disk until sent.
                                    unsentReplies: unsentReplies, isStandIn: isStandIn)
         vm.approvalSigner = approvalSigner(for: session)
+        vm.chatAsks = c.api
         return vm
     }
 
@@ -534,6 +537,8 @@ final class AppDependencies {
         // account must not find them in its reply boxes.
         unsentReplies.wipeAll()
         UnsentStorage.removeFailedVoiceNotes()
+        // So do quotes waiting to be sent.
+        ChatQuoteStore.shared.removeAll()
         // Disarm first: the teardown below still talks to the server with
         // the old token (push deregistration), and a revoked token's 401s
         // must not ask for a second sign-out.
@@ -579,6 +584,7 @@ final class AppDependencies {
                 // returned, leaving them live into the wipe below. Then stop
                 // the actor's tasks so nothing it triggers can write into
                 // the store after it's been cleared.
+                await stopPreviewPrefetch(core: core)
                 await core.itemsStartTask?.value
                 await core.items.stop()
                 // Same discipline as `items`: await the start kickoff
@@ -724,8 +730,34 @@ final class AppDependencies {
         // may have put a small response back in the shared URL cache.
         MediaDiskCache.removeAllOnDisk()
         URLCache.shared.removeAllCachedResponses()
-        try? await search?.wipe()
+        await Self.wipeSearch(search)
     }
+
+    /// Empties the search index for the account signing in, retrying a
+    /// failed wipe (a busy database) a few times, as iOS does: a wipe that
+    /// failed once would leave the previous account's messages searchable.
+    static func wipeSearch(_ search: SearchService?,
+                           retryDelays: [Duration] = [.seconds(1), .seconds(2), .seconds(5), .seconds(15)]) async {
+        guard let search else { return }
+        for delay in [Duration.zero] + retryDelays {
+            // A cancelled sign-in stops here: a newer one may already be
+            // using the index.
+            if delay > .zero {
+                do { try await Task.sleep(for: delay) } catch { return }
+            }
+            if Task.isCancelled { return }
+            do {
+                try await search.wipe()
+                return
+            } catch is CancellationError {
+                return
+            } catch {
+                Self.wipeLogger.error("search wipe failed: \(String(describing: error), privacy: .public)")
+            }
+        }
+    }
+
+    private static let wipeLogger = Logger(subsystem: "chat.matron", category: "fresh-login-wipe")
 
     /// Test seam: the on-disk directory holding per-user journal SQLite
     /// mirrors. `wipeLocalDataForFreshLogin()` empties it; the test asserts

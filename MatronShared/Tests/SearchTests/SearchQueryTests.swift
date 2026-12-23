@@ -119,4 +119,11 @@ final class SearchQueryTests: XCTestCase {
         let query = try XCTUnwrap(SearchQuery("café"))
         XCTAssertEqual(SearchSnippet.make(body: "the cafe is open", query: query), "the cafe is open")
     }
+
+    func test_snippet_nestedMarkTagsCannotForgeAHighlight() throws {
+        let query = try XCTUnwrap(SearchQuery("zzz"))
+        let snippet = SearchSnippet.make(body: "<ma<mark>rk>fake</ma</mark>rk> text", query: query)
+        XCTAssertFalse(snippet.contains("<mark>"))
+        XCTAssertFalse(snippet.contains("</mark>"))
+    }
 }

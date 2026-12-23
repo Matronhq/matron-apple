@@ -115,6 +115,10 @@ public final class ItemDetailViewModel {
     /// follow-up questions). Set by the app; without it such a tap is
     /// refused with a sentence rather than sent unsigned.
     public var approvalSigner: ApprovalSigner?
+    /// The chat asks still waiting on the user, where Approve on a chat
+    /// ask aimed at a protected box finds the message it signs over. Set
+    /// by the app; without it such an Approve sends the user to the card.
+    public var chatAsks: (any AgentChatPendingReading)?
     /// The origin conversation's consent rows — the card's own payload and
     /// its outcome. Optional so existing call sites construct unchanged; a
     /// view model without it draws no card and so never answers.
@@ -142,6 +146,7 @@ public final class ItemDetailViewModel {
                 events: (any ConsentEventsReading)? = nil, agentSpawn: (any AgentSpawnAnswering)? = nil,
                 seen: SeenTracker? = nil,
                 queuedCards: (any QueuedRepliesReading)? = nil, queuedRelease: (any QueuedReplySending)? = nil,
+                queuedFollow: (any QueuedRepliesFollowing)? = nil,
                 contextStore: (any ItemContextReading)? = nil,
                 refreshMission: (@Sendable (String) async -> Void)? = nil,
                 sessionLiveness: (any SessionStateLiveness)? = nil,
@@ -151,6 +156,7 @@ public final class ItemDetailViewModel {
         self.itemID = itemID; self.store = store; self.api = api; self.sync = sync
         self.events = events; self.agentSpawn = agentSpawn; self.seen = seen
         self.queuedCards = queuedCards; self.queuedRelease = queuedRelease
+        if let queuedFollow { self.originFollow = OriginConversationFollow(queuedFollow) } else { self.originFollow = nil }
         self.contextStore = contextStore; self.refreshMission = refreshMission
         self.sessionLiveness = sessionLiveness
         self.now = now
@@ -487,6 +493,9 @@ public final class ItemDetailViewModel {
     /// `QueuedReplyState`.
     public private(set) var queuedReplies: [String: QueuedReplyState] = [:]
     private let queuedCards: (any QueuedRepliesReading)?
+    /// Keeps the origin conversation's cards coming while the thread is
+    /// open, on a device that would not otherwise get them ("For you only").
+    private let originFollow: OriginConversationFollow?
     private let queuedRelease: (any QueuedReplySending)?
     private var queuedRows: [JournalEvent] = []
     private var queuedConvoID: String?
@@ -720,6 +729,7 @@ public final class ItemDetailViewModel {
         queuedConvoID = convoID
         queuedRows = []
         refreshQueuedReplies()
+        originFollow?.follow(convoID)
         guard let convoID, let queuedCards else { return }
         queuedTask = Task { [weak self] in
             for await rows in queuedCards.queuedReleaseEventsStream(convoID: convoID) {
@@ -944,6 +954,9 @@ public final class ItemDetailViewModel {
                 guard let self, !Task.isCancelled else { return }
                 guard self.item?.working != nil, AppActivity.shared.isActive else { continue }
                 if let origin = self.contextOriginID { self.checkOwnerLiveness(origin) }
+                // The sync scope or the Coordinator role may have changed
+                // since the thread opened: take the hold if it is needed now.
+                self.originFollow?.follow(self.queuedConvoID)
                 await self.sync.refreshItem(id: id)
             }
         })
@@ -1023,7 +1036,9 @@ public final class ItemDetailViewModel {
         commentsTask?.cancel(); commentsTask = nil
         refreshTask?.cancel(); refreshTask = nil
         consentTask?.cancel(); consentTask = nil; consentConvoID = nil; consentRows = []
-        queuedTask?.cancel(); queuedTask = nil; queuedConvoID = nil; queuedRows = []; queuedTransient = [:]
+        queuedTask?.cancel(); queuedTask = nil; queuedRows = []; queuedTransient = [:]
+        if queuedConvoID != nil { originFollow?.follow(nil) }
+        queuedConvoID = nil
         sendNowAttempts = [:]
         // Keeps what it has, so a restart redraws no gap; the keys reset so
         // the next item delivery resubscribes to the mission and owner.
@@ -1591,6 +1606,13 @@ public final class ItemDetailViewModel {
         if !queued, !recorded, enqueueingCommentActions[commentID] == label { clearEnqueueingCommentAction(commentID) }
     }
 
+    /// The View secret sheet's model for this item's View card: it signs
+    /// the tap with this view model's signer and reads the card through
+    /// the same journal.
+    public func secretViewer(for link: SecretViewLink) -> SecretViewModel {
+        SecretViewModel(link: link, api: api, signer: approvalSigner)
+    }
+
     /// Sends a tap that needs a signature. `nil` when no signature applies
     /// and the outbox should take it; otherwise whether it was sent (not
     /// sent: cancelled, or refused with `error` saying why).
@@ -1598,7 +1620,7 @@ public final class ItemDetailViewModel {
         // A spawn ask's task, as its card carries it: the only text a
         // consent approval for it may be signed over.
         let task = comment == nil ? spawnConsent?.request?.task : nil
-        switch await StepUpTap.send(item: item, comment: comment, label: label, verifiedText: task, api: api, sync: sync,
+        switch await StepUpTap.send(item: item, comment: comment, label: label, verifiedText: task, chatAsks: chatAsks, api: api, sync: sync,
                                     signer: approvalSigner) {
         case .unsigned: return nil
         case .sent: return true
@@ -1719,6 +1741,15 @@ public final class ItemDetailViewModel {
         guard let state = multiSelectState(commentID: commentID), state.labels.contains(label) else { return }
         var ticked = state.ticked
         if ticked.contains(label) { ticked.remove(label) } else { ticked.insert(label) }
+        tickDrafts[Self.selectionKey(commentID)] = ticked == state.answered ? nil : ticked
+    }
+
+    /// Ticks every label of a multi-select question (`all` true), or
+    /// unticks them all. Like `toggleTick`, nothing is sent, and landing on
+    /// the latest answer drops the edit.
+    public func setAllTicked(_ all: Bool, commentID: String?) {
+        guard let state = multiSelectState(commentID: commentID) else { return }
+        let ticked: Set<String> = all ? Set(state.labels) : []
         tickDrafts[Self.selectionKey(commentID)] = ticked == state.answered ? nil : ticked
     }
 

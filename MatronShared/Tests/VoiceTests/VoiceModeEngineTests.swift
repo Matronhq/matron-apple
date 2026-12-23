@@ -1394,6 +1394,39 @@ final class VoiceModeEngineTests: XCTestCase {
         XCTAssertEqual(none, [])
         XCTAssertEqual(again, waiting)
     }
+
+    // MARK: A line that could not be said
+
+    func testALineThatCouldNotBeSaidIsKeptUntilTheNextOne() {
+        let reply = VoiceEntry.reply(SpokenReply(convoID: "c1", seq: 9, short: "Done."), convoTitle: "T")
+        let (speaking, _) = run(waiting(), .arrived(reply))
+        let (failed, effects) = run(speaking, .playbackFailed(speaking.playing!.id))
+        XCTAssertEqual(failed.phase, .listening, "it moves on as if it had been said")
+        XCTAssertEqual(failed.unspoken, "Done.")
+        XCTAssertEqual(effects.first, .earcon(.error))
+        // A stale failure (another line is playing now) changes nothing.
+        XCTAssertEqual(run(speaking, .playbackFailed(speaking.playing!.id + 1)).0, speaking)
+        // He says something: it goes.
+        XCTAssertNil(said("merge it", in: failed).unspoken)
+        // The next line is tried: it goes too.
+        let next = VoiceEntry.reply(SpokenReply(convoID: "c1", seq: 10, short: "Next."), convoTitle: "T")
+        let waitingAgain = run(failed, .timerFired(.noSpeech)).0
+        XCTAssertEqual(waitingAgain.unspoken, "Done.", "still on the screen while nothing else is")
+        XCTAssertNil(run(waitingAgain, .arrived(next)).0.unspoken)
+    }
+
+    /// A failed line that leads to waiting lets go of the audio: no error
+    /// sound is started only to be cut off. The line is still kept.
+    func testAFailedLineBeforeWaitingPlaysNoErrorSound() {
+        let (failing, _) = run(waiting(), .sendFailed)
+        XCTAssertEqual(failing.phase, .speaking)
+        XCTAssertEqual(failing.after, .wait)
+        let (failed, effects) = run(failing, .playbackFailed(failing.playing!.id))
+        XCTAssertEqual(failed.phase, .waiting)
+        XCTAssertTrue(effects.contains(.releaseAudio))
+        XCTAssertFalse(effects.contains(.earcon(.error)))
+        XCTAssertEqual(failed.unspoken, VoicePhrases.notSentOffline)
+    }
 }
 
 // MARK: - Token-less spellings

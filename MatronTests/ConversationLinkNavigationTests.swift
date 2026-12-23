@@ -41,6 +41,7 @@ final class ConversationLinkNavigationTests: XCTestCase {
 
     func test_linkInConversations_pushesOntoTheConversationsStack() {
         let nav = AppShellNavigation()
+        nav.tab = .conversations
         nav.coordinatorConvoID = "k"
         nav.chatPath = ["c1", "c1:sub:a"]
         nav.coordinatorPath = ["c2", "c9"]
@@ -77,6 +78,7 @@ final class ConversationLinkNavigationTests: XCTestCase {
 
     func test_linkToTheChatAlreadyOnTop_isANoOp() {
         let nav = AppShellNavigation()
+        nav.tab = .conversations
         nav.chatPath = ["c1", "c2"]
         nav.openConversationLink("c2")
         XCTAssertEqual(nav.chatPath, ["c1", "c2"])

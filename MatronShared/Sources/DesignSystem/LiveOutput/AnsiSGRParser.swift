@@ -31,6 +31,8 @@ public struct AnsiSGRParser {
     ]
 
     private var pendingEscape = ""
+    /// Longest unfinished CSI sequence carried to the next chunk.
+    static let maxPendingCSI = 64
     private var bold = false
     private var foreground: Color?
 
@@ -88,7 +90,11 @@ public struct AnsiSGRParser {
                     scan = text.index(after: scan)
                 }
                 if !terminated {
-                    pendingEscape = String(text[index...])
+                    // A colour code split across chunks is a few bytes. A
+                    // longer unfinished one is not a real sequence: drop it
+                    // rather than carry it into every later chunk.
+                    let tail = String(text[index...])
+                    pendingEscape = tail.count <= Self.maxPendingCSI ? tail : ""
                     index = text.endIndex
                 }
             case "]": // OSC … terminated by BEL or ESC \

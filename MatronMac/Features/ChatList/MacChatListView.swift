@@ -69,6 +69,12 @@ struct MacChatListView: View {
     /// `recordPlace` from the `onChange` on `currentPlace`; read from the
     /// body only through `canGoBack` / `canGoForward` (the two buttons).
     @State private var history = MacNavigationHistory()
+    /// The place Back/Forward last restored: while it is still the current
+    /// place, a chat landing there reopens no remembered panel.
+    @State private var lastRestoredPlace: MacPlace?
+    /// A panel the chat on screen is reopening as it opens: recorded as
+    /// part of the landing, not as a new step (`record(_:in:reopening:)`).
+    @State private var panelReopen: MacPanelReopen?
     /// Conversation links in message bodies and their pills, per window: titles from the journal store, and a tap on one
     /// shows that conversation through `showConversation` — the path search
     /// hits and notification taps take — so the history records it.
@@ -420,6 +426,21 @@ struct MacChatListView: View {
         return Self.presentedPlace(live: live, staleCoordinatorPlace: staleCoordinatorPlace, routeOwner: paneRoute.owner)
     }
 
+    /// Whose width the Markdown panel keeps (the side-panel rule): the chat
+    /// beside it (the Coordinator's, a desk's, the selected conversation),
+    /// else one shared entry per page.
+    static func markdownWidthKey(nav: MacNav, coordinatorConvoID: String?, selectedSummaryID: String?,
+                                 searchPageShown: Bool) -> String {
+        // The Search page covers the column from any entry.
+        if searchPageShown { return "page:search" }
+        switch nav {
+        case .coordinator: return coordinatorConvoID.flatMap { $0.isEmpty ? nil : $0 } ?? "page:coordinator"
+        case .desk(let id): return id
+        case .conversations: return selectedSummaryID ?? "page:conversations"
+        default: return "page:\(nav)"
+        }
+    }
+
     /// The conversation whose pane route the place carries: the page's own
     /// on the Coordinator's and a desk's, else the Conversations selection.
     static func routeConvoID(nav: MacNav, coordinatorConvoID: String?, selectedSummaryID: String?) -> String? {
@@ -574,9 +595,17 @@ struct MacChatListView: View {
                 // would otherwise have to carry it.
                 detailContent
                     .environment(\.macChatColumnPresence, mainColumnPresence)
+                    .environment(\.macPanelRestore, panelRestore)
             }
             .modifier(MacVoiceNoteIndicatorBar(session: voiceNotes, onOpen: openVoiceNoteTarget))
-            .modifier(MacMarkdownPreviewInspector(model: markdownPreview))
+            .modifier(MacMarkdownPreviewInspector(
+                model: markdownPreview,
+                // The open chat's own panel width (the side-panel rule);
+                // the Coordinator page and other pages share one entry.
+                widthMemory: session.map { MacSidePanelMemory(account: MacSidePanelMemory.account(for: $0)) },
+                widthKey: Self.markdownWidthKey(nav: nav, coordinatorConvoID: coordinatorConvoID,
+                                                selectedSummaryID: selectedSummaryID,
+                                                searchPageShown: searchPageShown)))
             .modifier(MacDetailColumnDiagnostics(voiceNotes: voiceNotes, markdownPreview: markdownPreview))
             // Below this the sidebar gives way first; see
             // `MacMarkdownPanelLayout` for the panel's share of it.
@@ -667,9 +696,11 @@ struct MacChatListView: View {
     private var coordinatorPageChrome: MacCoordinatorPageChrome? {
         guard Self.headerCarriesNavigation(nav: nav, timelineShown: timelineShown,
                                            columnVisibility: columnVisibility) else { return nil }
+        let onCoordinator = nav == .coordinator
         return MacCoordinatorPageChrome(navigation: navigationActions,
                                         newChat: { showingNewChat = true },
-                                        requestsChatVM: nav == .coordinator ? coordinatorPageRequestsVM() : nil)
+                                        requestsChatVM: onCoordinator ? coordinatorPageRequestsVM() : nil,
+                                        userSettings: onCoordinator ? coordinatorPageUserSettings() : nil)
     }
 
     /// The page's Coordinator chat for Your requests, while its column is
@@ -677,6 +708,12 @@ struct MacChatListView: View {
     private func coordinatorPageRequestsVM() -> ChatViewModel? {
         guard let id = mainChatOnScreen(), let deps, let session else { return nil }
         return chatCache(for: id).viewModels(for: id, deps: deps, session: session).0
+    }
+
+    /// The user's journal settings, for where the page's chat starts.
+    private func coordinatorPageUserSettings() -> UserSettingsStore? {
+        guard let deps, let session else { return nil }
+        return deps.userSettings(for: session)
     }
 
     /// The Coordinator id in this user's cached setting (nil signed out).
@@ -1247,6 +1284,13 @@ struct MacChatListView: View {
                                                             name: "notes.md", size: Int64(text.utf8.count)),
                                      fetch: { _ in .data(Data(text.utf8)) })
             }
+            // [convoID, itemID...]: that chat with its tasks pane open on
+            // the given push stack (the list when no item is named).
+            .onReceive(NotificationCenter.default.publisher(for: .matronPerfOpenChatPane)) { note in
+                guard let ids = note.object as? [String], let convoID = ids.first else { return }
+                selectedSummaryID = convoID
+                paneRoute = MacOwnedPaneRoute(owner: convoID, route: .items(path: Array(ids.dropFirst())))
+            }
             #endif
             .onDisappear {
                 viewModel.cancel()
@@ -1484,14 +1528,64 @@ struct MacChatListView: View {
     private func recordPlace(_ place: MacPlace) {
         let owned = Self.paneRoute(paneRoute, landingOn: place)
         if owned != paneRoute { paneRoute = owned }
+        lastRestoredPlace = Self.restoredPlace(lastRestoredPlace, after: place)
+        let reopen = panelReopen
+        // Spent once its panel shows, or once the window is elsewhere.
+        if let reopen, place.displayedConversationID != reopen.convoID
+            || MacSidePanelMemory.Panel(route: place.pane) == reopen.panel { panelReopen = nil }
         guard Self.isRecordable(place, historyIsEmpty: history.current == nil) else { return }
-        Self.record(place, in: history)
+        Self.record(place, in: history, reopening: reopen)
+    }
+
+    /// What chats read through `\.macPanelRestore`.
+    private var panelRestore: MacPanelRestore {
+        // Read when asked, not when the body ran: a chat asks on its first
+        // route apply, in the same update a restore set these.
+        MacPanelRestore(
+            landedFromHistory: {
+                Self.landedFromHistory($0, history: history, lastRestored: lastRestoredPlace,
+                                       liveCoordinatorID: coordinatorConvoID)
+            },
+            willReopen: { panelReopen = $0 })
+    }
+
+    /// The restored place still in force after the window lands on
+    /// `place`: any other place ends it, so coming back to that place
+    /// later by a click or a link is an ordinary landing.
+    static func restoredPlace(_ restored: MacPlace?, after place: MacPlace) -> MacPlace? {
+        restored == place ? restored : nil
+    }
+
+    /// Whether `convoID` is on screen with no pane because Back/Forward
+    /// restored the current place that way (not a link, a search or a
+    /// click since). A restored place with a pane open isn't one: closing
+    /// that pane is the user's own choice.
+    /// A restored Coordinator place shows the Coordinator there is now,
+    /// even when the place recorded an older one (`staleCoordinatorPlace`).
+    static func landedFromHistory(_ convoID: String, history: MacNavigationHistory, lastRestored: MacPlace?,
+                                  liveCoordinatorID: String? = nil) -> Bool {
+        guard let lastRestored, history.current == lastRestored else { return false }
+        if case .coordinator = lastRestored.detail, convoID == liveCoordinatorID {
+            // A place recorded for an older Coordinator: the live one
+            // shows it without the old pane, so it's a landing whatever
+            // pane the place recorded.
+            if lastRestored.displayedConversationID != convoID { return true }
+            return lastRestored.pane == nil
+        }
+        return lastRestored.pane == nil && lastRestored.displayedConversationID == convoID
     }
 
     /// A pane closed or popped back, or a project page's section closed,
     /// to exactly the previous place is a step back (Forward reopens it);
-    /// anything else is a new visit.
-    static func record(_ place: MacPlace, in history: MacNavigationHistory) {
+    /// a chat's remembered panel reopening as it lands (`reopening`)
+    /// replaces the landing place; anything else is a new visit.
+    static func record(_ place: MacPlace, in history: MacNavigationHistory, reopening: MacPanelReopen? = nil) {
+        if let reopening, let current = history.current, current.pane == nil,
+           current.displayedConversationID == reopening.convoID,
+           place.displayedConversationID == reopening.convoID,
+           MacSidePanelMemory.Panel(route: place.pane) == reopening.panel {
+            return history.replaceCurrent(place)
+        }
         if MacTimelineNav.fillsIn(from: history.current, to: place) { return history.replaceCurrent(place) }
         if let current = history.current, MacTimelineNav.closesSection(from: current, to: place),
            history.retreat(to: place) { return }
@@ -1636,6 +1730,7 @@ struct MacChatListView: View {
                                      chats: { [viewModel] in viewModel.allSummaries },
                                      resolver: deps.goToNumberResolver(for: session),
                                      openNumber: { target in
+                                         lastRestoredPlace = nil
                                          searchPageShown = false
                                          openNumberTarget(target)
                                      })
@@ -1644,6 +1739,11 @@ struct MacChatListView: View {
     /// A Search row, opened where the same thing opens anywhere else. The
     /// page steps aside for it.
     private func openSearchResult(_ target: GlobalSearchTarget) {
+        // Whatever is picked from Search is a move of its own, even the
+        // chat Back restored. Closing Search with nothing picked is not:
+        // the chat it covered comes back as Back left it. A number counts
+        // once it opens (`openNumber`).
+        if case .number = target {} else { lastRestoredPlace = nil }
         switch target {
         case .number(let num):
             openNumber(num)
@@ -1717,6 +1817,7 @@ struct MacChatListView: View {
         let resolver = deps.goToNumberResolver(for: session)
         Task { @MainActor in
             if case .open(let target, _) = await resolver.resolve(num: num) {
+                lastRestoredPlace = nil
                 searchPageShown = false
                 openNumberTarget(target)
             } else {
@@ -1829,11 +1930,13 @@ struct MacChatListView: View {
 
     private func goBack() {
         guard let place = history.goBack() else { return }
+        lastRestoredPlace = place
         restore(place)
     }
 
     private func goForward() {
         guard let place = history.goForward() else { return }
+        lastRestoredPlace = place
         restore(place)
     }
 
@@ -2121,6 +2224,11 @@ struct MacChatListView: View {
     }
 
     private func showConversation(_ convoID: String) {
+        // A move of its own, even onto the place Back/Forward restored.
+        // The chat is what was asked for, so the Search page steps aside
+        // even when the chat is already selected (no selection change).
+        lastRestoredPlace = nil
+        searchPageShown = false
         let landing = Self.landingForShowingConversation(convoID, selected: selectedSummaryID,
                                                          coordinatorConvoID: coordinatorConvoID, pinnedIDs: pinnedIDs)
         nav = landing.nav
@@ -2240,6 +2348,7 @@ struct MacChatListView: View {
                 boxShort: summary?.boxShort,
                 roomBoxNames: summary?.roomBoxNames ?? [],
                 roomBoxShorts: summary?.roomBoxShorts ?? [],
+                isIntegrationFeed: summary?.isIntegrationFeed ?? false,
                 // "Open" on a started spawn: select the spawned room in the
                 // sidebar. `prepareConversation` first, exactly as the New
                 // Chat sheet does before navigating to a freshly-started
@@ -2329,7 +2438,7 @@ struct MacArchivedButtonRow: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
             .padding(.horizontal, 12)
             .padding(.vertical, 7)
             .accessibilityIdentifier("sidebar.archived")
@@ -2446,15 +2555,15 @@ struct MacChatRow: View {
                     // fix as the iOS ChatRow).
                     Text(summary.snippet.isEmpty ? " " : summary.snippet)
                         .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         .lineLimit(1, reservesSpace: true)
                     if let lastActivity = summary.lastActivity {
                         if !summary.snippet.isEmpty {
-                            Text("·").foregroundStyle(.secondary)
+                            Text("·").foregroundStyle(.matronSecondary)
                         }
                         RelativeMinuteTimeView(lastActivity)
                             .font(.system(size: 12))
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                             .layoutPriority(1)
                     }
                 }
@@ -2489,7 +2598,7 @@ private struct MacNewChatPlaceholder: View {
             Text("New chat — Task 14").font(.headline)
             Text("Bot picker lands in Task 14.")
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             Button("Dismiss", action: onDismiss)
         }
         .padding(40)

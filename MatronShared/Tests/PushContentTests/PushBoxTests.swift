@@ -115,6 +115,23 @@ final class PushContentTests: XCTestCase {
 }
 
 final class PushNotificationActionsTests: XCTestCase {
+    func test_removeItemFields_dropsButtonsThePayloadNamedItself() {
+        let n = UNMutableNotificationContent()
+        n.categoryIdentifier = PushNotificationActions.categoryIdentifier(for: ["Approve", "Decline"])
+        n.userInfo = [PushNotificationActions.Key.itemID: "it_9",
+                      PushNotificationActions.Key.itemActions: ["Approve", "Decline"],
+                      PushNotificationActions.Key.itemReplyTo: "ic_1",
+                      "room_id": "c-1"]
+        PushNotificationActions.removeItemFields(from: n)
+        XCTAssertEqual(n.categoryIdentifier, "")
+        XCTAssertNil(n.userInfo[PushNotificationActions.Key.itemID])
+        XCTAssertNil(n.userInfo[PushNotificationActions.Key.itemActions])
+        XCTAssertNil(n.userInfo[PushNotificationActions.Key.itemReplyTo])
+        XCTAssertEqual(n.userInfo["room_id"] as? String, "c-1")
+        XCTAssertNil(PushNotificationActions.answer(actionIdentifier: PushNotificationActions.actionIdentifier(0),
+                                                    category: n.categoryIdentifier, userInfo: n.userInfo))
+    }
+
     func test_categoryIdentifier_dependsOnLabelsAndTheirOrder() {
         let a = PushNotificationActions.categoryIdentifier(for: ["Ship", "Wait"])
         XCTAssertEqual(a, PushNotificationActions.categoryIdentifier(for: ["Ship", "Wait"]))

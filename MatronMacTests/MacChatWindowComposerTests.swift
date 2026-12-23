@@ -44,10 +44,14 @@ private final class StubChat: ChatService, @unchecked Sendable {
 @MainActor
 final class MacChatWindowComposerTests: XCTestCase {
     private var window: NSWindow?
+    /// Windows a test opens before its last one, closed with it.
+    private var earlierWindows: [NSWindow] = []
 
     override func tearDown() async throws {
         window?.close()
         window = nil
+        earlierWindows.forEach { $0.close() }
+        earlierWindows = []
         try await super.tearDown()
     }
 
@@ -108,10 +112,25 @@ final class MacChatWindowComposerTests: XCTestCase {
                                paneRoute: .constant(.subChat(id: "child")), chatTitle: "main")
         // Wider than `sideBySideMinWidth`: parent and child side by side.
         let window = mountKey(view.frame(width: 1000, height: 500).environment(bus))
-        let paneMounted = await Self.poll(seconds: 5) { childTimeline.subscribed && bus.activeComposerID != nil }
-        XCTAssertTrue(paneMounted, "the sub-chat pane is on screen, its timeline started")
+        // Two separate checks, each timed from the mount, so a failure
+        // says which half never happened.
+        let mountedAt = Date()
+        let childSubscribed = await Self.poll(seconds: 5) { childTimeline.subscribed }
+        let subscribedAfter = Date().timeIntervalSince(mountedAt)
+        let ownerPresent = await Self.poll(seconds: 5) { bus.activeComposerID != nil }
+        let ownerAfter = Date().timeIntervalSince(mountedAt)
+        let state = "window key: \(window.isKeyWindow), app active: \(NSApp.isActive), "
+            + "composers: \(Self.composerTextViews(in: window).count)"
+        print("subChatPaneOpen timing: subscribed=\(childSubscribed) after \(subscribedAfter) s; "
+              + "hotkey owner=\(ownerPresent) after \(ownerAfter) s; \(state)")
+        XCTAssertTrue(childSubscribed, "the sub-chat pane's timeline started (waited \(subscribedAfter) s)")
+        XCTAssertTrue(ownerPresent, "a composer holds the voice hotkey (waited \(ownerAfter) s; \(state))")
         await Self.spin(seconds: 0.3)
         XCTAssertEqual(Self.composerTextViews(in: window).count, 1, "the sub-chat pane adds no composer")
+        // A remount releases the hotkey a moment before the new composer
+        // claims it, so wait for an owner rather than reading it once.
+        let ownerAfterSettle = await Self.poll(seconds: 2) { bus.activeComposerID != nil }
+        XCTAssertTrue(ownerAfterSettle, "a composer holds the voice hotkey once the pane has settled")
         let claimant = bus.activeComposerID
 
         window.makeFirstResponder(nil)
@@ -122,15 +141,96 @@ final class MacChatWindowComposerTests: XCTestCase {
         XCTAssertEqual(bus.activeComposerID, claimant, "the voice hotkey stays with the only composer")
     }
 
+    /// A composer can leave the screen and come back in the same window
+    /// with its state intact (a split view does this). It lets go of the
+    /// voice hotkey when it leaves, so it must take it back when it
+    /// returns: otherwise the hotkey does nothing until the window is
+    /// keyed again.
+    func test_composerBackInTheSameWindow_takesTheVoiceHotkeyBack() async throws {
+        let bus = VoiceNoteCommandBus()
+        let (main, _) = chat("main")
+        let host = NSHostingView(rootView: main.frame(width: 800, height: 500).environment(bus))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
+        host.frame = container.bounds
+        container.addSubview(host)
+        let window = mountKey(container)
+        let claimed = await Self.poll(seconds: 5) { bus.activeComposerID != nil }
+        XCTAssertTrue(claimed, "the composer takes the hotkey on mount")
+        let owner = try XCTUnwrap(bus.activeComposerID)
+
+        host.removeFromSuperview()
+        let released = await Self.poll(seconds: 5) { bus.activeComposerID == nil }
+        XCTAssertTrue(released, "off screen, the composer lets go of the hotkey")
+
+        container.addSubview(host)
+        let back = await Self.poll(seconds: 5) { bus.activeComposerID == owner }
+        XCTAssertTrue(back, "back in the same window, the same composer holds the hotkey again")
+        XCTAssertTrue(window.isKeyWindow, "the window stayed key, so no re-key claimed it")
+    }
+
+    /// A composer that comes back in a window that isn't key leaves the
+    /// voice hotkey with the key window's composer: a background window
+    /// never takes the key window's claim.
+    func test_composerBackInABackgroundWindow_leavesTheHotkeyWithTheKeyWindow() async throws {
+        let bus = VoiceNoteCommandBus()
+        let (first, _) = chat("first")
+        let host = NSHostingView(rootView: first.frame(width: 800, height: 500).environment(bus))
+        let container = NSView(frame: NSRect(x: 0, y: 0, width: 800, height: 500))
+        host.frame = container.bounds
+        container.addSubview(host)
+        let background = mountKey(container)
+        let firstClaimed = await Self.poll(seconds: 5) { bus.activeComposerID != nil }
+        XCTAssertTrue(firstClaimed, "the first window's composer takes the hotkey on mount")
+        let firstOwner = try XCTUnwrap(bus.activeComposerID)
+        earlierWindows.append(background)
+
+        let (second, _) = chat("second")
+        let keyWindow = mountKey(second.frame(width: 800, height: 500).environment(bus))
+        let moved = await Self.poll(seconds: 5) {
+            keyWindow.isKeyWindow && bus.activeComposerID != nil && bus.activeComposerID != firstOwner
+        }
+        XCTAssertTrue(moved, "the second window is key and its composer holds the hotkey")
+        let keyOwner = try XCTUnwrap(bus.activeComposerID)
+        XCTAssertFalse(background.isKeyWindow)
+
+        host.removeFromSuperview()
+        let dropped = await Self.poll(seconds: 2) { bus.windowOf(firstOwner) == nil }
+        XCTAssertTrue(dropped, "off screen, the first composer is no longer a claimant")
+        container.addSubview(host)
+        // The reappear ran: the composer is a claimant of its window again,
+        // without the hotkey.
+        let recorded = await Self.poll(seconds: 2) { bus.windowOf(firstOwner) != nil }
+        XCTAssertTrue(recorded, "back on screen, the first composer is recorded as a claimant of its window")
+        await Self.spin(seconds: 0.3)
+        XCTAssertTrue(keyWindow.isKeyWindow, "the key window stayed key")
+        XCTAssertEqual(bus.activeComposerID, keyOwner,
+                       "the composer back in the background window leaves the hotkey with the key window")
+    }
+
     /// A window made key, so focus and key equivalents behave as in the app.
     private func mountKey<V: View>(_ view: V) -> NSWindow {
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 500),
-                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
+        let window = keyWindow()
         window.contentViewController = NSHostingController(rootView: view)
         NSApp.activate(ignoringOtherApps: true)
         window.makeKeyAndOrderFront(nil)
         self.window = window
+        return window
+    }
+
+    /// The same, for AppKit content the test takes apart itself.
+    private func mountKey(_ view: NSView) -> NSWindow {
+        let window = keyWindow()
+        window.contentView = view
+        NSApp.activate(ignoringOtherApps: true)
+        window.makeKeyAndOrderFront(nil)
+        self.window = window
+        return window
+    }
+
+    private func keyWindow() -> NSWindow {
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1000, height: 500),
+                              styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
         return window
     }
 

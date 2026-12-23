@@ -56,6 +56,8 @@ final class JournalAPITests: XCTestCase {
         let login = try await api.login(username: "alice", password: "pw", deviceName: "mac")
         XCTAssertEqual(login.token, "aabb")
         XCTAssertEqual(login.deviceID, 12)
+        let sent = try JSONSerialization.jsonObject(with: StubURLProtocol.lastRequestBody ?? Data()) as? [String: Any]
+        XCTAssertEqual(sent?["platform"] as? String, "macos") // the package tests run on macOS
 
         StubURLProtocol.responses["/snapshot"] = (200, #"{"conversations":[],"seq":0}"#)
         _ = try await api.snapshot()
@@ -574,6 +576,7 @@ final class JournalAPITests: XCTestCase {
         let body = try JSONSerialization.jsonObject(with: StubURLProtocol.lastRequestBody ?? Data()) as? [String: Any]
         XCTAssertEqual(body?["link_code"] as? String, "KTNM-3VQ8")
         XCTAssertEqual(body?["device_name"] as? String, "Matron iOS")
+        XCTAssertEqual(body?["platform"] as? String, "macos")
     }
 
     func testLinkPollPendingDeniedApproved() async throws {

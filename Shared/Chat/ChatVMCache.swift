@@ -47,6 +47,7 @@ final class ChatVMCache {
                                         sessionStatus: { [weak chat] in chat?.sessionStatus },
                                         unsentReplies: deps.unsentReplies)
         )
+        pair.composer.onSend = { [weak chat] in chat?.noteOwnSend() }
         entries[roomID] = pair
         order.append(roomID)
         if order.count > limit, let evicted = order.first {

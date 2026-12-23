@@ -15,7 +15,7 @@ final class MemoriesSnapshotTests: XCTestCase {
                    body: "**Why:** they run long benchmarks.\n**How to apply:** pick another box first.",
                    createdBy: .agent, updatedBy: .agent,
                    createdAt: now.addingTimeInterval(-3 * 86_400), updatedAt: now.addingTimeInterval(-2 * 3_600)),
-            Memory(id: "me_2", name: "busy-boxes-take-short-tasks", type: .user,
+            Memory(id: "me_2", name: "busy-boxes-take-short-tasks", type: .user, scope: "coordinator,box:box-a",
                    description: "A box at its session limit can still take short review tasks.",
                    createdBy: .user, updatedBy: .user,
                    createdAt: now.addingTimeInterval(-5 * 60), updatedAt: now.addingTimeInterval(-5 * 60)),
@@ -41,9 +41,26 @@ final class MemoriesSnapshotTests: XCTestCase {
     func testEditorDraftStartsFromTheMemoryOrBlankWithTheDefaultType() {
         XCTAssertEqual(MemoryEditorView.Draft(memory: memories[1]),
                        MemoryEditorView.Draft(name: "busy-boxes-take-short-tasks", type: .user,
+                                              scope: "coordinator,box:box-a",
                                               description: "A box at its session limit can still take short review tasks.",
-                                              body: ""))
+                                              body: "", openedScope: "coordinator,box:box-a"))
+        XCTAssertNil(MemoryEditorView.Draft().openedScope)
         XCTAssertEqual(MemoryEditorView.Draft().type, .feedback)
+        XCTAssertEqual(MemoryEditorView.Draft().scope, "global")
+    }
+
+    func testEditorScopeFromThePicker() {
+        XCTAssertEqual(MemoryEditorView.scope(someSessions: false, places: ["coordinator"]), "global")
+        XCTAssertEqual(MemoryEditorView.scope(someSessions: true, places: ["coordinator", "repo:web-app"]),
+                       "coordinator,repo:web-app")
+        XCTAssertNil(MemoryEditorView.scope(someSessions: true, places: []))
+    }
+
+    func testScopeSuggestionsAreSortedListedOnceAndValid() {
+        let suggestions = MemoryEditorView.ScopeSuggestions(boxes: ["box-b", "Box-A", "box-a", "bad name"],
+                                                            repos: ["web-app", "infra"])
+        XCTAssertEqual(suggestions.boxes, ["Box-A", "box-b"])
+        XCTAssertEqual(suggestions.repos, ["infra", "web-app"])
     }
 
     // MARK: Snapshots
@@ -79,6 +96,12 @@ final class MemoriesSnapshotTests: XCTestCase {
     func testEditorForAnExistingMemory() {
         assertVariants(of: MemoryEditorView(memory: memories[0], onSave: { _ in nil }, onDelete: { nil }, now: now)
             .frame(width: 420, height: 720), named: "memory-editor")
+    }
+
+    func testEditorForAMemoryForSomeSessions() {
+        assertVariants(of: MemoryEditorView(memory: memories[1], onSave: { _ in nil }, onDelete: { nil }, now: now,
+                                            suggestions: .init(boxes: ["box-a", "box-b"], repos: ["web-app"]))
+            .frame(width: 420, height: 820), named: "memory-editor-some-sessions")
     }
 
     func testEditorForANewMemory() {

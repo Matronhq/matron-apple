@@ -249,7 +249,7 @@ struct MacChatToolbar {
                             .accessibilityHidden(true)
                     }
                     Image(systemName: "chevron.down").font(.system(size: 9, weight: .semibold))
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         .accessibilityHidden(true)
                 }
                 .contentShape(Rectangle())
@@ -376,7 +376,7 @@ struct MacChatToolbar {
                 MacConvoNotifyMenuItems(store: notify, convoID: convoID)
             } label: {
                 if silenced {
-                    Image(systemName: "bell.slash").foregroundStyle(.secondary)
+                    Image(systemName: "bell.slash").foregroundStyle(.matronSecondary)
                 } else {
                     Image(systemName: "bell").modifier(MacChatHeaderInactiveDim(opacity: 0.5))
                 }
@@ -407,7 +407,7 @@ struct MacChatToolbar {
                     }
                 } label: {
                     if pin != nil {
-                        Image(systemName: "pin.fill").foregroundStyle(.secondary)
+                        Image(systemName: "pin.fill").foregroundStyle(.matronSecondary)
                     } else {
                         Image(systemName: "pin").modifier(MacChatHeaderInactiveDim(opacity: 0.5))
                     }
@@ -484,7 +484,7 @@ struct MacChatToolbar {
             if let modelLine {
                 Text(modelLine)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .lineLimit(1)
             }
             if let context = status?.context {
@@ -493,7 +493,7 @@ struct MacChatToolbar {
                     Button(action: onCompact) {
                         Image(systemName: "arrow.down.right.and.arrow.up.left")
                             .font(.caption2)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                     }
                     .buttonStyle(.plain)
                     .help("Compact the conversation — sends /compact")
@@ -510,7 +510,7 @@ struct MacChatToolbar {
             if let vitals = status?.vitals, let line = UsageMetersFormat.vitalsLine(vitals) {
                 Text(line)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .lineLimit(1)
                     .help("Bridge host CPU and RAM")
                     .accessibilityLabel("Bridge host: \(line)")
@@ -531,7 +531,7 @@ struct MacChatToolbar {
             if let subtitle = titleSubtitle {
                 Text(subtitle)
                     .font(.caption2)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .lineLimit(1)
                     .truncationMode(.middle)
             }

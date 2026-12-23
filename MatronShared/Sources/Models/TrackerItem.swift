@@ -42,12 +42,29 @@ public struct TrackerAttachment: Equatable, Hashable, Sendable, Codable {
     /// before its bytes load, so nothing below it moves when it arrives.
     public var width: Int?
     public var height: Int?
+    /// The journal deleted the file to free space (its media reaper, when
+    /// the user's attachments near their quota). The entry keeps its name,
+    /// size and `blobRef`, but `GET /media/<ref>` answers 404 for ever.
+    /// Optional only so attachments stored before the field existed still
+    /// decode; read `isExpired`.
+    public var expired: Bool?
+    /// The journal kept the small preview of an expired image
+    /// (`GET /media/<ref>/preview` still answers it): the thread shows it
+    /// in place of "Expired", and there is no larger copy to open. Optional
+    /// for the same reason as `expired`; read `hasKeptPreview`.
+    public var previewKept: Bool?
     public init(blobRef: String, mime: String, name: String, size: Int64, transcript: String? = nil, transcriptStatus: String? = nil,
-                width: Int? = nil, height: Int? = nil) {
+                width: Int? = nil, height: Int? = nil, expired: Bool = false, previewKept: Bool = false) {
         self.blobRef = blobRef; self.mime = mime; self.name = name; self.size = size; self.transcript = transcript
         self.transcriptStatus = transcriptStatus
         self.width = width; self.height = height
+        self.expired = expired ? true : nil
+        self.previewKept = previewKept ? true : nil
     }
+    /// Whether the file is gone from the journal (see `expired`).
+    public var isExpired: Bool { expired == true }
+    /// The file is gone but its small preview is not (see `previewKept`).
+    public var hasKeptPreview: Bool { isExpired && previewKept == true && isImage }
     /// `width × height` when both are known and positive.
     public var pixelSize: CGSize? {
         guard let width, let height, width > 0, height > 0 else { return nil }
@@ -62,7 +79,9 @@ public struct TrackerAttachment: Equatable, Hashable, Sendable, Codable {
         self.init(blobRef: blobRef, mime: mime, name: json["name"] as? String ?? "",
                   size: (json["size"] as? NSNumber)?.int64Value ?? 0, transcript: json["transcript"] as? String,
                   transcriptStatus: json["transcript_status"] as? String,
-                  width: (json["width"] as? NSNumber)?.intValue, height: (json["height"] as? NSNumber)?.intValue)
+                  width: (json["width"] as? NSNumber)?.intValue, height: (json["height"] as? NSNumber)?.intValue,
+                  expired: json["expired"] as? Bool ?? false,
+                  previewKept: json["preview_kept"] as? Bool ?? false)
     }
     public var isImage: Bool { mime.hasPrefix("image/") }
     public var isAudio: Bool { mime.hasPrefix("audio/") }
@@ -72,6 +91,8 @@ public struct TrackerAttachment: Equatable, Hashable, Sendable, Codable {
         if let transcriptStatus { o["transcript_status"] = transcriptStatus }
         if let width { o["width"] = width }
         if let height { o["height"] = height }
+        if isExpired { o["expired"] = true }
+        if previewKept == true { o["preview_kept"] = true }
         return o
     }
 }
@@ -351,6 +372,20 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
         /// Set by the journal alone (an agent cannot), and read only from
         /// a fresh fetch: the local store does not keep it.
         let consentKind: String?
+        /// The integration that filed the item (a CI job, a script, a
+        /// monitor), from the journal's `source` tag; `nil` for every item
+        /// the user, an agent or another person filed, and whenever
+        /// integration identities are switched off.
+        let integrationSource: IntegrationSource?
+        /// The user answered an integration's question while no agent was
+        /// live to take it, so the answer waits for one (`pending_owner`).
+        let pendingOwner: Bool
+        /// The action the agent would pick (`recommended_action`), and its
+        /// one-line reason (`recommended_reason`). A hint only: every action
+        /// stays a valid tap. `nil` when none is set and from a journal that
+        /// predates the fields.
+        let recommendedAction: String?
+        let recommendedReason: String?
     }
 
     public var id: String { storage.fields.id }
@@ -384,11 +419,21 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
     public var chosenAction: String? { storage.fields.chosenAction }
     public var multiSelect: Bool { storage.fields.multiSelect }
     public var chosenActions: [String] { storage.fields.chosenActions }
+    public var recommendedAction: String? { storage.fields.recommendedAction }
+    public var recommendedReason: String? { storage.fields.recommendedReason }
     public var lastUserInputAt: Date? { storage.fields.lastUserInputAt }
     public var working: ItemWorking? { storage.fields.working }
     public var handover: ItemHandover? { storage.fields.handover }
     public var contributor: Contributor? { storage.fields.contributor }
     public var deviceName: String? { storage.fields.deviceName }
+    /// The integration that filed the item; `nil` with the switch off.
+    public var integrationSource: IntegrationSource? {
+        IntegrationIdentities.isEnabled ? storage.fields.integrationSource : nil
+    }
+    public var pendingOwner: Bool { IntegrationIdentities.isEnabled && storage.fields.pendingOwner }
+    /// What the journal sent, whatever the switch says: what the cache keeps.
+    public var storedIntegrationSource: IntegrationSource? { storage.fields.integrationSource }
+    public var storedPendingOwner: Bool { storage.fields.pendingOwner }
 
     public init(id: String, num: Int, kind: ItemKind, state: ItemState = .open, resolution: ItemResolution? = nil,
                 awaiting: ItemAwaiting? = nil, rank: Double = 1024, title: String, body: String = "",
@@ -400,7 +445,9 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
                 originConvoTitle: String? = nil, lastUserInputAt: Date? = nil,
                 working: ItemWorking? = nil, handover: ItemHandover? = nil, contributor: Contributor? = nil,
                 deviceName: String? = nil, stepUp: Bool = false, subject: [String: String]? = nil,
-                consentKind: String? = nil, multiSelect: Bool = false, chosenActions: [String]? = nil) {
+                consentKind: String? = nil, multiSelect: Bool = false, chosenActions: [String]? = nil,
+                integrationSource: IntegrationSource? = nil, pendingOwner: Bool = false,
+                recommendedAction: String? = nil, recommendedReason: String? = nil) {
         storage = Storage(Fields(
             id: id, num: num, kind: kind, state: state, resolution: resolution, awaiting: awaiting, rank: rank,
             title: title, body: body, labels: labels, links: links, attachments: attachments,
@@ -414,7 +461,15 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
                 let t = $0.trimmingCharacters(in: .whitespacesAndNewlines)
                 return t.isEmpty ? nil : t
             },
-            stepUp: stepUp, subject: subject, consentKind: consentKind))
+            stepUp: stepUp, subject: subject, consentKind: consentKind,
+            integrationSource: integrationSource, pendingOwner: pendingOwner,
+            recommendedAction: Self.nonEmpty(recommendedAction), recommendedReason: Self.nonEmpty(recommendedReason)))
+    }
+
+    /// A trimmed string, or `nil` when nothing is left.
+    static func nonEmpty(_ raw: String?) -> String? {
+        guard let t = raw?.trimmingCharacters(in: .whitespacesAndNewlines), !t.isEmpty else { return nil }
+        return t
     }
 
     public static func == (lhs: TrackerItem, rhs: TrackerItem) -> Bool {
@@ -459,7 +514,11 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
             subject: json["subject"] as? [String: String],
             consentKind: json["consent"] as? String,
             multiSelect: json["multi_select"] as? Bool ?? false,
-            chosenActions: json["chosen_actions"] as? [String])
+            chosenActions: json["chosen_actions"] as? [String],
+            integrationSource: IntegrationSource(json: json["source"]),
+            pendingOwner: json["pending_owner"] as? Bool ?? false,
+            recommendedAction: json["recommended_action"] as? String,
+            recommendedReason: json["recommended_reason"] as? String)
     }
 
     /// Where a closed item sorts in the For you list's Closed tab, and the
@@ -472,6 +531,7 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
     /// filed it — as an agent's comment is headed with its box — and
     /// "Agent" only when the journal names none.
     public var filerName: String {
+        if let integrationSource { return integrationSource.displayName }
         if let contributor { return contributor.label }
         if createdBy == .user { return "You" }
         return deviceName ?? "Agent"
@@ -621,6 +681,21 @@ public struct TrackerComment: Identifiable, Equatable, Hashable, Sendable {
     /// Whether this tap was accepted with a signed approval, and the key
     /// that signed it (from the stored statement).
     public let signedKeyID: String?
+    /// The integration that wrote this comment (its own comment, close or
+    /// reopen), from the journal's `source` tag; `nil` on every comment
+    /// the user, an agent or another person wrote — the user's tap on a
+    /// button an integration labelled included — and whenever integration
+    /// identities are switched off.
+    public var integrationSource: IntegrationSource? {
+        IntegrationIdentities.isEnabled ? storedIntegrationSource : nil
+    }
+    /// What the journal sent, whatever the switch says: what the cache keeps.
+    public let storedIntegrationSource: IntegrationSource?
+    /// The one of `actions` the agent would pick (`recommended_action`),
+    /// and its one-line reason (`recommended_reason`). A hint only. `nil`
+    /// when none is set and from a journal that predates the fields.
+    public let recommendedAction: String?
+    public let recommendedReason: String?
 
     public init(id: String, itemID: String, author: ItemAuthor, deviceID: Int64 = 0, kind: Kind = .comment,
                 body: String, attachments: [TrackerAttachment] = [], statusFrom: TrackerItem.StatusSnapshot? = nil,
@@ -629,7 +704,12 @@ public struct TrackerComment: Identifiable, Equatable, Hashable, Sendable {
                 deviceName: String? = nil, convoID: String? = nil, convoTitle: String? = nil,
                 contributor: Contributor? = nil, attribution: String? = nil, replaces: String? = nil,
                 stepUp: Bool = false, subject: [String: String]? = nil, signedKeyID: String? = nil,
-                multiSelect: Bool = false, chosenActions: [String]? = nil, selected: [String] = []) {
+                multiSelect: Bool = false, chosenActions: [String]? = nil, selected: [String] = [],
+                integrationSource: IntegrationSource? = nil,
+                recommendedAction: String? = nil, recommendedReason: String? = nil) {
+        self.storedIntegrationSource = integrationSource
+        self.recommendedAction = TrackerItem.nonEmpty(recommendedAction)
+        self.recommendedReason = TrackerItem.nonEmpty(recommendedReason)
         self.multiSelect = multiSelect
         self.chosenActions = chosenActions ?? chosenAction.map { [$0] } ?? []
         self.selected = selected
@@ -661,6 +741,7 @@ public struct TrackerComment: Identifiable, Equatable, Hashable, Sendable {
     /// The name a comment is headed with: "You", the box that wrote an
     /// agent's comment, or "Agent" when the journal names no box.
     public var authorName: String {
+        if let integrationSource { return integrationSource.displayName }
         // Another person (or their agent) wrote it: their name, never "You"
         // nor a box of the user's — it came from neither.
         if let person = personAttribution { return person }
@@ -673,7 +754,7 @@ public struct TrackerComment: Identifiable, Equatable, Hashable, Sendable {
     /// journal names it: its id, to open it, and its title, flattened to
     /// one line. `nil` for the user's comments and when none is known.
     public var authorConversation: (id: String, title: String)? {
-        guard author == .agent, let convoID, !convoID.isEmpty else { return nil }
+        guard author == .agent, integrationSource == nil, let convoID, !convoID.isEmpty else { return nil }
         let title = (convoTitle ?? "").split(whereSeparator: \.isWhitespace).joined(separator: " ")
         return title.isEmpty ? nil : (convoID, title)
     }
@@ -703,7 +784,19 @@ public struct TrackerComment: Identifiable, Equatable, Hashable, Sendable {
                   signedKeyID: Self.signingKeyID(json["approval"]),
                   multiSelect: json["multi_select"] as? Bool ?? false,
                   chosenActions: json["chosen_actions"] as? [String],
-                  selected: json["selected"] as? [String] ?? meta?["selected"] as? [String] ?? [])
+                  selected: json["selected"] as? [String] ?? meta?["selected"] as? [String] ?? [],
+                  integrationSource: Self.integrationSource(json),
+                  recommendedAction: json["recommended_action"] as? String,
+                  recommendedReason: json["recommended_reason"] as? String)
+    }
+
+    /// An integration's tag on its own comment. A tap comment carries the
+    /// tag of the integration that wrote the label it copies, but the tap
+    /// is still the user's: only an agent-authored comment is the
+    /// integration's own words.
+    private static func integrationSource(_ json: [String: Any]) -> IntegrationSource? {
+        guard json["author"] as? String == ItemAuthor.agent.rawValue else { return nil }
+        return IntegrationSource(json: json["source"])
     }
 
     /// The `key_id` inside a stored approval's statement.
@@ -732,7 +825,8 @@ public struct TrackerComment: Identifiable, Equatable, Hashable, Sendable {
                        deviceName: deviceName, convoID: convoID, convoTitle: convoTitle,
                        contributor: contributor, attribution: attribution, replaces: replaces,
                        stepUp: stepUp, subject: subject, signedKeyID: signedKeyID,
-                       multiSelect: multiSelect, chosenActions: labels, selected: selected)
+                       multiSelect: multiSelect, chosenActions: labels, selected: selected,
+                       recommendedAction: recommendedAction, recommendedReason: recommendedReason)
     }
 
     /// The text a thread card draws for this comment: its body, led by

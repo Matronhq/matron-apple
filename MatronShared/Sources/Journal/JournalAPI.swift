@@ -514,8 +514,21 @@ public actor JournalAPI {
         return signed
     }
 
+    /// What this app tells the journal it is signing in from, on
+    /// `POST /login` and `POST /link/claim`. The journal keeps it with the
+    /// device and never changes it: it is how the journal tells an app,
+    /// which can hold a key in secure hardware, from a browser session.
+    public static var platform: String {
+        #if os(macOS)
+        return "macos"
+        #else
+        return "ios"
+        #endif
+    }
+
     public func login(username: String, password: String, deviceName: String) async throws -> LoginResponse {
-        let body = ["username": username, "password": password, "device_name": deviceName]
+        let body = ["username": username, "password": password, "device_name": deviceName,
+                    "platform": Self.platform]
         let (data, response) = try await rawRequest(path: "/login", method: "POST", body: body,
                                                     authenticated: false)
         guard response.statusCode == 200 else {
@@ -566,7 +579,10 @@ public actor JournalAPI {
                 // Only on archived rows, and only from a journal that
                 // syncs the archive.
                 archivedAt: (c["archived_at"] as? NSNumber)?.int64Value,
-                unreadCount: (c["unread_count"] as? NSNumber)?.intValue
+                unreadCount: (c["unread_count"] as? NSNumber)?.intValue,
+                // An integration's feed and the journal's other own
+                // conversations. Absent on older journals.
+                system: (c["system"] as? String).flatMap { $0.isEmpty ? nil : $0 }
             )
         }
         let agents = (obj["agents"] as? [[String: Any]] ?? []).compactMap { a -> AgentDTO? in
@@ -677,6 +693,20 @@ public actor JournalAPI {
         let (data, response) = try await rawRequest(path: "/media/\(escaped)", method: "GET", body: nil)
         guard response.statusCode == 200 else { throw Self.error(status: response.statusCode, data: data) }
         return data
+    }
+
+    /// A small copy of an image blob for drawing inline (GET
+    /// /media/:id/preview): a WebP at most 1024 px on its longer side, or
+    /// the file itself when the journal has no smaller copy of it — then
+    /// `isOriginal` is true and the bytes are exactly `mediaData`'s. A 404
+    /// is a missing blob or a journal without the route; callers fall back
+    /// to `mediaData`, which tells the two apart.
+    public func mediaPreviewData(blobRef: String) async throws -> (data: Data, isOriginal: Bool) {
+        let escaped = Self.pathSegment(blobRef)
+        let (data, response) = try await rawRequest(path: "/media/\(escaped)/preview", method: "GET", body: nil)
+        guard response.statusCode == 200 else { throw Self.error(status: response.statusCode, data: data) }
+        let kind = response.value(forHTTPHeaderField: "X-Matron-Preview")
+        return (data, kind != "downscaled")
     }
 
     /// Uploads raw media bytes (POST /media, Bearer, `data` as the raw
@@ -1084,7 +1114,8 @@ public actor JournalAPI {
     /// `.conflict` = code already used; `.notFound` = unknown/expired.
     public func linkClaim(code: String, deviceName: String) async throws -> LinkClaim {
         let obj = try await request(path: "/link/claim", method: "POST",
-                                    body: ["link_code": code, "device_name": deviceName],
+                                    body: ["link_code": code, "device_name": deviceName,
+                                           "platform": Self.platform],
                                     authenticated: false)
         guard let token = obj["claim_token"] as? String,
               let expiresIn = (obj["expires_in"] as? NSNumber)?.intValue

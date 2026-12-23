@@ -169,10 +169,10 @@ struct PendingItemRow: View {
                 .frame(width: 20)
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
-                Text(row.title).font(.body.weight(.medium)).lineLimit(2).foregroundStyle(.secondary)
+                Text(row.title).font(.body.weight(.medium)).lineLimit(2).foregroundStyle(.matronSecondary)
                 Text(row.isFailed ? "Failed — will retry" : "Sending…")
                     .font(.caption2)
-                    .foregroundStyle(row.isFailed ? .red : .secondary)
+                    .foregroundStyle(row.isFailed ? Color.red : Color.matronSecondaryLabel)
             }
             Spacer(minLength: 0)
         }

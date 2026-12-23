@@ -47,7 +47,7 @@ struct MacSearchResultsView: View {
                                     roomBoxShorts: line.roomBoxShorts,
                                     colorScheme: colorScheme)
                                 if let caption = SearchViewModel.chatHitCaption(for: chat) {
-                                    Text(caption).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    Text(caption).font(.caption).foregroundStyle(.matronSecondary).lineLimit(1)
                                 }
                             }
                         }
@@ -78,7 +78,7 @@ struct MacSearchResultsView: View {
                 }
             }
             if viewModel.hasNoResults && !viewModel.isSearching {
-                Section { Text(viewModel.emptyResultsMessage).foregroundStyle(.secondary) }
+                Section { Text(viewModel.emptyResultsMessage).foregroundStyle(.matronSecondary) }
             }
         }
     }

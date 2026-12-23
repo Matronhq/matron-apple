@@ -32,6 +32,65 @@ final class ItemThreadRowTests: XCTestCase {
         XCTAssertEqual(rows, [.header, .meta, .body, .actions, .divider, .comment("a"), .comment("b"), .pending("p")])
     }
 
+    /// A secret request gets its Enter secret card above the body, only
+    /// while it is open and only when the host can open the sheet.
+    func test_aSecretRequest_getsItsCardUnderTheBody() {
+        let secret = TrackerItem(id: "it_1", num: 1, kind: .question, title: "Secret needed: Deploy key",
+                                 body: "An agent needs Deploy key.", labels: ["secret"],
+                                 links: [TrackerLink(url: "https://viewer.example.com/l/AbCdEfGh1234", title: "Enter secret")],
+                                 originConvoID: "c1")
+        #if os(macOS)
+        let meta: [ItemThreadRow] = [.meta]
+        #else
+        let meta: [ItemThreadRow] = []
+        #endif
+        XCTAssertEqual(ItemDetailView.rows(for: model(item: secret), offersActions: true, offersSecret: true),
+                       [.header] + meta + [.secret, .body, .divider])
+        XCTAssertFalse(ItemDetailView.rows(for: model(item: secret), offersActions: true).contains(.secret),
+                       "no sheet to open: the link still opens the browser form")
+        let answered = TrackerItem(id: "it_1", num: 1, kind: .question, state: .closed, title: "Secret needed: Deploy key",
+                                   labels: ["secret"], links: secret.links, originConvoID: "c1")
+        XCTAssertFalse(ItemDetailView.rows(for: model(item: answered), offersActions: true, offersSecret: true).contains(.secret))
+        XCTAssertFalse(ItemDetailView.rows(for: model(item: item(body: "Body")), offersActions: true, offersSecret: true).contains(.secret))
+    }
+
+    /// A shared secret's View card gets its View secret card, and never
+    /// its ordinary View button: that tap would go to the journal.
+    func test_aViewCard_getsItsCardAndNoActionButtons() {
+        let card = TrackerItem(id: "it_1", num: 1, kind: .question, title: "🔐 View secret: Deploy key",
+                               body: "An agent shared it.", labels: ["secret-view"],
+                               links: [TrackerLink(url: "https://viewer.example.com/sensitive?token=x", title: "View secret")],
+                               originConvoID: "c1", actions: ["View"], stepUp: true,
+                               subject: ["op": "view_secret", "box": "box-a", "secret": "s1"])
+        #if os(macOS)
+        let meta: [ItemThreadRow] = [.meta]
+        #else
+        let meta: [ItemThreadRow] = []
+        #endif
+        XCTAssertEqual(ItemDetailView.rows(for: model(item: card, actions: ["View"]), offersActions: true, offersSecretView: true),
+                       [.header] + meta + [.secret, .body, .divider])
+        XCTAssertEqual(ItemDetailView.rows(for: model(item: card, actions: ["View"]), offersActions: true),
+                       [.header] + meta + [.body, .divider], "no sheet to open, and still no View button")
+    }
+
+    /// A box's "secret reached you as a browser link" notice gets the Set Up
+    /// Approval Key button above its body, when the host can open the keys
+    /// screen; its Seen button stays.
+    func testTheApprovalKeyNoticeGetsItsButton() {
+        let notice = TrackerItem(id: "it_1", num: 1, kind: .notice, title: "A secret reached you as a browser link",
+                                 body: "box-a shared it as a plain link.", labels: ["approval-key-setup"],
+                                 originConvoID: "c1", actions: ["Seen"])
+        #if os(macOS)
+        let meta: [ItemThreadRow] = [.meta]
+        #else
+        let meta: [ItemThreadRow] = []
+        #endif
+        let offered = ItemDetailView.rows(for: model(item: notice, actions: ["Seen"]), offersActions: true,
+                                          offersApprovalKeySetup: true)
+        XCTAssertEqual(Array(offered.prefix(meta.count + 3)), [.header] + meta + [.secret, .body])
+        XCTAssertFalse(ItemDetailView.rows(for: model(item: notice, actions: ["Seen"]), offersActions: true).contains(.secret))
+    }
+
     /// The working indicator is the last row, under replies still sending.
     func test_theWorkingRow_closesTheThread_whileTheAgentIsBusy() {
         let pending = [ItemDetailView.PendingComment(id: "p", body: "Three", attachmentCount: 0, attempts: 0, lastError: nil)]

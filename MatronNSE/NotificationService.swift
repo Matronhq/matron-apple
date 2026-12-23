@@ -22,6 +22,9 @@ final class NotificationService: UNNotificationServiceExtension {
         let content = (request.content.mutableCopy() as? UNMutableNotificationContent)
             ?? UNMutableNotificationContent()
         if content.title.isEmpty { content.title = "Matron" }
+        // Item buttons count only when they come from the sealed content
+        // below: anything the payload itself names is dropped first.
+        PushNotificationActions.removeItemFields(from: content)
         // A push with no box: the conversation is its thread id, which the
         // app's tap handling reads as it is.
         if let convoID = content.userInfo["convo_id"] as? String {

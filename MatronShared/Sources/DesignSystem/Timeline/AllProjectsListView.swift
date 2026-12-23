@@ -21,7 +21,7 @@ public struct AllProjectsListView: View {
                 TimelineListHeader(title: TimelineFormat.allProjects, lede: nil)
                     .padding(.bottom, 14)
                 if list.rows.isEmpty {
-                    Text(TimelineFormat.noProjects).font(TimelinePage.ledeFont).foregroundStyle(.secondary)
+                    Text(TimelineFormat.noProjects).font(TimelinePage.ledeFont).foregroundStyle(.matronSecondary)
                         .accessibilityIdentifier("timeline.projects.empty")
                 }
                 ForEach(list.rows, id: \.project.id) { row in
@@ -48,7 +48,7 @@ public struct AllProjectsListView: View {
             Text(row.project.title).font(FinishedListView.rowFont).foregroundStyle(Color.primary).lineLimit(2)
             Spacer(minLength: 12)
             if let moved = TimelineFormat.moved(row.lastMovedAt, now: now) {
-                Text(moved).font(FinishedListView.metaFont).foregroundStyle(.secondary).lineLimit(1).fixedSize()
+                Text(moved).font(FinishedListView.metaFont).foregroundStyle(.matronSecondary).lineLimit(1).fixedSize()
             }
         }
         .padding(.vertical, 12)

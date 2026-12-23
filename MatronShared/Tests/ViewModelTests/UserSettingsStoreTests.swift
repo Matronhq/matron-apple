@@ -12,6 +12,7 @@ private final class FakeUserSettingsAPI: UserSettingsProviding, @unchecked Senda
     private var _stored: UserSettings
     private var _patches: [Bool] = []
     private var _autoArchivePatches: [Int] = []
+    private var _displayModePatches: [DisplayMode] = []
     private var _gets = 0
     private var _getError: Error?
     private var _patchError: Error?
@@ -23,6 +24,7 @@ private final class FakeUserSettingsAPI: UserSettingsProviding, @unchecked Senda
     var stored: UserSettings { get { lock.withLock { _stored } } set { lock.withLock { _stored = newValue } } }
     var patches: [Bool] { lock.withLock { _patches } }
     var autoArchivePatches: [Int] { lock.withLock { _autoArchivePatches } }
+    var displayModePatches: [DisplayMode] { lock.withLock { _displayModePatches } }
     var gets: Int { lock.withLock { _gets } }
     var getError: Error? { get { lock.withLock { _getError } } set { lock.withLock { _getError = newValue } } }
     var patchError: Error? { get { lock.withLock { _patchError } } set { lock.withLock { _patchError = newValue } } }
@@ -61,6 +63,21 @@ private final class FakeUserSettingsAPI: UserSettingsProviding, @unchecked Senda
         if let patchError { throw patchError }
         return lock.withLock {
             _stored.autoArchiveDays = autoArchiveDays
+            return _stored
+        }
+    }
+
+    func updateUserSettings(displayMode: DisplayMode) async throws -> UserSettings {
+        let gate = lock.withLock { () -> AsyncStream<Void>? in
+            _displayModePatches.append(displayMode)
+            let gate = _patchGate
+            _patchGate = nil
+            return gate
+        }
+        if let gate { for await _ in gate { break } }
+        if let patchError { throw patchError }
+        return lock.withLock {
+            _stored.displayMode = displayMode
             return _stored
         }
     }
@@ -271,5 +288,122 @@ final class UserSettingsStoreTests: XCTestCase {
         await eventually("error cleared") { store.errorMessage == nil }
         XCTAssertEqual(store.settings?.notices, false)
         store.stop()
+    }
+
+    // MARK: Display mode and the Coordinator's starting view
+
+    func testTheCoordinatorStartsQuietBeforeTheJournalAnswers() {
+        let store = makeStore(FakeUserSettingsAPI(stored: UserSettings()))
+        XCTAssertEqual(store.displayMode, .quiet)
+        XCTAssertTrue(store.coordinatorStartsQuiet)
+        XCTAssertFalse(store.showsDisplayMode, "hidden until the journal answers")
+    }
+
+    func testEachModeSetsTheCoordinatorsStartingView() async {
+        let expected: [DisplayMode: Bool] = [.quiet: true, .standard: false, .developer: false]
+        for (mode, quiet) in expected {
+            let store = makeStore(FakeUserSettingsAPI(stored: UserSettings(displayMode: mode)))
+            await store.refresh()
+            XCTAssertEqual(store.displayMode, mode)
+            XCTAssertEqual(store.coordinatorStartsQuiet, quiet, "\(mode)")
+            XCTAssertTrue(store.showsDisplayMode)
+        }
+    }
+
+    /// An older journal sends no display mode: the Coordinator starts
+    /// quiet, as it always did, and Settings offers no choice.
+    func testAJournalWithoutDisplayModeStartsQuietAndHidesTheChoice() async {
+        let store = makeStore(FakeUserSettingsAPI(stored: UserSettings(notices: true)))
+        await store.refresh()
+        XCTAssertEqual(store.displayMode, .quiet)
+        XCTAssertTrue(store.coordinatorStartsQuiet)
+        XCTAssertFalse(store.showsDisplayMode)
+    }
+
+    /// A new display mode from another device moves the Coordinator's
+    /// starting view at once.
+    func testADisplayModeFrameMovesTheCoordinator() async {
+        let store = makeStore(FakeUserSettingsAPI(stored: UserSettings(displayMode: .quiet)))
+        store.start()
+        await store.refresh()
+        XCTAssertTrue(store.coordinatorStartsQuiet)
+        frames.continuation.yield(UserSettings(displayMode: .developer))
+        await eventually("frame applied") { store.displayMode == .developer }
+        XCTAssertFalse(store.coordinatorStartsQuiet)
+        store.stop()
+    }
+
+    /// The first answer saying Quiet is no change of mode: the apps acted on
+    /// Quiet already.
+    func testTheRevisionCountsOnlyRealModeChanges() async {
+        let api = FakeUserSettingsAPI(stored: UserSettings(displayMode: .quiet))
+        let store = makeStore(api)
+        await store.refresh()
+        XCTAssertEqual(store.displayModeRevision, 0)
+        await store.setDisplayMode(.standard)
+        XCTAssertEqual(store.displayModeRevision, 1)
+    }
+
+    func testSetDisplayModePatchesAndMovesTheCoordinator() async {
+        let api = FakeUserSettingsAPI(stored: UserSettings(displayMode: .quiet))
+        let store = makeStore(api)
+        await store.refresh()
+        await store.setDisplayMode(.standard)
+        XCTAssertEqual(api.displayModePatches, [.standard])
+        XCTAssertEqual(store.displayMode, .standard)
+        XCTAssertFalse(store.coordinatorStartsQuiet)
+        XCTAssertNil(store.displayModeErrorMessage)
+        await store.setDisplayMode(.standard)
+        XCTAssertEqual(api.displayModePatches, [.standard], "no write for the value already shown")
+    }
+
+    /// Two choices made while the first is still saving, and both fail:
+    /// the journal's own value comes back, not the first unsaved choice.
+    func testOverlappingFailedWritesPutBackTheJournalsValue() async {
+        let api = FakeUserSettingsAPI(stored: UserSettings(displayMode: .quiet))
+        let store = makeStore(api)
+        await store.refresh()
+        api.patchError = JournalAPIError.transport("offline")
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        api.patchGate = gate
+        let first = Task { await store.setDisplayMode(.standard) }
+        await eventually("first write sent") { api.displayModePatches.count == 1 }
+        await store.setDisplayMode(.developer)
+        release.yield()
+        release.finish()
+        await first.value
+        XCTAssertEqual(store.displayMode, .quiet, "both failed: the journal's Quiet comes back")
+        XCTAssertTrue(store.coordinatorStartsQuiet)
+    }
+
+    /// A later write fails while an earlier one is still saving, and the
+    /// earlier one then succeeds: the screen shows what the journal saved.
+    func testAFailureDoesNotHideAnEarlierWriteThatSaved() async {
+        let api = FakeUserSettingsAPI(stored: UserSettings(displayMode: .quiet))
+        let store = makeStore(api)
+        await store.refresh()
+        let (gate, release) = AsyncStream<Void>.makeStream()
+        api.patchGate = gate
+        let first = Task { await store.setDisplayMode(.standard) }
+        await eventually("first write sent") { api.displayModePatches.count == 1 }
+        api.patchError = JournalAPIError.transport("offline")
+        await store.setDisplayMode(.developer)
+        api.patchError = nil
+        release.yield()
+        release.finish()
+        await first.value
+        XCTAssertEqual(store.displayMode, .standard, "the journal saved Standard")
+    }
+
+    func testAFailedDisplayModeWritePutsTheChoiceBack() async {
+        let api = FakeUserSettingsAPI(stored: UserSettings(displayMode: .quiet))
+        let store = makeStore(api)
+        await store.refresh()
+        api.patchError = JournalAPIError.transport("offline")
+        await store.setDisplayMode(.developer)
+        XCTAssertEqual(store.displayMode, .quiet)
+        XCTAssertTrue(store.coordinatorStartsQuiet)
+        XCTAssertNotNil(store.displayModeErrorMessage)
+        XCTAssertNil(store.errorMessage, "the For you switch's message stays clear")
     }
 }

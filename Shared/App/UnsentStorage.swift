@@ -52,9 +52,17 @@ extension AppDependencies {
     /// when the closure that started it is gone: to the reply box showing
     /// its item or conversation now, or to one made for the purpose. A
     /// note that fails again goes back into that place's saved reply.
-    func voiceNoteDeliverer(for session: UserSession) -> (VoiceNoteSession.Target) -> VoiceNoteSession.Deliver? {
-        { [weak self] target in
+    ///
+    /// A note saved to go alone (voice mode's) goes through `noteAlone`
+    /// instead, so a draft left in that place's reply box stays there.
+    /// The Mac has no voice mode and passes none; a note-alone row there
+    /// falls back to the reply box rather than losing its Retry.
+    func voiceNoteDeliverer(for session: UserSession,
+                            noteAlone: ((VoiceNoteSession.Target) -> VoiceNoteSession.Deliver)? = nil)
+        -> (VoiceNoteSession.Target, VoiceNoteSession.Delivery) -> VoiceNoteSession.Deliver? {
+        { [weak self] target, delivery in
             guard let self else { return nil }
+            if delivery == .noteAlone, let noteAlone { return noteAlone(target) }
             switch target.kind {
             case .item(let itemID):
                 let vm = (self.unsentReplies.box(for: .item(itemID)) as? ItemDetailViewModel)

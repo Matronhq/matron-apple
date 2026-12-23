@@ -37,9 +37,17 @@ final class VoiceNoteRecordingRenderHarness: XCTestCase {
         let start = Date().addingTimeInterval(-31)
         let menu = MicrophoneMenu(current: mics[0], available: mics, preferredID: nil,
                                   defaultTitle: "System default", onSelect: { _ in })
-        try write(MacItemVoiceNoteBar(start: start, onCancel: {}) { EmptyView() }, "item-bar-before", to: dir)
-        try write(MacItemVoiceNoteBar(start: start, onCancel: {}) { menu }, "item-bar-after", to: dir)
-        try write(MacItemVoiceNoteBar(start: nil, onCancel: {}) { menu }, "item-bar-starting-after", to: dir)
+        let composer = ItemCommentComposer(draft: .constant(""), isBusy: false,
+                                           onSubmit: {}, onAttach: {}, onVoiceNote: {})
+        try write(composer.environment(\.itemCommentRecording,
+                                       ItemCommentRecording(start: start, onCancel: {}, microphone: AnyView(EmptyView()))),
+                  "item-bar-before", to: dir)
+        try write(composer.environment(\.itemCommentRecording,
+                                       ItemCommentRecording(start: start, onCancel: {}, microphone: AnyView(menu))),
+                  "item-bar-after", to: dir)
+        try write(composer.environment(\.itemCommentRecording,
+                                       ItemCommentRecording(start: nil, onCancel: {}, microphone: AnyView(menu))),
+                  "item-bar-starting-after", to: dir)
         try write(VoiceNoteIndicator(mode: .recording(start: start), title: "Weekend trip itinerary",
                                  onOpen: {}, onCancel: {}, onSend: {}), "pill-before", to: dir)
         try write(VoiceNoteIndicator(mode: .recording(start: start), title: "Weekend trip itinerary",

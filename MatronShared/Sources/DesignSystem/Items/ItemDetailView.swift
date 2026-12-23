@@ -122,6 +122,9 @@ public struct ItemDetailView: View {
     /// The frames of an image attachment whose file is animated (GIF,
     /// APNG, WebP), read next to `image`.
     let animation: (TrackerAttachment) -> AnimatedImageSource?
+    /// Whether an attachment's file is gone from the journal: its own
+    /// `expired` flag, or a 404 the host saw fetching it.
+    let expired: (TrackerAttachment) -> Bool
     let onOpenAttachment: (TrackerAttachment) -> Void
     let onOpenLink: (URL) -> Void
     let onOpenConversation: (String) -> Void
@@ -170,6 +173,18 @@ public struct ItemDetailView: View {
     /// model. Each `nil` draws no list: rows wired to nothing would look
     /// like an answer and send none.
     let multiSelectActions: MultiSelectActions
+    /// Opens the native secret entry sheet for a secret request
+    /// (`SecretRequestLink(item:)`). `nil` draws no card: the request's
+    /// link still opens the browser form.
+    let onEnterSecret: ((SecretRequestLink) -> Void)?
+    /// Opens the View secret sheet for a shared secret's View card
+    /// (`SecretViewLink(item:)`). `nil` draws no card. The card's own View
+    /// button is never drawn: its tap goes to the box, not the journal.
+    let onViewSecret: ((SecretViewLink) -> Void)?
+    /// Opens Settings ▸ Approval keys from the notice a box files when it
+    /// had to share a secret as a plain link
+    /// (`ApprovalKeySetupNotice.matches`). `nil` draws no button.
+    let onSetUpApprovalKey: (() -> Void)?
 
     public struct MultiSelectActions {
         /// Ticks or unticks a label: the asking comment's id (`nil` for the
@@ -177,8 +192,12 @@ public struct ItemDetailView: View {
         public var toggle: ((String?, String) -> Void)?
         /// Sends the ticked labels — `sendSelection`.
         public var send: ((String?) -> Void)?
-        public init(toggle: ((String?, String) -> Void)? = nil, send: ((String?) -> Void)? = nil) {
-            self.toggle = toggle; self.send = send
+        /// Ticks every label (`true`) or none (`false`) — `setAllTicked`.
+        /// `nil` draws no Select all toggle.
+        public var setAll: ((String?, Bool) -> Void)?
+        public init(toggle: ((String?, String) -> Void)? = nil, send: ((String?) -> Void)? = nil,
+                    setAll: ((String?, Bool) -> Void)? = nil) {
+            self.toggle = toggle; self.send = send; self.setAll = setAll
         }
     }
 
@@ -287,6 +306,7 @@ public struct ItemDetailView: View {
     /// the host draws the resolve/reopen menu there instead of the pinned
     /// ⋯ row.
     @Environment(\.itemDetailFillsTitleBar) private var fillsTitleBar
+    @Environment(\.trackerNumberLinks) private var trackerNumberLinks
     /// How far the header's top row stays clear of the trailing edge, so
     /// its status chip never sits under the title-bar menu: zero while the
     /// centred measure leaves a wide enough margin, more as the pane
@@ -298,6 +318,7 @@ public struct ItemDetailView: View {
     /// subscribes that body to the draft, so hosts pass an `ItemReplyDraft`.
     public init(model: Model, draft: Binding<String>, image: @escaping (TrackerAttachment) -> Image?,
                 animation: @escaping (TrackerAttachment) -> AnimatedImageSource? = { _ in nil },
+                expired: @escaping (TrackerAttachment) -> Bool = { $0.isExpired && !$0.hasKeptPreview },
                 onOpenAttachment: @escaping (TrackerAttachment) -> Void, onOpenLink: @escaping (URL) -> Void,
                 onOpenConversation: @escaping (String) -> Void, onSubmit: @escaping () -> Void, onAttach: @escaping () -> Void,
                 onVoiceNote: @escaping () -> Void, onClose: @escaping (ItemResolution) -> Void, onReopen: @escaping () -> Void,
@@ -308,19 +329,25 @@ public struct ItemDetailView: View {
                 onCommentAction: ((String, String) -> Void)? = nil,
                 onOpenMission: ((Int) -> Void)? = nil,
                 attachmentActions: AttachmentActions = .init(),
-                multiSelectActions: MultiSelectActions = .init()) {
-        self.init(model: model, draft: ItemReplyDraft(draft), image: image, animation: animation,
+                multiSelectActions: MultiSelectActions = .init(),
+                onEnterSecret: ((SecretRequestLink) -> Void)? = nil,
+                onViewSecret: ((SecretViewLink) -> Void)? = nil,
+                onSetUpApprovalKey: (() -> Void)? = nil) {
+        self.init(model: model, draft: ItemReplyDraft(draft), image: image, animation: animation, expired: expired,
                   onOpenAttachment: onOpenAttachment,
                   onOpenLink: onOpenLink, onOpenConversation: onOpenConversation, onSubmit: onSubmit, onAttach: onAttach,
                   onVoiceNote: onVoiceNote, onClose: onClose, onReopen: onReopen, now: now, startsAtBottom: startsAtBottom,
                   onBottomVisibilityChange: onBottomVisibilityChange, onAnswerSpawn: onAnswerSpawn, onOpenRoom: onOpenRoom,
                   onAction: onAction, onRemoveAttachment: onRemoveAttachment, replyDelivery: replyDelivery,
                   onCommentAction: onCommentAction, onOpenMission: onOpenMission,
-                  attachmentActions: attachmentActions, multiSelectActions: multiSelectActions)
+                  attachmentActions: attachmentActions, multiSelectActions: multiSelectActions,
+                  onEnterSecret: onEnterSecret, onViewSecret: onViewSecret,
+                  onSetUpApprovalKey: onSetUpApprovalKey)
     }
 
     public init(model: Model, draft: ItemReplyDraft, image: @escaping (TrackerAttachment) -> Image?,
                 animation: @escaping (TrackerAttachment) -> AnimatedImageSource? = { _ in nil },
+                expired: @escaping (TrackerAttachment) -> Bool = { $0.isExpired && !$0.hasKeptPreview },
                 onOpenAttachment: @escaping (TrackerAttachment) -> Void, onOpenLink: @escaping (URL) -> Void,
                 onOpenConversation: @escaping (String) -> Void, onSubmit: @escaping () -> Void, onAttach: @escaping () -> Void,
                 onVoiceNote: @escaping () -> Void, onClose: @escaping (ItemResolution) -> Void, onReopen: @escaping () -> Void,
@@ -331,9 +358,16 @@ public struct ItemDetailView: View {
                 onCommentAction: ((String, String) -> Void)? = nil,
                 onOpenMission: ((Int) -> Void)? = nil,
                 attachmentActions: AttachmentActions = .init(),
-                multiSelectActions: MultiSelectActions = .init()) {
+                multiSelectActions: MultiSelectActions = .init(),
+                onEnterSecret: ((SecretRequestLink) -> Void)? = nil,
+                onViewSecret: ((SecretViewLink) -> Void)? = nil,
+                onSetUpApprovalKey: (() -> Void)? = nil) {
         self.multiSelectActions = multiSelectActions
+        self.onSetUpApprovalKey = onSetUpApprovalKey
+        self.onEnterSecret = onEnterSecret
+        self.onViewSecret = onViewSecret
         self.model = model; self.draft = draft; self.image = image; self.animation = animation
+        self.expired = expired
         self.onOpenAttachment = onOpenAttachment
         self.onOpenLink = onOpenLink; self.onOpenConversation = onOpenConversation; self.onSubmit = onSubmit
         self.onAttach = onAttach; self.onVoiceNote = onVoiceNote; self.onClose = onClose; self.onReopen = onReopen
@@ -347,6 +381,8 @@ public struct ItemDetailView: View {
     }
 
     private var item: TrackerItem { model.item }
+    /// The item's number, for a host that builds its shareable link.
+    public var itemNum: Int { model.item.num }
 
     /// One piece of the thread for a host that lays the thread out itself
     /// (a recycling list whose text is not SwiftUI's): a whole row, or one
@@ -393,7 +429,9 @@ public struct ItemDetailView: View {
     /// What a host that draws the thread itself reads back: the model, the
     /// rows, and the scroll behaviour the scrolling stack would have had.
     public var threadModel: Model { model }
-    public var threadRows: [ItemThreadRow] { Self.rows(for: model, offersActions: onAction != nil) }
+    public var threadRows: [ItemThreadRow] { Self.rows(for: model, offersActions: onAction != nil, offersSecret: onEnterSecret != nil,
+                                                 offersSecretView: onViewSecret != nil,
+                                                 offersApprovalKeySetup: onSetUpApprovalKey != nil) }
     public var answersCommentActions: Bool { onCommentAction != nil }
     public var threadStartsAtBottom: Bool { startsAtBottom }
     /// The instant the captions' relative dates are drawn against.
@@ -404,11 +442,11 @@ public struct ItemDetailView: View {
     /// The pinned resolve/reopen row over the thread, for a host that draws
     /// the thread itself. The Decisions page draws the control in its
     /// title bar instead (`itemDetailFillsTitleBar`).
-    public func resolveControlRow() -> some View {
+    public func resolveControlRow(copyLink: URL? = nil) -> some View {
         HStack {
             Spacer()
             ItemResolveControl(isOpen: item.state == .open, resolutions: model.availableResolutions, isBusy: model.isBusy, canReopen: !item.isConsentAsk,
-                               onClose: onClose, onReopen: onReopen)
+                               copyLink: copyLink, onClose: onClose, onReopen: onReopen)
                 .menuStyle(.borderlessButton).fixedSize()
         }
         .padding(.horizontal, 12).padding(.top, 8)
@@ -444,7 +482,8 @@ public struct ItemDetailView: View {
                 authorCaption(comment, tapped: comment.action != nil || !comment.selected.isEmpty)
             }
         case .caption:
-            authorCaption(name: item.filerName, conversation: nil, date: item.createdAt, tapped: false)
+            authorCaption(name: item.filerName, conversation: nil, date: item.createdAt, tapped: false,
+                          integration: item.integrationSource != nil)
         case .attachment(let row, let blobRef):
             if let attachment = Self.attachments(of: row, in: model).first(where: { $0.blobRef == blobRef }) {
                 attachmentView(attachment)
@@ -495,7 +534,7 @@ public struct ItemDetailView: View {
             // reading to the tail (Bugbot). The iOS host puts the same
             // control in the navigation bar, and the Mac's Decisions page
             // in the window's title bar (`itemDetailFillsTitleBar`).
-            if !fillsTitleBar { resolveControlRow() }
+            if !fillsTitleBar { resolveControlRow(copyLink: trackerNumberLinks?.origin.url(for: item.num)) }
             #endif
             ScrollViewReader { proxy in
                 ScrollView {
@@ -511,7 +550,9 @@ public struct ItemDetailView: View {
                     // (`SelectableMessageText.defersTextView`).
                     // `ItemDetailDeferredThreadTests` pins both.
                     VStack(alignment: .leading, spacing: ItemTypography.threadSpacing) {
-                        ForEach(Self.rows(for: model, offersActions: onAction != nil)) { row in rowView(row) }
+                        ForEach(Self.rows(for: model, offersActions: onAction != nil, offersSecret: onEnterSecret != nil,
+                                                 offersSecretView: onViewSecret != nil,
+                                                 offersApprovalKeySetup: onSetUpApprovalKey != nil)) { row in rowView(row) }
                         Color.clear.frame(height: 1).id(Self.bottomAnchorID)
                     }
                     // A reading measure, not a chat column: the thread caps
@@ -626,8 +667,13 @@ public struct ItemDetailView: View {
     }
 
     /// The thread's rows for `model`, top to bottom. `offersActions` is
-    /// whether the host answers the item's action buttons (`onAction`).
-    public static func rows(for model: Model, offersActions: Bool) -> [ItemThreadRow] {
+    /// whether the host answers the item's action buttons (`onAction`), and
+    /// `offersSecret` whether it opens the secret entry sheet
+    /// (`onEnterSecret`), and `offersSecretView` the View secret sheet
+    /// (`onViewSecret`), and `offersApprovalKeySetup` the approval keys
+    /// screen (`onSetUpApprovalKey`).
+    public static func rows(for model: Model, offersActions: Bool, offersSecret: Bool = false,
+                            offersSecretView: Bool = false, offersApprovalKeySetup: Bool = false) -> [ItemThreadRow] {
         let item = model.item
         var rows: [ItemThreadRow] = [.header]
         // The phone's header carries the links and leaves the labels out.
@@ -635,8 +681,16 @@ public struct ItemDetailView: View {
         if !item.labels.isEmpty || !item.links.isEmpty { rows.append(.meta) }
         #endif
         if model.spawnConsent != nil { rows.append(.consent) }
+        // Above the body: the bridge's body is long, and the button is what
+        // the user came for.
+        if offersSecret, SecretRequestLink(item: item) != nil { rows.append(.secret) }
+        else if offersSecretView, SecretViewLink(item: item) != nil { rows.append(.secret) }
+        else if offersApprovalKeySetup, ApprovalKeySetupNotice.matches(item) { rows.append(.secret) }
         if drawsBody(model) { rows.append(.body) }
-        if offersActions, showsActions(model.actions, isOpen: item.state == .open) { rows.append(.actions) }
+        // A View card's View button is the card above, or nothing: as an
+        // ordinary tap it would go to the journal and show no secret.
+        if offersActions, showsActions(model.actions, isOpen: item.state == .open),
+           !SecretViewLink.isViewCard(item) { rows.append(.actions) }
         rows.append(.divider)
         rows += model.comments.map { .comment($0.id) }
         rows += model.pending.map { .pending($0.id) }
@@ -656,14 +710,25 @@ public struct ItemDetailView: View {
         case .meta: meta
         case .consent: if let consent = model.spawnConsent { spawnConsentCard(consent) }
         case .body: bodyCard
+        case .secret:
+            if let link = SecretRequestLink(item: item), let onEnterSecret {
+                SecretRequestCard(host: link.host, onEnter: { onEnterSecret(link) }, onOpenInBrowser: { onOpenLink(link.url) })
+            } else if let link = SecretViewLink(item: item), let onViewSecret {
+                SecretViewCard(host: link.host, onView: { onViewSecret(link) })
+            } else if ApprovalKeySetupNotice.matches(item), let onSetUpApprovalKey {
+                ApprovalKeySetupNoticeButton(onSetUp: onSetUpApprovalKey)
+            }
         case .actions:
             if let state = model.multiSelect {
                 if let toggle = multiSelectActions.toggle, let send = multiSelectActions.send {
                     ItemMultiSelectList(state: state, isEnabled: !model.isBusy,
-                                        onToggle: { toggle(nil, $0) }, onSend: { send(nil) })
+                                        onToggle: { toggle(nil, $0) }, onSend: { send(nil) },
+                                        onSetAll: multiSelectActions.setAll.map { setAll in { setAll(nil, $0) } })
                 }
             } else if let onAction {
-                ItemActionButtons(actions: model.actions, selected: model.selectedAction, isEnabled: !model.isBusy, onChoose: onAction)
+                ItemActionButtons(actions: model.actions, selected: model.selectedAction,
+                                  recommended: model.item.recommendedAction, reason: model.item.recommendedReason,
+                                  isEnabled: !model.isBusy, onChoose: onAction)
             }
         case .divider: Divider()
         case .comment(let id):
@@ -810,12 +875,17 @@ public struct ItemDetailView: View {
                 Image(systemName: ItemGlyph.symbol(item.kind)).foregroundStyle(ItemGlyph.tint(item.kind))
                 // Verbatim: an interpolated number is formatted for the
                 // locale, which put a comma in a five-digit number.
-                Text(verbatim: "#\(item.num) · \(ItemGlyph.label(item.kind))").font(.caption).foregroundStyle(.secondary)
+                // The number on its own, selectable, so it can be copied.
+                HStack(spacing: 0) {
+                    Text(verbatim: "#\(item.num)").textSelection(.enabled)
+                    Text(verbatim: " · \(ItemGlyph.label(item.kind))")
+                }
+                .font(.caption).foregroundStyle(.matronSecondary)
                 Spacer()
                 statusPill
             }
             .padding(.trailing, fillsTitleBar ? titleBarReserve : 0)
-            if !model.context.isEmpty { contextBlock(model.context) }
+            if !model.context.isEmpty || showsIntegrationContext { contextBlock(model.context) }
             Text(item.title).font(ItemTypography.titleFont).textSelection(.enabled)
         }
     }
@@ -828,18 +898,18 @@ public struct ItemDetailView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
             Text(item.title).font(ItemTypography.titleFont).textSelection(.enabled)
-            if model.context.owner != nil || !item.links.isEmpty {
+            if model.context.owner != nil || !item.links.isEmpty || showsIntegrationContext {
                 ItemHeaderFlow(spacing: 14, lineSpacing: 4) {
                     contextRows(model.context, includesMission: false)
                     linkList
                 }
                 .font(.caption)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             }
             if let handover = model.context.handover {
                 ItemHandoverCaption(handover: handover)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .padding(.leading, contextIconWidth + 6)
             }
         }
@@ -853,7 +923,7 @@ public struct ItemDetailView: View {
             HStack(spacing: 6) {
                 Image(systemName: ItemGlyph.symbol(item.kind)).foregroundStyle(ItemGlyph.tint(item.kind))
                     .accessibilityLabel(ItemGlyph.label(item.kind))
-                Text(verbatim: "#\(item.num)").foregroundStyle(.secondary)
+                Text(verbatim: "#\(item.num)").foregroundStyle(.matronSecondary)
                 statusPill
             }
             .font(.footnote)
@@ -866,7 +936,7 @@ public struct ItemDetailView: View {
                     Image(systemName: MissionGlyph.symbol()).imageScale(.small)
                     Text(verbatim: mission.label)
                 }
-                .font(.caption2).foregroundStyle(.secondary)
+                .font(.caption2).foregroundStyle(.matronSecondary)
                 if let onOpenMission {
                     Button { onOpenMission(mission.num) } label: { line }
                         .buttonStyle(.plain)
@@ -891,6 +961,12 @@ public struct ItemDetailView: View {
     /// conversation that owns it (filed it) — one caption line each, each
     /// a way there. Answers "which conversation is this connected to?"
     /// without leaving the item.
+    /// Whether the header names the integration that filed the item, or
+    /// says the user's answer waits for an agent.
+    private var showsIntegrationContext: Bool {
+        item.integrationSource != nil || (item.pendingOwner && item.state == .open)
+    }
+
     private func contextBlock(_ context: ItemContext) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             contextRows(context)
@@ -900,7 +976,7 @@ public struct ItemDetailView: View {
             }
         }
         .font(.caption)
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.matronSecondary)
     }
 
     /// The mission row, then the owner row, for whichever stack holds them.
@@ -911,6 +987,22 @@ public struct ItemDetailView: View {
             contextRow(mission.label, systemImage: MissionGlyph.symbol(),
                        accessibility: "Mission: \(mission.label)", hint: "Opens the mission",
                        action: onOpenMission.map { open in { open(mission.num) } })
+        }
+        if let source = item.integrationSource {
+            // Who filed it: an outside system, never a box. Nothing to open.
+            HStack(spacing: 6) {
+                Image(systemName: IntegrationIdentities.symbol).imageScale(.small).frame(width: contextIconWidth)
+                Text(verbatim: source.fromLabel).lineLimit(1).truncationMode(.tail)
+            }
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("Filed by the integration \(source.displayName)")
+        }
+        if item.pendingOwner && item.state == .open {
+            HStack(spacing: 6) {
+                Image(systemName: "hourglass").imageScale(.small).frame(width: contextIconWidth)
+                Text(verbatim: ItemRow.pendingOwnerLabel).lineLimit(1)
+            }
+            .accessibilityElement(children: .combine)
         }
         if let owner = context.owner {
             contextRow(owner.label, systemImage: "bubble.left.and.bubble.right",
@@ -939,9 +1031,9 @@ public struct ItemDetailView: View {
                 .accessibilityLabel(accessibility)
                 .accessibilityHint(hint)
         } else {
-            // Nothing to open: drawn a step lighter, so it doesn't read as
-            // a link.
-            label.foregroundStyle(.tertiary)
+            // Nothing to open: no button, so no pointer or hint. The same
+            // ink as an openable one: a lighter one was under 2:1.
+            label.foregroundStyle(.matronSecondary)
                 .accessibilityElement(children: .ignore).accessibilityLabel(accessibility)
         }
     }
@@ -953,7 +1045,8 @@ public struct ItemDetailView: View {
     /// same author.
     private var bodyCard: some View {
         VStack(alignment: .leading, spacing: 6) {
-            authorCaption(name: item.filerName, conversation: nil, date: item.createdAt, tapped: false)
+            authorCaption(name: item.filerName, conversation: nil, date: item.createdAt, tapped: false,
+                          integration: item.integrationSource != nil)
             segmentedBody(item.body, attachments: item.attachments, selectionID: Self.bodySelectionID(for: item.id))
         }
         .itemCard(mine: item.isMine)
@@ -1083,17 +1176,26 @@ public struct ItemDetailView: View {
     /// otherwise it is plain text, a step lighter) and is the part that
     /// truncates in a narrow card; the name and the time always show.
     private func authorCaption(_ comment: TrackerComment, tapped: Bool = false) -> some View {
-        authorCaption(name: comment.authorName, conversation: comment.authorConversation, date: comment.createdAt, tapped: tapped)
+        authorCaption(name: comment.authorName, conversation: comment.authorConversation, date: comment.createdAt, tapped: tapped,
+                      integration: comment.integrationSource != nil)
     }
 
+    /// `integration`: an integration wrote it, so its name carries the plug
+    /// mark — it is neither the user nor one of their boxes.
     private func authorCaption(name: String, conversation: (id: String, title: String)?, date: Date,
-                               tapped: Bool) -> some View {
+                               tapped: Bool, integration: Bool = false) -> some View {
         HStack(spacing: 4) {
             if tapped {
                 Image(systemName: "hand.tap")
                     .font(ItemTypography.captionDetailFont)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .accessibilityLabel("Tapped")
+            }
+            if integration {
+                Image(systemName: IntegrationIdentities.symbol)
+                    .font(ItemTypography.captionDetailFont)
+                    .foregroundStyle(.matronSecondary)
+                    .accessibilityLabel("Integration")
             }
             Text(verbatim: name).font(ItemTypography.captionFont.weight(.semibold)).lineLimit(1).layoutPriority(2)
             if let conversation {
@@ -1101,17 +1203,17 @@ public struct ItemDetailView: View {
                     .lineLimit(1).truncationMode(.tail)
                 if model.openableConvoIDs.contains(conversation.id) {
                     Button { onOpenConversation(conversation.id) } label: {
-                        title.foregroundStyle(.secondary).contentShape(Rectangle())
+                        title.foregroundStyle(.matronSecondary).contentShape(Rectangle())
                     }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Conversation: \(conversation.title)")
                     .accessibilityHint("Opens the conversation")
                 } else {
-                    title.foregroundStyle(.tertiary)
+                    title.foregroundStyle(.matronSecondary)
                         .accessibilityLabel("Conversation: \(conversation.title), not on this device yet")
                 }
             }
-            Text("· \(relativeDate(date))").font(ItemTypography.captionDetailFont).foregroundStyle(.tertiary)
+            Text("· \(relativeDate(date))").font(ItemTypography.captionDetailFont).foregroundStyle(.matronSecondary)
                 .lineLimit(1).layoutPriority(1)
         }
     }
@@ -1173,7 +1275,7 @@ public struct ItemDetailView: View {
                 let answersBelow = onAction != nil && Self.showsActions(model.actions, isOpen: model.item.state == .open)
                 Text(Self.spawnCardMissingText(answersBelow: answersBelow))
                     .font(.subheadline)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
             .padding()
@@ -1201,16 +1303,16 @@ public struct ItemDetailView: View {
     @ViewBuilder
     private func attachmentView(_ a: TrackerAttachment) -> some View {
         if a.isImage {
-            ThreadImage(attachment: a, image: image, animation: animation, onTap: { onOpenAttachment(a) })
+            ThreadImage(attachment: a, image: image, animation: animation, expired: expired, onTap: { onOpenAttachment(a) })
         } else if a.isAudio {
             VStack(alignment: .leading, spacing: 4) {
                 Button { onOpenAttachment(a) } label: { Label("Voice note", systemImage: "waveform") }.buttonStyle(.plain)
                 if let transcript = a.transcript, !transcript.isEmpty {
-                    Text(transcript).font(.system(size: bodySize)).lineSpacing(ItemTypography.lineSpacing).foregroundStyle(.secondary)
+                    Text(transcript).font(.system(size: bodySize)).lineSpacing(ItemTypography.lineSpacing).foregroundStyle(.matronSecondary)
                 } else if a.transcriptionFailed {
-                    Text("Couldn’t transcribe — tap to listen").font(.subheadline).foregroundStyle(.tertiary).italic()
+                    Text("Couldn’t transcribe — tap to listen").font(.subheadline).foregroundStyle(.matronSecondary).italic()
                 } else {
-                    Text("Transcribing…").font(.subheadline).foregroundStyle(.tertiary).italic()
+                    Text("Transcribing…").font(.subheadline).foregroundStyle(.matronSecondary).italic()
                 }
             }
         } else {
@@ -1287,10 +1389,12 @@ public struct ItemDetailView: View {
             if let state = model.commentMultiSelects[c.id], !offered.isEmpty,
                let toggle = multiSelectActions.toggle, let send = multiSelectActions.send {
                 ItemMultiSelectList(state: state, isEnabled: !model.isBusy, identifierPrefix: "comment-multi-\(c.id)",
-                                    onToggle: { toggle(c.id, $0) }, onSend: { send(c.id) })
+                                    onToggle: { toggle(c.id, $0) }, onSend: { send(c.id) },
+                                    onSetAll: multiSelectActions.setAll.map { setAll in { setAll(c.id, $0) } })
             }
         } else if let onCommentAction, !offered.isEmpty {
-            ItemActionButtons(actions: offered, selected: model.selectedCommentActions[c.id], isEnabled: !model.isBusy,
+            ItemActionButtons(actions: offered, selected: model.selectedCommentActions[c.id],
+                              recommended: c.recommendedAction, reason: c.recommendedReason, isEnabled: !model.isBusy,
                               identifierPrefix: "comment-action-\(c.id)", onChoose: { label in onCommentAction(c.id, label) })
         }
     }
@@ -1351,7 +1455,7 @@ public struct ItemDetailView: View {
     /// a body it already renders separately.
     public static func statusLine(_ c: TrackerComment) -> String? {
         // Another person's close or reopen is named as theirs.
-        let who = c.personAttribution ?? (c.author == .user ? "You" : "Agent")
+        let who = c.integrationSource?.displayName ?? c.personAttribution ?? (c.author == .user ? "You" : "Agent")
         guard let to = c.statusTo else { return "\(who) updated the item" }
         if to.state == .closed {
             return "\(who) closed this" + (to.resolution.map { " as \(ItemGlyph.label($0).lowercased())" } ?? "")
@@ -1366,7 +1470,7 @@ public struct ItemDetailView: View {
     }
 
     private func statusLineText(_ line: String) -> some View {
-        Text(line).font(.caption).foregroundStyle(.secondary).frame(maxWidth: .infinity)
+        Text(line).font(.caption).foregroundStyle(.matronSecondary).frame(maxWidth: .infinity)
     }
 
     /// The gap between a status row's line and the note under it.
@@ -1627,6 +1731,8 @@ public enum ItemThreadRow: Hashable, Identifiable, Sendable {
     case meta
     case consent
     case body
+    /// The secret request card: Enter secret, or open the form in the browser.
+    case secret
     case actions
     case divider
     case comment(String)
@@ -1640,6 +1746,7 @@ public enum ItemThreadRow: Hashable, Identifiable, Sendable {
         case .meta: return "meta"
         case .consent: return "consent"
         case .body: return "body"
+        case .secret: return "secret"
         case .actions: return "actions"
         case .divider: return "divider"
         case .comment(let id): return "comment:" + id
@@ -1718,16 +1825,20 @@ private struct ThreadImage: View {
     let attachment: TrackerAttachment
     let image: (TrackerAttachment) -> Image?
     let animation: (TrackerAttachment) -> AnimatedImageSource?
+    let expired: (TrackerAttachment) -> Bool
     let onTap: () -> Void
 
     var body: some View {
         #if DEBUG
         let _ = ItemDetailViewProbe.imageBuilds += 1
         #endif
+        let size = ByteCountFormatter.string(fromByteCount: attachment.size, countStyle: .file)
         AttachmentImage(image: image(attachment), animation: animation(attachment),
                         filename: attachment.name,
-                        meta: ByteCountFormatter.string(fromByteCount: attachment.size, countStyle: .file),
-                        pixelSize: attachment.pixelSize, onTap: onTap)
+                        // A kept preview: the picture shows, small; say why
+                        // opening it shows no more.
+                        meta: attachment.hasKeptPreview && !expired(attachment) ? "\(size) · original deleted" : size,
+                        pixelSize: attachment.pixelSize, isExpired: expired(attachment), onTap: onTap)
     }
 }
 

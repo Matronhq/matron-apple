@@ -53,6 +53,28 @@ public extension Color {
         light: (11, 110, 125), dark: (110, 205, 220),
         iPhoneDark: MatronDarkSurface.accent)
 
+    /// Secondary ink for small text (a chat row's snippet and time, a nav
+    /// label, a usage reset time): matron-web's `--mj-color-text-secondary`.
+    /// The system's secondary label is black at 50% in light, under 4:1 on
+    /// every Matron surface; this keeps 4.5:1 on the sidebar, a selected
+    /// row, the cards and both bubbles, light and dark.
+    static let matronTextSecondary = adaptive(
+        light: (107, 101, 92), dark: (163, 158, 149),
+        iPhoneDark: MatronDarkSurface.secondaryLabel)     // #6b655c / #a39e95
+
+    /// Secondary ink on a selected row's grey fill, which is darker (light)
+    /// or lighter (dark) than the panel around it: matron-web's
+    /// `--mj-color-text-secondary-on-selected`.
+    static let matronTextSecondaryOnSelected = adaptive(
+        light: (96, 91, 83), dark: (174, 169, 162),
+        iPhoneDark: MatronDarkSurface.secondaryLabel)     // #605b53 / #aea9a2
+
+    /// Secondary ink on the user's own bubble (a time, a file size). On
+    /// iPhone in dark the secondary label is 4.2:1 on that blue; this is a
+    /// step lighter, 4.8:1.
+    static let matronTextSecondaryOnOwnBubble = adaptive(
+        light: (107, 101, 92), dark: (163, 158, 149), iPhoneDark: (176, 174, 179))
+
     /// A plain `List` row's background: the page colour, so rows sit flush
     /// with the header and section headers around them. A plain row with
     /// swipe actions otherwise draws the system's own cell colour, which
@@ -103,6 +125,19 @@ public struct MatronTimelineBackground: View {
 /// UIKit twins of the bubble palette for the UIKit chat timeline — the same
 /// components as the `Color` statics above (`TextMessageCellTests` pins it).
 public extension UIColor {
+    /// `Color.matronTextSecondary` for UIKit: the palette's ink in light,
+    /// the soft dark palette's secondary label in dark.
+    static let matronTextSecondary = matronAdaptive(
+        light: (107, 101, 92),
+        dark: (CGFloat(MatronDarkSurface.secondaryLabel.0), CGFloat(MatronDarkSurface.secondaryLabel.1),
+               CGFloat(MatronDarkSurface.secondaryLabel.2)))
+    /// Secondary text on the user's own bubble. Dark: a step lighter than
+    /// the secondary label, which is 4.2:1 on that blue; this is 4.7:1.
+    static let matronTextSecondaryOnOwnBubble = matronAdaptive(light: (107, 101, 92), dark: (176, 174, 179))
+    /// A chip's label, on the chip's own fill, which darkens (light) or
+    /// lightens (dark) the ground: on the user's own bubble the secondary
+    /// label was 4.3:1 and 3.4:1 there. This is 4.6:1 or more.
+    static let matronChipText = matronAdaptive(light: (96, 91, 83), dark: (192, 190, 195))
     static let matronBubbleBot = matronAdaptive(light: (255, 255, 255), dark: MatronDarkSurface.cardCG)
     static let matronBubbleMe = matronAdaptive(light: (196, 245, 251), dark: MatronDarkSurface.ownBubbleCG)
     /// `rgb(18,16,14 / 0.08)` — warm near-black at 8%.
@@ -117,3 +152,135 @@ public extension UIColor {
     }
 }
 #endif
+
+#if os(macOS)
+public extension NSColor {
+    /// `Color.matronTextSecondary` for AppKit drawing. One object, so
+    /// string caches keyed on the colour's identity hit.
+    /// Named, so its description is the same in every process (the
+    /// markdown fingerprint test prints it).
+    static let matronTextSecondary = named("matronTextSecondary", light: (107, 101, 92), dark: (163, 158, 149))
+    static let matronTextSecondaryOnSelected = named("matronTextSecondaryOnSelected",
+                                                     light: (96, 91, 83), dark: (174, 169, 162))
+    /// A chip's label, on the chip's own fill: that fill darkens (light)
+    /// or lightens (dark) the ground, most of all on the user's own bubble,
+    /// where the secondary ink was 4.0:1 and 3.4:1. This is 4.6:1 there.
+    static let matronChipText = named("matronChipText", light: (96, 91, 83), dark: (190, 186, 180))
+
+    private static func named(_ name: String, light: (CGFloat, CGFloat, CGFloat),
+                              dark: (CGFloat, CGFloat, CGFloat)) -> NSColor {
+        NSColor(name: name) { appearance in
+            let c = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+            return NSColor(srgbRed: c.0 / 255, green: c.1 / 255, blue: c.2 / 255, alpha: 1)
+        }
+    }
+
+    /// The system accent as text on a tint of itself (the selected nav
+    /// entry's label, the "New" badge): darkened in light and lightened in
+    /// dark until it reaches 4.5:1 there. The accent itself is about 3:1.
+    static let matronAccentOnTint = NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        var accent = MatronContrast.RGB(0, 122, 255)
+        appearance.performAsCurrentDrawingAppearance {
+            if let c = NSColor.controlAccentColor.usingColorSpace(.sRGB) {
+                accent = MatronContrast.RGB(Double(c.redComponent) * 255, Double(c.greenComponent) * 255,
+                                            Double(c.blueComponent) * 255)
+            }
+        }
+        let ink = MatronContrast.accentOnTint(accent: accent, isDark: isDark)
+        return NSColor(srgbRed: ink.r / 255, green: ink.g / 255, blue: ink.b / 255, alpha: 1)
+    }
+}
+
+public extension Color {
+    static let matronAccentOnTint = Color(nsColor: .matronAccentOnTint)
+}
+#endif
+
+/// Secondary text: `.foregroundStyle(.matronSecondary)` where the system's
+/// `.secondary` would go. It is `matronTextSecondary`, which keeps 4.5:1 on
+/// Matron's surfaces where the system colour in light (black at 50% on the
+/// Mac, a 60% grey on iPhone) is under 4:1. On a selected row's accent
+/// fill, or any other prominent background, it stays the system's style,
+/// which turns light there; in the user's own bubble it is the own-bubble
+/// ink.
+public struct MatronSecondaryStyle: ShapeStyle {
+    public init() {}
+
+    public func resolve(in environment: EnvironmentValues) -> some ShapeStyle {
+        if environment.backgroundProminence == .increased {
+            return AnyShapeStyle(HierarchicalShapeStyle.secondary)
+        }
+        if environment.matronOnOwnBubble {
+            return AnyShapeStyle(Color.matronTextSecondaryOnOwnBubble)
+        }
+        return AnyShapeStyle(Color.matronTextSecondary)
+    }
+}
+
+public extension EnvironmentValues {
+    /// True inside the user's own message bubble, whose blue leaves the
+    /// secondary ink less room than the other surfaces: `matronSecondary`
+    /// resolves to `matronTextSecondaryOnOwnBubble` there.
+    @Entry var matronOnOwnBubble: Bool = false
+}
+
+public extension ShapeStyle where Self == MatronSecondaryStyle {
+    static var matronSecondary: MatronSecondaryStyle { MatronSecondaryStyle() }
+}
+
+public extension Color {
+    /// `matronSecondary` as a `Color`, for the places that need one (a
+    /// ternary with another colour). It cannot follow a prominent
+    /// background: prefer the style.
+    static var matronSecondaryLabel: Color { .matronTextSecondary }
+}
+
+/// WCAG contrast maths for the palette's computed inks, in 0–255 sRGB.
+public enum MatronContrast {
+    public struct RGB: Equatable, Sendable {
+        public var r, g, b: Double
+        public init(_ r: Double, _ g: Double, _ b: Double) { self.r = r; self.g = g; self.b = b }
+
+        func mixed(with other: RGB, _ t: Double) -> RGB {
+            RGB(r + (other.r - r) * t, g + (other.g - g) * t, b + (other.b - b) * t)
+        }
+    }
+
+    /// The surface an accent tint sits on: a selected sidebar row, the
+    /// surface there that leaves the ink the least room in each appearance.
+    static let tintGroundLight = RGB(236, 235, 230)   // #ecebe6
+    static let tintGroundDark = RGB(49, 47, 45)       // #312f2d
+    /// The strongest tint the apps draw behind accent text.
+    static let tintOpacity = 0.18
+    /// A little over the 4.5:1 minimum: the real ground is a material, not
+    /// exactly the colours above.
+    static let target = 4.7
+
+    public static func luminance(_ c: RGB) -> Double {
+        func linear(_ v: Double) -> Double {
+            let s = v / 255
+            return s <= 0.03928 ? s / 12.92 : pow((s + 0.055) / 1.055, 2.4)
+        }
+        return 0.2126 * linear(c.r) + 0.7152 * linear(c.g) + 0.0722 * linear(c.b)
+    }
+
+    public static func ratio(_ a: RGB, _ b: RGB) -> Double {
+        let (la, lb) = (luminance(a), luminance(b))
+        return (max(la, lb) + 0.05) / (min(la, lb) + 0.05)
+    }
+
+    /// `accent` moved towards black (light) or white (dark), no further
+    /// than it takes to read at `target` on its own tint.
+    public static func accentOnTint(accent: RGB, isDark: Bool) -> RGB {
+        let ground = (isDark ? tintGroundDark : tintGroundLight)
+        let tint = ground.mixed(with: accent, tintOpacity)
+        let end = isDark ? RGB(255, 255, 255) : RGB(0, 0, 0)
+        var ink = accent
+        for step in 0...20 {
+            ink = accent.mixed(with: end, Double(step) / 20)
+            if ratio(ink, tint) >= target { break }
+        }
+        return ink
+    }
+}

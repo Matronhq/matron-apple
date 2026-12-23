@@ -64,6 +64,37 @@ final class ItemReplyComposerTests: XCTestCase {
         window.isHidden = true
     }
 
+    func test_startingANote_replacesTheReplyField() async throws {
+        let composer = ItemCommentComposer(draft: .constant("A draft"), isBusy: false,
+                                           onSubmit: {}, onAttach: {}, onVoiceNote: {})
+            .environment(\.itemCommentField, ItemDetailHost.replyField(stagingInto: FakeStager()))
+        let hosting = UIHostingController(rootView: composer.environment(\.itemCommentRecording, nil))
+        let window = UIWindow(frame: CGRect(x: 0, y: 0, width: 390, height: 200))
+        window.rootViewController = hosting
+        window.isHidden = false
+        defer { window.isHidden = true }
+        window.layoutIfNeeded()
+        hosting.view.layoutIfNeeded()
+        for _ in 0..<50 {
+            if firstTextView(in: hosting.view) != nil { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        let field = try XCTUnwrap(firstTextView(in: hosting.view))
+
+        // SwiftUI may keep a removed UIKit text view alive for a moment, so
+        // check that the field the composer showed has left the window.
+        let recording = ItemCommentRecording(start: nil, onCancel: {}, microphone: AnyView(EmptyView()))
+        hosting.rootView = composer.environment(\.itemCommentRecording, recording)
+        hosting.view.setNeedsLayout()
+        hosting.view.layoutIfNeeded()
+        for _ in 0..<150 {
+            if field.window == nil || !field.isDescendant(of: hosting.view) { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertTrue(field.window == nil || !field.isDescendant(of: hosting.view),
+                      "the recording bar replaces the reply field")
+    }
+
     /// Review, PR #274: an item opened over a chat is pushed while the chat
     /// composer's field is still in the window. The item field's paste
     /// install must not take the chat field's delegate — after popping

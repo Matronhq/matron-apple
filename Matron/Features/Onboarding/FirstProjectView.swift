@@ -1,5 +1,6 @@
 import SwiftUI
 import MatronModels
+import MatronDesignSystem
 import MatronViewModels
 
 struct FirstProjectView: View {
@@ -19,7 +20,7 @@ struct FirstProjectView: View {
                 Section {
                     Text("Make something with Matron").font(.title2.bold())
                     Text("Connect Claude, give it a useful first project, then open what it makes.")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                     Text("Step \(model.step) of 3").font(.subheadline.weight(.semibold))
                         .accessibilityIdentifier("firstProject.step")
                     ProgressView(value: Double(model.step), total: 3)
@@ -45,7 +46,7 @@ struct FirstProjectView: View {
             }
             .safeAreaInset(edge: .bottom) {
                 Text("You can return here from Settings → Get started.")
-                    .font(.footnote).foregroundStyle(.secondary)
+                    .font(.footnote).foregroundStyle(.matronSecondary)
                     .frame(maxWidth: .infinity).padding().background(.bar)
             }
             .task(id: scenePhase) {
@@ -140,7 +141,7 @@ struct FirstProjectView: View {
             TextField("Describe what you want", text: Binding(get: { model.progress.brief }, set: { model.setBrief($0) }), axis: .vertical)
                 .lineLimit(3...8).accessibilityIdentifier("firstProject.brief")
             Text("Claude will do the work on your server, using your Claude allowance. You can keep talking to it as it works.")
-                .font(.footnote).foregroundStyle(.secondary)
+                .font(.footnote).foregroundStyle(.matronSecondary)
             Button { Task { await model.startProject() } } label: {
                 if model.busy { ProgressView("Starting your project…") } else { Text("Start my project") }
             }.disabled(!model.canStart).accessibilityIdentifier("firstProject.start")

@@ -39,8 +39,8 @@ final class ApprovalKeysScreenModelTests: XCTestCase {
         XCTAssertFalse(model.canAskAnotherDevice, "no device has a key to approve with")
         XCTAssertFalse(model.canAttach)
         XCTAssertNil(model.fingerprint)
-        XCTAssertEqual(model.summary, "Not set up")
-        XCTAssertFalse(model.needsAttention)
+        XCTAssertEqual(model.summary, "Set up to open secrets with Face ID")
+        XCTAssertTrue(model.needsAttention, "the Settings row invites the user to set a key up")
         XCTAssertTrue(model.rows.isEmpty)
     }
 
@@ -51,6 +51,7 @@ final class ApprovalKeysScreenModelTests: XCTestCase {
         XCTAssertTrue(model.canSetUp)
         XCTAssertTrue(model.canAskAnotherDevice)
         XCTAssertTrue(model.needsAttention)
+        XCTAssertEqual(model.summary, "Add a key to this device")
         XCTAssertEqual(model.rows.first?.detail.hasPrefix("Approved from another device · "), true)
     }
 

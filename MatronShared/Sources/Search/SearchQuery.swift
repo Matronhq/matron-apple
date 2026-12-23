@@ -107,12 +107,24 @@ public enum SearchSnippet {
     /// Total characters of body shown.
     static let windowLength = 160
 
+    /// `text` with every `<mark>` and `</mark>` removed, repeated until none
+    /// is left: removing one can join the pieces of another
+    /// (`<ma<mark>rk>`).
+    static func withoutMarks(_ text: String) -> String {
+        var current = text
+        while true {
+            let next = current.replacingOccurrences(of: "<mark>", with: "")
+                .replacingOccurrences(of: "</mark>", with: "")
+            if next == current { return current }
+            current = next
+        }
+    }
+
     public static func make(body: String, query: SearchQuery) -> String {
         // One line: a preview row has no use for the message's line breaks.
         // And no markup of its own — a message that quotes `<mark>` (this
         // code being discussed in a chat) must not be read as a highlight.
-        let flat = body.replacingOccurrences(of: "<mark>", with: "")
-            .replacingOccurrences(of: "</mark>", with: "")
+        let flat = withoutMarks(body)
             .split(whereSeparator: \.isWhitespace).joined(separator: " ")
         let whole = flat[...]
         let needles = needles(for: query)

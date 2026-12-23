@@ -47,7 +47,7 @@ public struct GlobalSearchView: View {
     private var field: some View {
         HStack(spacing: 6) {
             Image(systemName: "magnifyingglass")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             TextField(Self.placeholder, text: $text)
                 .textFieldStyle(.plain)
                 .focused($fieldFocused)
@@ -57,7 +57,7 @@ public struct GlobalSearchView: View {
             if !text.isEmpty {
                 Button { text = "" } label: { Image(systemName: "xmark.circle.fill") }
                     .buttonStyle(.plain)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .accessibilityLabel("Clear")
             }
         }
@@ -148,18 +148,18 @@ public struct GlobalSearchView: View {
     private var statusSection: some View {
         switch page.status {
         case .failed:
-            Section { Text(Self.failedMessage).foregroundStyle(.secondary) }
+            Section { Text(Self.failedMessage).foregroundStyle(.matronSecondary) }
         case .searching:
             Section {
                 HStack(spacing: 8) {
                     ProgressView().controlSize(.small)
                     Text("Searching…")
                 }
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             }
         case .done, .empty:
             if page.isEmptyResult {
-                Section { Text("Nothing matches “\(page.query)”.").foregroundStyle(.secondary) }
+                Section { Text("Nothing matches “\(page.query)”.").foregroundStyle(.matronSecondary) }
             }
         }
     }
@@ -179,19 +179,19 @@ public struct GlobalSearchView: View {
         Button { action?() } label: {
             HStack(alignment: .top, spacing: 10) {
                 Image(systemName: icon)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                     .frame(width: 20)
                 VStack(alignment: .leading, spacing: 2) {
                     title.lineLimit(2)
                     if let detail {
-                        detail.font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                        detail.font(.caption).foregroundStyle(.matronSecondary).lineLimit(2)
                     }
                 }
                 Spacer(minLength: 0)
                 if let why {
                     Text(why)
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         .padding(.horizontal, 6)
                         .padding(.vertical, 1)
                         .background(Capsule().fill(Color.secondary.opacity(0.12)))

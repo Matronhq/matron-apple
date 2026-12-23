@@ -349,6 +349,22 @@ final class ItemThreadNativeTests: XCTestCase {
         XCTAssertEqual(view.scrollViewForTesting.contentOffset.x, 0, "another table starts at its leading edge")
     }
 
+    /// A row scrolled under the navigation bar must not blur: none of the
+    /// timeline's inner scroll views draws a scroll edge effect.
+    func test_innerScrollViews_drawNoScrollEdgeEffect() throws {
+        guard #available(iOS 26.0, *) else { throw XCTSkip("scroll edge effects arrived in iOS 26") }
+        let textView = UITextView()
+        TimelineTextViewFactory.configure(textView)
+        let table = ItemTableView(frame: CGRect(x: 0, y: 0, width: 200, height: 80))
+        let codeScrollViews = CodeBlockSegmentView(frame: .zero).subviews.compactMap { $0 as? UIScrollView }
+        XCTAssertFalse(codeScrollViews.isEmpty, "precondition: a code block scrolls sideways")
+        for view in [textView, table.scrollViewForTesting] + codeScrollViews {
+            for effect in [view.topEdgeEffect, view.bottomEdgeEffect, view.leftEdgeEffect, view.rightEdgeEffect] {
+                XCTAssertTrue(effect.isHidden, "\(type(of: view)) draws no scroll edge effect")
+            }
+        }
+    }
+
     func test_voiceOverReadsATableARowAtATime_andStopsOnEachLink() throws {
         let view = ItemTableView(frame: CGRect(x: 0, y: 0, width: 320, height: 120))
         let layout = try table("| Name | Where |\n|---|---|\n| Queue | see [the notes](https://example.com/notes) and [the plan](https://example.com/plan) |\n| Cache | none |")

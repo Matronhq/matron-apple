@@ -54,7 +54,7 @@ public struct TimelineWeekView<Footer: View>: View {
                 VStack(alignment: .leading, spacing: TimelinePage.sectionSpacing) {
                     top
                     if TimelineFormat.movedNothing(week) {
-                        Text(TimelineFormat.nothingMoved).font(TimelinePage.ledeFont).foregroundStyle(.secondary)
+                        Text(TimelineFormat.nothingMoved).font(TimelinePage.ledeFont).foregroundStyle(.matronSecondary)
                             .accessibilityIdentifier("timeline.week.empty")
                     }
                     let stories = TimelineFormat.cards(week, extras: extras)
@@ -81,7 +81,7 @@ public struct TimelineWeekView<Footer: View>: View {
         if titleInBar {
             HStack(alignment: .center, spacing: 12) {
                 if let dates = TimelineFormat.pageDates(week, now: now) {
-                    Text(dates).font(TimelinePage.datesFont).foregroundStyle(.secondary).lineLimit(1)
+                    Text(dates).font(TimelinePage.datesFont).foregroundStyle(.matronSecondary).lineLimit(1)
                 }
                 Spacer(minLength: 12)
                 if !TimelineFormat.movedNothing(week) { layoutSwitch(iconsOnly: true) }
@@ -108,7 +108,7 @@ public struct TimelineWeekView<Footer: View>: View {
             Text(TimelineFormat.pageTitle(week, now: now)).font(TimelinePage.titleFont)
                 .accessibilityAddTraits(.isHeader)
             if let dates = TimelineFormat.pageDates(week, now: now) {
-                Text(dates).font(TimelinePage.datesFont).foregroundStyle(.secondary).lineLimit(1)
+                Text(dates).font(TimelinePage.datesFont).foregroundStyle(.matronSecondary).lineLimit(1)
             }
         }
     }
@@ -189,7 +189,7 @@ public struct TimelineWeekView<Footer: View>: View {
             case .more, .loading:
                 HStack(spacing: 10) {
                     ProgressView().controlSize(.small)
-                    Text(TimelineFormat.loadingMoreProjects).font(TimelinePage.lineFont).foregroundStyle(.secondary)
+                    Text(TimelineFormat.loadingMoreProjects).font(TimelinePage.lineFont).foregroundStyle(.matronSecondary)
                 }
                 .frame(maxWidth: .infinity, alignment: .center)
                 .padding(.vertical, 8)
@@ -205,7 +205,7 @@ public struct TimelineWeekView<Footer: View>: View {
                 }
             case .failed:
                 HStack(spacing: 12) {
-                    Text(TimelineFormat.moreProjectsFailed).font(TimelinePage.lineFont).foregroundStyle(.secondary)
+                    Text(TimelineFormat.moreProjectsFailed).font(TimelinePage.lineFont).foregroundStyle(.matronSecondary)
                     Button(TimelineFormat.retry, action: onLoadMore)
                         .accessibilityIdentifier("timeline.week.retry")
                 }
@@ -223,7 +223,7 @@ public struct TimelineWeekView<Footer: View>: View {
             VStack(alignment: .leading, spacing: 10) {
                 Button { showsAlso.toggle() } label: {
                     Text(line + TimelineFormat.opensMark).font(TimelinePage.lineFont)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(line)

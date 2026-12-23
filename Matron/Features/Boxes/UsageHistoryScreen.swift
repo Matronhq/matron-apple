@@ -27,7 +27,7 @@ struct UsageHistoryScreen: View {
                 if let error = viewModel.errorMessage {
                     Text(error)
                         .font(.callout)
-                        .foregroundStyle(viewModel.history == nil ? Color.secondary : Color.red)
+                        .foregroundStyle(viewModel.history == nil ? Color.matronSecondaryLabel : Color.red)
                         .padding(.horizontal, 4)
                 }
                 ForEach(table.rows) { row in
@@ -37,7 +37,7 @@ struct UsageHistoryScreen: View {
                     Group {
                         if viewModel.hasLoaded {
                             Text("No usage history yet. A week shows here once it has reset.")
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.matronSecondary)
                                 .multilineTextAlignment(.center)
                         } else {
                             ProgressView()
@@ -47,7 +47,7 @@ struct UsageHistoryScreen: View {
                 } else if !table.rows.isEmpty {
                     Text("Blue is the share of each week's allowance left unused when it reset. The dashed bar is the week in progress.")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         .padding(.horizontal, 4)
                 }
             }
@@ -66,7 +66,7 @@ struct UsageHistoryScreen: View {
             HStack(alignment: .top, spacing: 8) {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(row.title).font(.subheadline.weight(.semibold)).lineLimit(1).truncationMode(.middle)
-                    Text(row.subtitle).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    Text(row.subtitle).font(.caption).foregroundStyle(.matronSecondary).lineLimit(1)
                 }
                 Spacer(minLength: 4)
                 VStack(alignment: .trailing, spacing: 0) {
@@ -75,7 +75,7 @@ struct UsageHistoryScreen: View {
                         .monospacedDigit()
                     Text(row.latest == nil ? "no finished week" : "unused last week")
                         .font(.caption2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
             }
             UsageHistoryBars(row: row)
@@ -91,7 +91,7 @@ struct UsageHistoryScreen: View {
                 Text("now")
             }
             .font(.caption2)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)

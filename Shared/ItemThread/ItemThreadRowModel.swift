@@ -229,7 +229,12 @@ enum ItemThreadContentBuilder {
         case .actions:
             hasher.combine(model.actions)
             hasher.combine(model.selectedAction)
+            hasher.combine(item.recommendedAction)
+            hasher.combine(item.recommendedReason)
             hasher.combine(model.multiSelect)
+        case .secret:
+            hasher.combine(item.links)
+            hasher.combine(item.state)
         case .body, .divider:
             break
         case .comment(let id):

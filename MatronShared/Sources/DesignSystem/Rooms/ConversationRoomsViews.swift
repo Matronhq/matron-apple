@@ -30,7 +30,7 @@ public struct RoomsChipLabel: View {
             Text(verbatim: label)
                 .lineLimit(1)
                 .font(.caption.weight(.medium))
-                .foregroundStyle(Color.secondary)
+                .foregroundStyle(.matronSecondary)
                 .padding(.horizontal, 8).padding(.vertical, 3)
                 .background(Color.accentColor.opacity(0.10), in: Capsule())
                 .accessibilityLabel(ConversationRoomsFormat.accessibilityLabel(count: count))

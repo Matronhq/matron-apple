@@ -22,12 +22,26 @@ public struct JournalVoiceSender: VoiceSending {
     let uploadMedia: @Sendable (Data, String) async throws -> String
     let mediaTranscript: @Sendable (String, Int) async throws -> String?
     let sendOp: @Sendable (ClientOp) async throws -> Void
-    let enqueueComment: @Sendable (_ itemID: String, _ body: String, _ attachments: [TrackerAttachment], _ action: String?) async -> Void
+    /// Queues a comment on the item outbox and drains it. `false` when the
+    /// comment was not queued (signed out, or the outbox write failed).
+    let enqueueComment: @Sendable (_ itemID: String, _ body: String, _ attachments: [TrackerAttachment], _ action: String?) async -> Bool
+
+    /// A voice note to an item that never reached the outbox: the caller
+    /// keeps the recording rather than treating it as sent.
+    public enum SendError: LocalizedError, Equatable {
+        case notQueued
+
+        public var errorDescription: String? {
+            switch self {
+            case .notQueued: return "The note couldn't be saved to send."
+            }
+        }
+    }
 
     init(uploadMedia: @escaping @Sendable (Data, String) async throws -> String,
          mediaTranscript: @escaping @Sendable (String, Int) async throws -> String?,
          sendOp: @escaping @Sendable (ClientOp) async throws -> Void,
-         enqueueComment: @escaping @Sendable (String, String, [TrackerAttachment], String?) async -> Void) {
+         enqueueComment: @escaping @Sendable (String, String, [TrackerAttachment], String?) async -> Bool) {
         self.uploadMedia = uploadMedia
         self.mediaTranscript = mediaTranscript
         self.sendOp = sendOp
@@ -40,8 +54,18 @@ public struct JournalVoiceSender: VoiceSending {
             mediaTranscript: { ref, wait in try await api.mediaTranscript(blobRef: ref, waitSeconds: wait) },
             sendOp: { op in try await engine.sendOp(op) },
             enqueueComment: { itemID, body, attachments, action in
-                await items.enqueueComment(itemID: itemID, localID: UUID().uuidString, body: body,
-                                           attachments: attachments, action: action)
+                guard action == nil else {
+                    await items.enqueueComment(itemID: itemID, localID: UUID().uuidString, body: body,
+                                               attachments: attachments, action: action)
+                    return true
+                }
+                // As `ItemDetailViewModel.sendVoiceNote`: a comment that
+                // didn't reach the outbox is reported, so the recording is
+                // kept for Retry instead of deleted as sent.
+                guard await items.queueComment(itemID: itemID, localID: UUID().uuidString, body: body,
+                                               attachments: attachments) else { return false }
+                await items.drainOutbox()
+                return true
             })
     }
 
@@ -61,12 +85,12 @@ public struct JournalVoiceSender: VoiceSending {
                                         localID: UUID().uuidString))
         case .item(let itemID):
             let note = TrackerAttachment(blobRef: blobRef, mime: Self.mimeType, name: Self.filename, size: Int64(size))
-            await enqueueComment(itemID, "", [note], nil)
+            guard await enqueueComment(itemID, "", [note], nil) else { throw SendError.notQueued }
         }
     }
 
     public func sendItemAction(itemID: String, label: String) async {
-        await enqueueComment(itemID, label, [], label)
+        _ = await enqueueComment(itemID, label, [], label)
     }
 
     public func sendPromptReply(convoID: String, seq: Int64, choice: String?, text: String?) async throws {

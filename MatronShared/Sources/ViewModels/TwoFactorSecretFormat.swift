@@ -10,4 +10,11 @@ public enum TwoFactorSecretFormat {
             return String(secret[from..<to])
         }.joined(separator: " ")
     }
+
+    /// The link "Open in authenticator" opens: the setup's `otpauth:` URI,
+    /// or nil when the journal sent anything else.
+    public static func authenticatorURL(_ uri: String) -> URL? {
+        guard let url = URL(string: uri), url.scheme?.lowercased() == "otpauth" else { return nil }
+        return url
+    }
 }

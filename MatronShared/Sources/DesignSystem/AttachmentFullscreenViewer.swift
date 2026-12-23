@@ -23,6 +23,10 @@ import UIKit
 public struct AttachmentFullscreenViewer: View {
     private let gallery: ImageGallery
     private let onDismiss: () -> Void
+    /// Set when the pictures can be taken away from here (attachments
+    /// waiting in a composer): the viewer then shows a Remove button, which
+    /// calls this with the showing entry and closes the viewer.
+    private let onRemove: ((ImageGallery.Entry) -> Void)?
 
     @State private var index: Int
     /// Resolved images keyed by entry id. Seeded with the tapped image.
@@ -53,8 +57,10 @@ public struct AttachmentFullscreenViewer: View {
     @State private var shareFile: ShareFile?
     #endif
 
-    public init(gallery: ImageGallery, onDismiss: @escaping () -> Void) {
+    public init(gallery: ImageGallery, onRemove: ((ImageGallery.Entry) -> Void)? = nil,
+                onDismiss: @escaping () -> Void) {
         self.gallery = gallery
+        self.onRemove = onRemove
         self.onDismiss = onDismiss
         _index = State(initialValue: gallery.startIndex)
         var seeded: [String: ViewerImage] = [:]
@@ -124,7 +130,7 @@ public struct AttachmentFullscreenViewer: View {
     /// Download is offered once the image is showing, for any entry the
     /// gallery can fetch the original of.
     private var canDownload: Bool {
-        guard gallery.fetchOriginal != nil, current.url != nil, !current.expired else { return false }
+        guard gallery.fetchOriginal != nil, current.url != nil, !current.expired, !current.previewOnly else { return false }
         if case .image = slot { return true }
         return false
     }
@@ -214,6 +220,12 @@ public struct AttachmentFullscreenViewer: View {
     }
     #endif
 
+    /// Remove (when offered): hands the showing entry back and closes.
+    private func removeCurrent() {
+        onRemove?(current)
+        onDismiss()
+    }
+
     private func step(_ delta: Int) {
         guard let next = ImageGalleryNavigation.step(index, by: delta, count: entries.count)
         else { return }
@@ -258,7 +270,8 @@ public struct AttachmentFullscreenViewer: View {
     private func ensureLoaded(_ i: Int, retryingFailed: Bool, isCurrent: Bool) async {
         guard entries.indices.contains(i) else { return }
         let entry = entries[i]
-        guard let url = entry.url, !entry.expired, loaded[entry.id] == nil else { return }
+        // A stand-in (the thread's small copy) still wants its original.
+        guard let url = entry.url, !entry.expired, loaded[entry.id]?.isPreview != false else { return }
         if failed.contains(entry.id) {
             guard retryingFailed else { return }
             failed.remove(entry.id)
@@ -277,7 +290,7 @@ public struct AttachmentFullscreenViewer: View {
                 try? await Task.sleep(for: .milliseconds(50))
             }
         }
-        guard loaded[entry.id] == nil, inFlight[entry.id]?.isCancelled != false,
+        guard loaded[entry.id]?.isPreview != false, inFlight[entry.id]?.isCancelled != false,
               !Task.isCancelled else { return }
         let load = gallery.load
         let fetch = Task { @MainActor in await load(url) }
@@ -291,7 +304,9 @@ public struct AttachmentFullscreenViewer: View {
         if inFlight[entry.id] == fetch { inFlight[entry.id] = nil }
         if let result {
             loaded[entry.id] = result
-        } else if !fetch.isCancelled {
+        } else if !fetch.isCancelled, loaded[entry.id] == nil {
+            // A stand-in already showing stays: the small copy beats
+            // "unavailable" when only the original could not be fetched.
             failed.insert(entry.id)
         }
     }
@@ -317,6 +332,7 @@ public struct AttachmentFullscreenViewer: View {
             onStep: { step($0) },
             onDownload: { download() },
             onCopy: { copyImage() },
+            onRemove: onRemove == nil ? nil : { removeCurrent() },
             onDismiss: onDismiss
         )
         // Hardware-keyboard arrows (iPad) — same hidden-button routing
@@ -444,6 +460,13 @@ public struct AttachmentFullscreenViewer: View {
                 .disabled(!canDownload || isDownloading)
                 .help("Download the original file (⌘S)")
                 .accessibilityLabel("Download image")
+            }
+            if onRemove != nil {
+                Button(role: .destructive) { removeCurrent() } label: {
+                    Label("Remove", systemImage: "trash")
+                }
+                .help("Remove this attachment")
+                .accessibilityLabel("Remove attachment")
             }
             Button("Done") { onDismiss() }
                 .keyboardShortcut(.cancelAction)
@@ -574,7 +597,7 @@ private struct UnavailableImagePlaceholder: View {
             Text("Image unavailable")
                 .font(.callout)
         }
-        .foregroundStyle(.secondary)
+        .foregroundStyle(.matronSecondary)
         .accessibilityElement(children: .combine)
     }
 }
@@ -794,6 +817,8 @@ private struct FullscreenImageBody: View {
     let onStep: (Int) -> Void
     let onDownload: () -> Void
     let onCopy: () -> Void
+    /// Non-nil shows a Remove button (see `AttachmentFullscreenViewer`).
+    var onRemove: (() -> Void)? = nil
     let onDismiss: () -> Void
 
     /// Live values, updated continuously during a gesture.
@@ -885,7 +910,19 @@ private struct FullscreenImageBody: View {
             .accessibilityLabel("Close image preview")
         }
         .overlay(alignment: .topLeading) {
-            if canDownload {
+            if let onRemove {
+                Button(role: .destructive, action: onRemove) {
+                    ZStack {
+                        Circle().fill(.black.opacity(0.4))
+                        Image(systemName: "trash")
+                            .font(.system(size: 15, weight: .semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .frame(width: 30, height: 30)
+                    .padding()
+                }
+                .accessibilityLabel("Remove attachment")
+            } else if canDownload {
                 Button(action: onDownload) {
                     ZStack {
                         Circle().fill(.black.opacity(0.4))

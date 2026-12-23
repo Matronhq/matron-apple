@@ -32,13 +32,16 @@ final class ApprovalRenderHarness: XCTestCase {
     /// Draws `screen` full-screen, with `sheet` presented over it when
     /// given, and writes what the window shows.
     private func write(_ screen: some View, sheet: UIViewController? = nil, _ name: String, to directory: URL,
-                       dark: Bool = false) throws {
+                       dark: Bool = false, heightScale: CGFloat = 1) throws {
         // A window outside a scene renders black, whatever it holds.
         let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
         let window = UIWindow(windowScene: scene)
         self.window?.isHidden = true
         self.window = window
-        window.frame = scene.screen.bounds
+        // A long screen is drawn in a taller window, so the whole page
+        // shows in one picture.
+        window.frame = CGRect(origin: .zero, size: CGSize(width: scene.screen.bounds.width,
+                                                          height: scene.screen.bounds.height * heightScale))
         window.overrideUserInterfaceStyle = dark ? .dark : .light
         let root = UIHostingController(rootView: screen)
         window.rootViewController = root
@@ -71,12 +74,21 @@ final class ApprovalRenderHarness: XCTestCase {
         // Settings ▸ Approval keys, in each state.
         let scenes: [(String, ApprovalFixtures.Scene)] = [
             ("keys-not-set-up", .notSetUp), ("keys-ready", .ready), ("keys-waiting", .waiting), ("keys-reattach", .needsAttach),
+            ("keys-passkeys", .passkeys),
         ]
         var ready: ApprovalKeysScreenModel?
         for (name, scene) in scenes {
             let model = await ApprovalFixtures.screenModel(scene, thisDevice: device, method: method)
             if scene == .ready { ready = model }
-            try write(NavigationStack { ApprovalKeysScreen(model: model) }, name, to: directory)
+            try write(NavigationStack { ApprovalKeysScreen(model: model) }, name, to: directory,
+                      heightScale: scene == .passkeys ? 2.3 : 1)
+        }
+        // The passkeys scene's confirm sheets, worded by the approval
+        // centre itself.
+        let passkeys = await ApprovalFixtures.screenModel(.passkeys, thisDevice: device, method: method)
+        for (name, confirm) in await ApprovalFixtures.passkeyConfirmModels(passkeys) {
+            let sheet = ApprovalPromptPresenter.sheetController(ApprovalConfirmView(model: confirm, onConfirm: {}, onCancel: {}))
+            try write(NavigationStack { ApprovalKeysScreen(model: passkeys) }, sheet: sheet, name, to: directory)
         }
         let readyModel = try XCTUnwrap(ready)
         try write(NavigationStack { ApprovalKeysScreen(model: readyModel) }, "keys-ready", to: directory, dark: true)

@@ -130,7 +130,7 @@ struct SignInView: View {
         Label {
             VStack(alignment: .leading, spacing: 4) {
                 Text(title)
-                Text(detail).font(.footnote).foregroundStyle(.secondary)
+                Text(detail).font(.footnote).foregroundStyle(.matronSecondary)
             }
             .padding(.vertical, 4)
         } icon: {
@@ -302,18 +302,18 @@ struct SignInView: View {
                         .frame(width: 220, height: 220)
                     Text("Scan this with a phone that's signed in to Matron")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
             case .connecting(let host):
                 VStack(spacing: 12) {
                     ProgressView()
                     Text("Connecting to \(host)…")
                         .font(.footnote)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
             case .error(let message):
                 VStack(spacing: 8) {
-                    Text(message).font(.footnote).foregroundStyle(.secondary)
+                    Text(message).font(.footnote).foregroundStyle(.matronSecondary)
                     Button("Retry") { rendezvousAttempt += 1 }
                 }
             }
@@ -335,7 +335,7 @@ struct SignInView: View {
                     if case .connecting(let host) = rendezvousViewModel.phase {
                         Text("Signing in to \(host) — approve the request on your signed-in device.")
                             .font(.footnote)
-                            .foregroundStyle(.secondary)
+                            .foregroundStyle(.matronSecondary)
                     }
                 }
             }
@@ -371,7 +371,7 @@ struct SignInProgressView: View {
                 .accessibilityIdentifier("signin.finishing")
             Text("Getting your chats ready.")
                 .font(.callout)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color(uiColor: .systemGroupedBackground))

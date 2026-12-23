@@ -81,7 +81,7 @@ public struct MarkdownPreviewView: View {
     private var header: some View {
         HStack(spacing: 12) {
             Image(systemName: "doc.text")
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .accessibilityHidden(true)
             Text(name)
                 .font(.headline)
@@ -116,8 +116,19 @@ public struct MarkdownPreviewView: View {
             .disabled(document == nil)
             .help("Save the file")
             Button(action: onClose) {
+                #if os(macOS)
+                // The round ✕ every Mac side panel closes with.
+                Image(systemName: "xmark")
+                    .font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, height: 24)
+                    .background(Circle().fill(Color.secondary.opacity(0.15)))
+                    .contentShape(Circle())
+                #else
                 Label("Close", systemImage: "xmark")
+                #endif
             }
+            .accessibilityLabel("Close")
             // Esc closes the panel on the Mac — unless another view in the
             // window has bound it (the chat's search bar).
             .keyboardShortcut(closesOnEscape ? .cancelAction : nil)
@@ -189,10 +200,10 @@ public struct MarkdownPreviewView: View {
         VStack(spacing: 12) {
             Image(systemName: failure == .expired ? "doc.badge.clock" : "exclamationmark.triangle")
                 .font(.largeTitle)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             Text(Self.message(for: failure))
                 .multilineTextAlignment(.center)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             HStack(spacing: 12) {
                 if failure == .unavailable {
                     Button("Retry", action: onRetry)

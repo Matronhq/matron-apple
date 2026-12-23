@@ -15,20 +15,30 @@ actor FakeApprovalKeysAPI: ApprovalKeysProviding {
     var attached: [SignedApproval] = []
     var approvedRequests: [(id: String, approval: SignedApproval)] = []
     var revoked: [(keyID: String, approval: SignedApproval?)] = []
+    var attachRequests: [ApprovalKeyAttachRequestDTO] = []
+    var approvedAttaches: [(id: String, approval: SignedApproval)] = []
+    var confirmed: [(keyID: String, approval: SignedApproval)] = []
     var enrolError: Error?
     var keysError: Error?
+    /// The next reads that fail once each, as a dropped connection would.
+    var failingReads = 0
     /// The device the calling app is signed in as.
     var callerDeviceID: Int64 = 3
 
     func set(keys: [ApprovalKeyDTO]) { self.keys = keys }
     func set(requests: [ApprovalKeyRequestDTO]) { self.requests = requests }
+    func set(attachRequests: [ApprovalKeyAttachRequestDTO]) { self.attachRequests = attachRequests }
+    func add(key: ApprovalKeyDTO) { keys.append(key) }
     func set(enabled: Bool) { self.enabled = enabled; journal = enabled ? "journal.example" : nil }
     func set(enrolError: Error?) { self.enrolError = enrolError }
     func set(keysError: Error?) { self.keysError = keysError }
+    func failNextRead() { failingReads += 1 }
 
     func approvalKeys() async throws -> ApprovalKeysState {
         if let keysError { throw keysError }
-        return ApprovalKeysState(enabled: enabled, journal: journal, keys: keys, requests: requests)
+        if failingReads > 0 { failingReads -= 1; throw URLError(.timedOut) }
+        return ApprovalKeysState(enabled: enabled, journal: journal, keys: keys, requests: requests,
+                                 attachRequests: attachRequests, kinds: [.enclave, .passkey])
     }
 
     func approvalNonce() async throws -> ApprovalNonce {
@@ -77,6 +87,16 @@ actor FakeApprovalKeysAPI: ApprovalKeysProviding {
                                  enrolledVia: $0.enrolledVia, createdAt: $0.createdAt, revokedAt: Date())
                 : $0
         }
+    }
+
+    func approveAttachRequest(id: String, approval: SignedApproval) async throws -> ApprovalKeyDTO? {
+        approvedAttaches.append((id, approval))
+        attachRequests.removeAll { $0.id == id }
+        return nil
+    }
+
+    func confirmApprovalKey(keyID: String, approval: SignedApproval) async throws {
+        confirmed.append((keyID, approval))
     }
 
     func attachApprovalKey(approval: SignedApproval) async throws -> ApprovalKeyDTO {
@@ -149,6 +169,29 @@ final class ApprovalCenterTests: XCTestCase {
 
     private func statement(_ approval: SignedApproval) throws -> [String: Any] {
         try XCTUnwrap(JSONSerialization.jsonObject(with: Data(approval.statement.utf8)) as? [String: Any])
+    }
+
+    // MARK: Subjects that can't be shown as signed
+
+    func test_subjectWithABidiOverride_isRefusedBeforeTheSheet() async throws {
+        try await giveDeviceAKey()
+        let tricky = ApprovalRequest(kind: .account, subject: ["op": "drop_table", "table": "orders\u{202E}stset"],
+                                     headline: "Drop a table")
+        do {
+            _ = try await sign(tricky)
+            XCTFail("expected a refusal")
+        } catch ApprovalError.subjectMismatch {
+            XCTAssertNil(center.prompt)
+        }
+    }
+
+    func test_subjectOverTheJournalsLimits_isRefusedBeforeTheSheet() async throws {
+        try await giveDeviceAKey()
+        let long = ApprovalRequest(kind: .account, subject: ["op": String(repeating: "x", count: 500)], headline: "Long")
+        do {
+            _ = try await sign(long)
+            XCTFail("expected a refusal")
+        } catch ApprovalError.subjectMismatch {}
     }
 
     // MARK: When nothing is signed
@@ -388,6 +431,220 @@ final class ApprovalCenterTests: XCTestCase {
         XCTAssertEqual(approved.first?.id, "kr_1")
         XCTAssertEqual(try statement(approved[0].approval)["subject"] as? [String: String],
                        ["op": "enrol_key", "key_id": newKeyID])
+    }
+
+    // MARK: Passkeys
+
+    private let passkeyID = String(repeating: "ef", count: 32)
+    private let credentialHash = String(repeating: "0a", count: 32)
+    private let browser = ApprovalKeyDevice(id: 21, name: "Chrome", platform: "web",
+                                            signedInAt: Date(timeIntervalSince1970: 1_790_000_000))
+
+    private var passkeySubject: ApprovalSubject {
+        ["op": "enrol_key", "key_id": passkeyID, "kind": "passkey", "rp_id": "chat.example",
+         "origin": "https://chat.example", "credential_id_sha256": credentialHash, "name": "Work laptop",
+         "synced": "true"]
+    }
+
+    private func passkeyRequest(subject: ApprovalSubject?) -> ApprovalKeyRequestDTO {
+        ApprovalKeyRequestDTO(id: "kr_p", keyID: passkeyID, name: "Work laptop", kind: .passkey, device: browser,
+                              subject: subject, origin: "https://chat.example", rpID: "chat.example", synced: true)
+    }
+
+    /// Starts `work`, waits for the confirm sheet and confirms it.
+    private func confirming(_ work: @escaping @MainActor () async throws -> Void) async throws -> ApprovalRequest {
+        let center = self.center!
+        let task = Task { try await work() }
+        while center.prompt == nil { try await Task.sleep(nanoseconds: 2_000_000) }
+        let shown = try XCTUnwrap(center.prompt?.request)
+        center.confirm()
+        try await task.value
+        return shown
+    }
+
+    func test_approvePasskeyRequest_signsThePublishedSubject_andShowsTheAskingDevice() async throws {
+        try await giveDeviceAKey()
+        await api.set(requests: [passkeyRequest(subject: passkeySubject)])
+        await center.refresh()
+        let request = try XCTUnwrap(center.state?.requests.first)
+        let center = self.center!
+        let shown = try await confirming { try await center.approve(request) }
+        XCTAssertEqual(shown.subject, passkeySubject)
+        let detail = try XCTUnwrap(shown.detail)
+        XCTAssertTrue(detail.contains("Chrome · Web browser · signed in"), detail)
+        XCTAssertTrue(detail.contains("https://chat.example"), detail)
+        XCTAssertTrue(detail.contains("synced passkey") || detail.contains("A synced passkey"), detail)
+        XCTAssertTrue(detail.contains(String(passkeyID.prefix(8))), detail)
+        let approved = await api.approvedRequests
+        XCTAssertEqual(try statement(approved[0].approval)["subject"] as? [String: String], passkeySubject)
+    }
+
+    func test_passkeyRequestWhoseSubjectSaysSomethingElse_isRefusedBeforeTheSheet() async throws {
+        try await giveDeviceAKey()
+        var forged = [String: ApprovalSubject]()
+        forged["another key"] = passkeySubject.merging(["key_id": String(repeating: "12", count: 32)]) { $1 }
+        forged["another origin"] = passkeySubject.merging(["origin": "https://evil.example"]) { $1 }
+        forged["rp id not the origin's host"] = passkeySubject.merging(["rp_id": "example"]) { $1 }
+        forged["another name"] = passkeySubject.merging(["name": "Phone"]) { $1 }
+        forged["synced, where the card says so"] = passkeySubject.merging(["synced": "false"]) { $1 }
+        forged["no synced member"] = passkeySubject.filter { $0.key != "synced" }
+        forged["an extra member"] = passkeySubject.merging(["extra": "1"]) { $1 }
+        forged["an enclave kind"] = passkeySubject.merging(["kind": "enclave"]) { $1 }
+        forged["a short form"] = ["op": "enrol_key", "key_id": passkeyID]
+        forged["a credential hash that is not one"] = passkeySubject.merging(["credential_id_sha256": "x"]) { $1 }
+        for (label, subject) in forged {
+            await api.set(requests: [passkeyRequest(subject: subject)])
+            await center.refresh()
+            let request = try XCTUnwrap(center.state?.requests.first)
+            do {
+                try await center.approve(request)
+                XCTFail("\(label): signed")
+            } catch ApprovalError.subjectMismatch {
+                XCTAssertNil(center.prompt, label)
+            }
+        }
+        // And none published at all.
+        await api.set(requests: [passkeyRequest(subject: nil)])
+        await center.refresh()
+        do {
+            try await center.approve(XCTUnwrap(center.state?.requests.first))
+            XCTFail("signed with no subject")
+        } catch ApprovalError.subjectMismatch {}
+        let approved = await api.approvedRequests
+        XCTAssertTrue(approved.isEmpty)
+    }
+
+    func test_enclaveRequest_withAPublishedSubjectThatDiffers_isRefused() async throws {
+        try await giveDeviceAKey()
+        let newKeyID = String(repeating: "cd", count: 32)
+        await api.set(requests: [ApprovalKeyRequestDTO(id: "kr_1", keyID: newKeyID, name: "Mac", device: browser,
+                                                       subject: ["op": "enrol_key", "key_id": passkeyID])])
+        await center.refresh()
+        do {
+            try await center.approve(XCTUnwrap(center.state?.requests.first))
+            XCTFail("signed")
+        } catch ApprovalError.subjectMismatch {}
+    }
+
+    func test_approveAttachRequest_signsAttachKeyForTheDevice() async throws {
+        try await giveDeviceAKey()
+        await api.add(key: ApprovalKeyDTO(keyID: passkeyID, name: "Work laptop", deviceID: nil, kind: .passkey,
+                                          origin: "https://chat.example", rpID: "chat.example"))
+        let subject: ApprovalSubject = ["op": "attach_key", "key_id": passkeyID, "device": "21"]
+        await api.set(attachRequests: [ApprovalKeyAttachRequestDTO(id: "ar_1", keyID: passkeyID, name: "Work laptop",
+                                                                   origin: "https://chat.example", device: browser,
+                                                                   subject: subject)])
+        await center.refresh()
+        let request = try XCTUnwrap(center.state?.attachRequests.first)
+        let center = self.center!
+        let shown = try await confirming { try await center.approveAttach(request) }
+        XCTAssertEqual(shown.subject, subject)
+        XCTAssertTrue(shown.detail?.contains("Chrome · Web browser") ?? false)
+        let approved = await api.approvedAttaches
+        XCTAssertEqual(approved.first?.id, "ar_1")
+        XCTAssertEqual(try statement(approved[0].approval)["subject"] as? [String: String], subject)
+        XCTAssertEqual(try statement(approved[0].approval)["type"] as? String, "account")
+    }
+
+    func test_attachRequestForAnotherDeviceOrKey_isRefused() async throws {
+        try await giveDeviceAKey()
+        await api.add(key: ApprovalKeyDTO(keyID: passkeyID, name: "Work laptop", deviceID: nil, kind: .passkey))
+        for subject: ApprovalSubject in [["op": "attach_key", "key_id": passkeyID, "device": "22"],
+                                         ["op": "attach_key", "key_id": passkeyID],
+                                         ["op": "enrol_key", "key_id": passkeyID, "device": "21"]] {
+            await api.set(attachRequests: [ApprovalKeyAttachRequestDTO(id: "ar_1", keyID: passkeyID, name: "Work laptop",
+                                                                       device: browser, subject: subject)])
+            await center.refresh()
+            do {
+                try await center.approveAttach(XCTUnwrap(center.state?.attachRequests.first))
+                XCTFail("signed \(subject)")
+            } catch ApprovalError.subjectMismatch {}
+        }
+        // An attach request for an app key (never a passkey) is refused too.
+        let stored = try XCTUnwrap(store.load())
+        await api.set(attachRequests: [ApprovalKeyAttachRequestDTO(
+            id: "ar_2", keyID: stored.keyID, name: "iPhone", device: browser,
+            subject: ["op": "attach_key", "key_id": stored.keyID, "device": "21"])])
+        await center.refresh()
+        do {
+            try await center.approveAttach(XCTUnwrap(center.state?.attachRequests.first))
+            XCTFail("signed an app key's move")
+        } catch ApprovalError.subjectMismatch {}
+        let approved = await api.approvedAttaches
+        XCTAssertTrue(approved.isEmpty)
+    }
+
+    func test_confirmSuspendedPasskey_signsConfirmKey() async throws {
+        try await giveDeviceAKey()
+        await api.add(key: ApprovalKeyDTO(keyID: passkeyID, name: "Work laptop", deviceID: 21, kind: .passkey,
+                                          suspendedAt: Date()))
+        await center.refresh()
+        let key = try XCTUnwrap(center.state?.key(passkeyID))
+        let center = self.center!
+        let shown = try await confirming { try await center.confirmPasskey(key) }
+        XCTAssertEqual(shown.subject, ["op": "confirm_key", "key_id": passkeyID])
+        let confirmed = await api.confirmed
+        XCTAssertEqual(confirmed.first?.keyID, passkeyID)
+    }
+
+    func test_removingTheLastAppKey_namesThePasskeysThatGoWithIt() async throws {
+        let stored = try await giveDeviceAKey()
+        await api.set(keys: [ApprovalKeyDTO(keyID: stored.keyID, publicKey: ApprovalKeyEncoding.base64URL(stored.publicKey),
+                                            name: "alice's iPhone", deviceID: 3, revokesPasskeys: [passkeyID]),
+                             ApprovalKeyDTO(keyID: passkeyID, name: "Work laptop", deviceID: 21, kind: .passkey)])
+        await center.refresh()
+        let key = try XCTUnwrap(center.state?.key(stored.keyID))
+        XCTAssertEqual(center.passkeysRemoved(with: key).map(\.name), ["Work laptop"])
+        let center = self.center!
+        let shown = try await confirming { try await center.revoke(key) }
+        XCTAssertTrue(shown.detail?.contains("Work laptop (\(passkeyID.prefix(8)))") ?? false, shown.detail ?? "")
+    }
+
+    func test_passkeysRemovedWith_readsTheLatestState_notTheCopyGiven() async throws {
+        let stored = try await giveDeviceAKey()
+        await center.refresh()
+        let before = try XCTUnwrap(center.state?.key(stored.keyID))
+        XCTAssertTrue(center.passkeysRemoved(with: before).isEmpty)
+        // Another app key went meanwhile: this one is now the last.
+        await api.set(keys: [ApprovalKeyDTO(keyID: stored.keyID, publicKey: ApprovalKeyEncoding.base64URL(stored.publicKey),
+                                            name: "alice's iPhone", deviceID: 3, revokesPasskeys: [passkeyID]),
+                             ApprovalKeyDTO(keyID: passkeyID, name: "Work laptop", deviceID: 21, kind: .passkey)])
+        await center.refresh()
+        XCTAssertEqual(center.passkeysRemoved(with: before).map(\.name), ["Work laptop"])
+        let center = self.center!
+        let shown = try await confirming { try await center.revoke(before) }
+        XCTAssertTrue(shown.detail?.contains("Work laptop") ?? false)
+    }
+
+    func test_removeWarning_comesFromTheReadItIsSignedAgainst() async throws {
+        let stored = try await giveDeviceAKey()
+        await center.refresh()
+        let before = try XCTUnwrap(center.state?.key(stored.keyID))
+        // This key became the last app key, and the next read fails: no
+        // sheet may be shown that leaves out the passkeys going with it.
+        await api.set(keys: [ApprovalKeyDTO(keyID: stored.keyID, publicKey: ApprovalKeyEncoding.base64URL(stored.publicKey),
+                                            name: "alice's iPhone", deviceID: 3, revokesPasskeys: [passkeyID]),
+                             ApprovalKeyDTO(keyID: passkeyID, name: "Work laptop", deviceID: 21, kind: .passkey)])
+        await api.failNextRead()
+        let center = self.center!
+        let task = Task { try await center.revoke(before) }
+        var finished = false
+        Task { _ = try? await task.value; finished = true }
+        while center.prompt == nil && !finished { try await Task.sleep(nanoseconds: 2_000_000) }
+        if let shown = center.prompt?.request {
+            XCTAssertTrue(shown.detail?.contains("Work laptop") ?? false, shown.detail ?? "")
+            center.cancel()
+        }
+        _ = try? await task.value
+        let revoked = await api.revoked
+        XCTAssertTrue(revoked.isEmpty)
+    }
+
+    func test_aPasskeyAlone_neverCountsAsTheAccountHavingAKey() async throws {
+        await api.set(keys: [ApprovalKeyDTO(keyID: passkeyID, name: "Work laptop", deviceID: 21, kind: .passkey)])
+        await center.refresh()
+        XCTAssertFalse(center.accountHasKey)
+        XCTAssertEqual(center.status, .noAccountKey)
     }
 
     func test_removeThisDevicesKey_signsRevoke_andDeletesIt() async throws {

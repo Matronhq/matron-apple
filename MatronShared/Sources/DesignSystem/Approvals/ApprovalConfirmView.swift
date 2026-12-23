@@ -32,6 +32,9 @@ public struct ApprovalConfirmView: View {
         public var fingerprint: String
         /// This device's key is re-attached first: the system asks twice.
         public var attachesFirst: Bool
+        /// The sheet confirms an agent's own step-up question, not a
+        /// request the journal raised: labelled as such above the headline.
+        public var isAgentQuestion: Bool
         public var isSigning: Bool
         public var error: String?
 
@@ -44,10 +47,11 @@ public struct ApprovalConfirmView: View {
 
         public init(reference: String? = nil, headline: String, button: String? = nil, detail: String? = nil,
                     box: String? = nil, subject: [Line], method: String, fingerprint: String,
-                    attachesFirst: Bool = false, isSigning: Bool = false, error: String? = nil) {
+                    attachesFirst: Bool = false, isAgentQuestion: Bool = false, isSigning: Bool = false,
+                    error: String? = nil) {
             self.reference = reference; self.headline = headline; self.button = button; self.detail = detail
             self.box = box; self.subject = subject; self.method = method; self.fingerprint = fingerprint
-            self.attachesFirst = attachesFirst; self.isSigning = isSigning; self.error = error
+            self.attachesFirst = attachesFirst; self.isAgentQuestion = isAgentQuestion; self.isSigning = isSigning; self.error = error
         }
     }
 
@@ -62,6 +66,8 @@ public struct ApprovalConfirmView: View {
     }
 
     public static let title = "Approve with your key"
+    public static let agentQuestionTitle = "An agent's question"
+    public static let agentQuestionNote = "An agent asked you to confirm this. It is not a Matron approval request."
 
     public var body: some View {
         VStack(spacing: 0) {
@@ -92,12 +98,13 @@ public struct ApprovalConfirmView: View {
         VStack(alignment: .leading, spacing: 8) {
             Label(Self.title, systemImage: "lock.shield")
                 .font(.subheadline.weight(.semibold))
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
+            if model.isAgentQuestion { agentQuestionBanner }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 if let reference = model.reference {
                     Text(reference)
                         .font(.title3.monospacedDigit())
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
                 Text(model.headline)
                     .font(.title3.weight(.semibold))
@@ -106,7 +113,7 @@ public struct ApprovalConfirmView: View {
             if let button = model.button {
                 HStack(spacing: 6) {
                     Text("Button")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                     Text(button)
                         .fontWeight(.semibold)
                         .padding(.horizontal, 10)
@@ -118,6 +125,23 @@ public struct ApprovalConfirmView: View {
                 .accessibilityIdentifier("approval.button")
             }
         }
+    }
+
+    private var agentQuestionBanner: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Label(Self.agentQuestionTitle, systemImage: "person.crop.circle.badge.questionmark")
+                .font(.subheadline.weight(.semibold))
+                .foregroundStyle(.orange)
+            Text(Self.agentQuestionNote)
+                .font(.footnote)
+                .foregroundStyle(.matronSecondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(10)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.orange.opacity(0.12), in: RoundedRectangle(cornerRadius: 10))
+        .accessibilityElement(children: .combine)
+        .accessibilityIdentifier("approval.agentQuestion")
     }
 
     /// `text` with a break allowed after every character of a long unbroken
@@ -178,7 +202,7 @@ public struct ApprovalConfirmView: View {
             if model.subject.isEmpty {
                 Text("Nothing beyond the item and the button above.")
                     .font(.callout)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             } else {
                 VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(model.subject.enumerated()), id: \.element.id) { index, line in
@@ -186,10 +210,10 @@ public struct ApprovalConfirmView: View {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(verbatim: Self.breakable(line.key))
                                 .font(.caption.monospaced())
-                                .foregroundStyle(.secondary)
+                                .foregroundStyle(.matronSecondary)
                             Text(verbatim: line.value.isEmpty ? "(empty)" : Self.breakable(line.value))
                                 .font(.callout.monospaced())
-                                .foregroundStyle(line.value.isEmpty ? .secondary : .primary)
+                                .foregroundStyle(line.value.isEmpty ? AnyShapeStyle(.matronSecondary) : AnyShapeStyle(.primary))
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                         .contextMenu { copyMenu(line.value) }
@@ -206,12 +230,12 @@ public struct ApprovalConfirmView: View {
             if let box = model.box {
                 Text("Sent to \(box), which checks the signature against the keys pinned on it.")
                     .font(.footnote)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             }
         }
     }
 
-    private func note(_ text: String, systemImage: String, tint: Color = .secondary) -> some View {
+    private func note(_ text: String, systemImage: String, tint: Color = .matronSecondaryLabel) -> some View {
         Label {
             Text(text).fixedSize(horizontal: false, vertical: true)
         } icon: {
@@ -245,7 +269,7 @@ public struct ApprovalConfirmView: View {
             HStack {
                 Text("Signed by this device's key \(model.fingerprint)")
                     .font(.footnote.monospacedDigit())
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                 Spacer()
                 Button("Cancel", role: .cancel, action: onCancel)
                     .keyboardShortcut(.cancelAction)

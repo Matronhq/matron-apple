@@ -17,6 +17,9 @@ public enum VoiceCaptureEvent: Equatable, Sendable {
 @MainActor
 public protocol VoiceCapturing: AnyObject {
     var events: AsyncStream<VoiceCaptureEvent> { get }
+    /// Asks for the microphone (the system prompt, the first time).
+    /// `false`: refused. Called before every `start`, and not timed.
+    func requestPermission() async -> Bool
     func start(_ mode: VoiceModeEngine.CaptureMode) async throws
     /// Monitor becomes record, keeping the rolling half second.
     func promote()

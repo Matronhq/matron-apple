@@ -158,7 +158,14 @@ struct MacComposerView: View {
             voiceNotes.ownerDisappeared(voiceComposerID)
             voiceBus?.release(voiceComposerID)
         }
-        .onAppear { voiceNotes.ownerAppeared(voiceComposerID, kind: voiceTarget.kind) }
+        .onAppear {
+            voiceNotes.ownerAppeared(voiceComposerID, kind: voiceTarget.kind)
+            // Back on screen in a window it already knows, with its state
+            // intact (a split view can take it out and put it back): its
+            // `onDisappear` let go of the hotkey, and the window accessor
+            // below only claims for a new window. Claim again here.
+            if let hostWindow { claimOnMount(in: hostWindow) }
+        }
         // Claimed once the window is known, and only if that window is key
         // (or nothing holds the bus): a composer remounting in a background
         // window must not steal the key window's claim.
@@ -169,9 +176,7 @@ struct MacComposerView: View {
         .background(WindowAccessor { window in
             guard let window, window !== hostWindow else { return }
             hostWindow = window
-            let anotherComposerFocused = Self.chatComposerHasCaret(in: window) && !inputFocused
-            voiceBus?.claimIfKey(voiceComposerID, isKey: window.isKeyWindow && !anotherComposerFocused,
-                                 window: ObjectIdentifier(window))
+            claimOnMount(in: window)
         })
         // With File → New Window, several composers share the bus; the
         // one whose window is key is the one a press should land in.
@@ -209,6 +214,16 @@ struct MacComposerView: View {
         }
     }
 
+    /// Takes the voice hotkey when this composer arrives in `window`, if
+    /// that window is key and no other composer in it has the caret, or
+    /// if nobody holds the hotkey. A composer arriving in a background
+    /// window never takes the key window's claim.
+    private func claimOnMount(in window: NSWindow) {
+        let anotherComposerFocused = Self.chatComposerHasCaret(in: window) && !inputFocused
+        voiceBus?.claimIfKey(voiceComposerID, isKey: window.isKeyWindow && !anotherComposerFocused,
+                             window: ObjectIdentifier(window))
+    }
+
     /// Whether a CHAT composer's text view has the caret in `window`. The
     /// voice hotkey follows the chat composer being typed in; a tracker
     /// reply field (the same `ComposerTextView` class, no voice-bus
@@ -223,6 +238,16 @@ struct MacComposerView: View {
     /// `mediaAvailable`, mirroring iOS `ComposerView`.
     private var composerBar: some View {
         VStack(spacing: 0) {
+            // Reply with a quote: the quotes this message will open with.
+            QuoteChipTray(quotes: viewModel.quotes, lineLimit: 2) { viewModel.removeQuote($0) }
+            if let notice = viewModel.quoteNotice {
+                Text(notice)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 12)
+                    .padding(.top, 4)
+            }
             // Above the input, so what's about to be sent sits next to the
             // words being written about it. Same shared tray as iOS.
             AttachmentTray(attachments: viewModel.stagedAttachments) { id in
@@ -244,7 +269,7 @@ struct MacComposerView: View {
                 } label: {
                     Image(systemName: "plus.circle")
                         .font(.title2)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         // Same fixed container as the trailing accessories
                         // so both sides of the input carry identical
                         // gutters — horizontal padding here made the left
@@ -327,7 +352,12 @@ struct MacComposerView: View {
                         voiceBus?.claim(voiceComposerID, window: (hostWindow ?? window).map(ObjectIdentifier.init))
                     }
                 },
-                isChatComposer: true
+                isChatComposer: true,
+                // Esc drops the newest quote chip, when there is one.
+                onCancel: { viewModel.removeLastQuote() },
+                // A Reply puts the caret here, ready for the answer.
+                wantsFocus: viewModel.wantsFieldFocus,
+                onFocusTaken: { viewModel.fieldFocusTaken() }
             )
                 // Any user edit exits history navigation. The VM guards
                 // its own recall writes so this doesn't fire falsely.
@@ -346,7 +376,7 @@ struct MacComposerView: View {
                 } label: {
                     Image(systemName: "mic")
                         .font(.title3)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                         .frame(
                             width: Self.trailingAccessoryWidth,
                             height: Self.singleLineInputHeight
@@ -367,7 +397,7 @@ struct MacComposerView: View {
             } label: {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.title)
-                    .foregroundStyle(isSendable ? Color.accentColor : Color.secondary)
+                    .foregroundStyle(isSendable ? Color.accentColor : Color.matronSecondaryLabel)
                     // Same one-line-tall container as the plus so
                     // the arrow centres against a single-line input.
                     .frame(
@@ -419,20 +449,20 @@ struct MacComposerView: View {
                         .foregroundStyle(.primary)
                 } else {
                     Text("Starting microphone…")
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
                 microphoneMenu
             }
             Spacer()
             Button("Cancel") { voiceNotes.cancel() }
                 .buttonStyle(.plain)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             Button {
                 stopRecordingAndSend()
             } label: {
                 Image(systemName: "arrow.up.circle.fill")
                     .font(.title)
-                    .foregroundStyle(start == nil ? Color.secondary : Color.accentColor)
+                    .foregroundStyle(start == nil ? Color.matronSecondaryLabel : Color.accentColor)
                     .frame(height: Self.singleLineInputHeight)
             }
             .buttonStyle(.plain)

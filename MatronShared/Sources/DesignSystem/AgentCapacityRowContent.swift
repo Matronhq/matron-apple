@@ -37,7 +37,7 @@ public struct AgentCapacityRowContent: View {
                 if let sessions = Self.sessionsLine(capacity, freshness: freshness) {
                     Text(sessions)
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
                 ForEach(capacity.limitLines) { line in
                     limitRow(line)
@@ -47,13 +47,13 @@ public struct AgentCapacityRowContent: View {
                 if let age = freshness.ageText(now: fixedNow ?? Date()) {
                     Text(age)
                         .font(.caption2)
-                        .foregroundStyle(.tertiary)
+                        .foregroundStyle(.matronSecondary)
                 }
             }
         } else if pending {
             Text("Checking…")
                 .font(.caption)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.matronSecondary)
         }
     }
 
@@ -88,7 +88,7 @@ public struct AgentCapacityRowContent: View {
         let expired = BoxCapacity.hasReset(line.resetsAt, now: now)
         return HStack(spacing: 4) {
             Text(line.label)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
             Text("\(line.percent)%")
                 .fontWeight(.medium)
                 .monospacedDigit()
@@ -96,7 +96,7 @@ public struct AgentCapacityRowContent: View {
                                                       freshness: freshness).shapeStyle)
             if let reset {
                 Text("· \(reset)")
-                    .foregroundStyle(.tertiary)
+                    .foregroundStyle(Color.matronTextSecondary)
             }
         }
         .font(.caption)

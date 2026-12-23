@@ -15,7 +15,7 @@ struct MacNewChatDefaultsSection: View {
         Section {
             if store.isSupported == false {
                 Text(NewChatDefaults.unsupportedText)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
             } else {
                 ForEach(NewChatDefaults.Key.allCases, id: \.self) { key in
                     row(key)
@@ -27,7 +27,7 @@ struct MacNewChatDefaultsSection: View {
             if store.isSupported != false {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(NewChatDefaults.helpText)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                     if let error = store.errorMessage {
                         Text(error).foregroundStyle(.red)
                     }

@@ -31,6 +31,9 @@ struct MacCoordinatorPageChrome {
     /// The Coordinator chat while its column is on screen; `nil` hides
     /// Your requests (a jump would land off screen).
     var requestsChatVM: ChatViewModel?
+    /// The user's journal settings, beside `requestsChatVM`: the display
+    /// mode sets where the page's chat starts, Quiet or Everything.
+    var userSettings: UserSettingsStore? = nil
 
     /// What the header draws from this; closures aren't comparable.
     struct DrawnState: Equatable {
@@ -38,12 +41,14 @@ struct MacCoordinatorPageChrome {
         var canGoBack: Bool
         var canGoForward: Bool
         var requestsChat: ObjectIdentifier?
+        var userSettings: ObjectIdentifier?
 
         init(_ chrome: MacCoordinatorPageChrome?) {
             present = chrome != nil
             canGoBack = chrome?.navigation.canGoBack ?? false
             canGoForward = chrome?.navigation.canGoForward ?? false
             requestsChat = chrome?.requestsChatVM.map(ObjectIdentifier.init)
+            userSettings = chrome?.userSettings.map(ObjectIdentifier.init)
         }
     }
 }
@@ -184,7 +189,7 @@ struct MacChatHeaderBar: View {
                     // no view model while Tasks or a sub-chat replace the
                     // column.
                     if let chatVM = page?.requestsChatVM {
-                        MacCoordinatorRequestsCapsule(chatVM: chatVM)
+                        MacCoordinatorRequestsCapsule(chatVM: chatVM, userSettings: page?.userSettings)
                     }
                     toolbar.buttonsItem
                     toolbar.subagentsCapsule
@@ -241,12 +246,19 @@ struct MacCoordinatorPageHeaderCluster: View {
     }
 }
 
-/// Your requests on the Coordinator page: the user's own
-/// messages in the Coordinator chat; a pick jumps the page's transcript to
-/// it.
+/// Your requests on the Coordinator page: the user's own messages in the
+/// Coordinator chat, each with its answers. The capsule also starts the
+/// page's chat where the display mode says
+/// (`UserSettingsStore.coordinatorStartsQuiet`): the quiet view in Quiet,
+/// which shows the user's messages, the replies to them and the cards that
+/// need them and folds the rest (`ChatViewModel.quietView`); everything in
+/// Standard and Developer.
 struct MacCoordinatorRequestsCapsule: View {
     let chatVM: ChatViewModel
+    var userSettings: UserSettingsStore? = nil
     @State private var showingRequests = false
+
+    private var startsQuiet: Bool { userSettings?.coordinatorStartsQuiet ?? true }
 
     var body: some View {
         Button { showingRequests = true } label: { Image(systemName: "clock.arrow.circlepath") }
@@ -259,12 +271,24 @@ struct MacCoordinatorRequestsCapsule: View {
             .padding(.horizontal, 12)
             .frame(height: MacChatToolbar.clusterHeight)
             .modifier(MacChatHeaderGlass())
+            // Keyed to the chat: a Coordinator switched while the page is
+            // up starts the same way. A jump that needs a folded row shows
+            // everything until the display mode changes.
+            .task(id: ObjectIdentifier(chatVM)) {
+                chatVM.startQuietView(startsQuiet, revision: userSettings?.displayModeRevision ?? 0)
+            }
+            .onChange(of: userSettings?.displayModeRevision ?? 0) { _, revision in
+                chatVM.startQuietView(startsQuiet, revision: revision)
+            }
+            // The same chat may also be open as an ordinary chat, which
+            // shows everything; the page sets it again when it comes back.
+            .onDisappear { chatVM.quietView = false }
     }
 }
 
 /// The Your requests popover: the user's own messages in the Coordinator
-/// chat, newest first. A pick closes the popover and jumps the transcript
-/// to that message.
+/// chat, newest first. A pick shows that request's answers; Show in chat
+/// closes the popover and jumps the transcript to the message.
 struct MacCoordinatorRequestsPopover: View {
     let chatVM: ChatViewModel
     let onDone: () -> Void
@@ -272,18 +296,17 @@ struct MacCoordinatorRequestsPopover: View {
     @State private var requests: [OwnMessageSummary]?
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("Your requests")
-                .font(.headline)
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-            Divider()
-            OwnRequestsList(requests: requests) { request in
+        OwnRequestsBrowser(
+            requests: requests,
+            loadAnswers: { await chatVM.answers(to: $0) },
+            onShowInChat: { request in
                 onDone()
                 Task { await chatVM.jumpToMessage(seq: request.seq) }
-            }
-        }
-        .frame(width: 340, height: 420)
+            })
+        // A Coordinator switched while the popover is open drops any open
+        // request: its seq means nothing in the new chat.
+        .id(ObjectIdentifier(chatVM))
+        .frame(width: 380, height: 480)
         // Keyed to the chat: a Coordinator switched while the popover is
         // open must not keep the old chat's list, whose seqs would jump
         // the new transcript somewhere unrelated.

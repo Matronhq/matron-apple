@@ -12,7 +12,7 @@ public struct CoordinatorNotice: View {
     public var body: some View {
         Label(marker.text, systemImage: "person.crop.circle.badge.checkmark")
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
             .lineLimit(1)
             .accessibilityElement(children: .combine)
     }

@@ -51,7 +51,7 @@ public struct StalledListView: View {
             }
             if let more = TimelineFormat.moreRows(list.total - list.rows.count) {
                 Divider()
-                Text(more).font(Self.metaFont).foregroundStyle(.secondary).padding(.vertical, 18)
+                Text(more).font(Self.metaFont).foregroundStyle(.matronSecondary).padding(.vertical, 18)
             }
         }
         .padding(TimelinePage.padding)
@@ -77,10 +77,10 @@ public struct StalledListView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 if let lastMoved = TimelineFormat.lastMoved(row.lastMovedAt, now: now) {
-                    Text(lastMoved).font(Self.metaFont).foregroundStyle(.secondary)
+                    Text(lastMoved).font(Self.metaFont).foregroundStyle(.matronSecondary)
                 }
                 if asked.contains(row.project.id) {
-                    Text(TimelineFormat.askedAction).font(Self.actionFont).foregroundStyle(.secondary)
+                    Text(TimelineFormat.askedAction).font(Self.actionFont).foregroundStyle(.matronSecondary)
                         .padding(.top, 2)
                         .accessibilityIdentifier("timeline.stalled.asked.\(row.project.num)")
                 } else {
@@ -153,7 +153,7 @@ struct TimelineActivityChart: View {
             }
             .frame(height: maxHeight, alignment: .bottom)
             if !compact {
-                Text(TimelineFormat.chartCaption).font(StalledListView.chartCaptionFont).foregroundStyle(.secondary)
+                Text(TimelineFormat.chartCaption).font(StalledListView.chartCaptionFont).foregroundStyle(.matronSecondary)
             }
         }
         .fixedSize()

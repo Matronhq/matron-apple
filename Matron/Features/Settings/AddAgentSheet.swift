@@ -80,7 +80,7 @@ struct AddAgentSheet: View {
                             ? "Code expires in \(remaining / 60):\(String(format: "%02d", remaining % 60))"
                             : "Code expired — get a fresh one from the box.")
                             .font(.caption)
-                            .foregroundStyle(remaining > 60 ? AnyShapeStyle(.secondary) : AnyShapeStyle(.red))
+                            .foregroundStyle(remaining > 60 ? AnyShapeStyle(.matronSecondary) : AnyShapeStyle(.red))
                     }
                 }
             }
@@ -107,7 +107,7 @@ struct AddAgentSheet: View {
                 Text(warnings.isEmpty
                      ? "Convention: the box's short hostname. The name can't be changed later. The tag is the one character shown before this box's chat titles on all your devices — leave it empty to derive one from the name; you can change it later in Devices."
                      : warnings.joined(separator: "\n"))
-                    .foregroundStyle(warnings.isEmpty ? AnyShapeStyle(.secondary) : AnyShapeStyle(.orange))
+                    .foregroundStyle(warnings.isEmpty ? AnyShapeStyle(.matronSecondary) : AnyShapeStyle(.orange))
             }
         }
     }

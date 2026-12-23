@@ -330,7 +330,7 @@ final class TrackerLinkRenderingTests: XCTestCase {
         XCTAssertEqual(chips.map(\.0), ["item · Ship the release notes"])
         let attrs = rendered.attributed.attributes(at: chips[0].1.location, effectiveRange: nil)
         XCTAssertNil(attrs[.link], "the chip is not part of the link")
-        XCTAssertEqual(attrs[.foregroundColor] as? NSColor, MarkdownPalette.secondaryLabel)
+        XCTAssertEqual(attrs[.foregroundColor] as? NSColor, MarkdownPalette.chipLabel)
         XCTAssertEqual(attrs[.toolTip] as? String, "Ship the release notes")
     }
 

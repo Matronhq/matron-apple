@@ -171,7 +171,7 @@ struct DevicesView: View {
         HStack(spacing: 12) {
             Image(systemName: device.symbolName)
                 .font(.title3)
-                .foregroundStyle(.secondary)
+                .foregroundStyle(.matronSecondary)
                 .frame(width: 28)
             VStack(alignment: .leading, spacing: 2) {
                 HStack(spacing: 6) {
@@ -189,11 +189,11 @@ struct DevicesView: View {
                 }
                 Text(caption(for: device))
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(.matronSecondary)
                 if viewModel.showsBoxDefaults(for: device), let defaults = device.defaults {
                     Text("New sessions: \(defaults.summary)")
                         .font(.caption)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(.matronSecondary)
                 }
                 // The box's limits with when each resets (session and week),
                 // from its last report to the journal.

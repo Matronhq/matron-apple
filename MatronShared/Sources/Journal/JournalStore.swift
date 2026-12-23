@@ -56,8 +56,14 @@ public struct ConvoSummaryDTO: Equatable, Sendable {
     /// by a refresh that adopts it (see `refreshSummaries`): a device that
     /// mirrors everything counts unread itself.
     public let unreadCount: Int?
+    /// The journal's mark on a conversation it keeps for itself, such as
+    /// `integration:<device id>` on an integration's feed; `nil` for every
+    /// ordinary conversation and from a journal that predates the field.
+    /// Absent never clears a stored value: the journal never unmarks one.
+    public let system: String?
 
-    public init(id: String, title: String, sessionState: String, lastSeq: Int64, snippet: String, createdAt: Int64, lastTS: Int64? = nil, parentConvoID: String? = nil, agentDeviceID: Int64? = nil, participants: [Int64]? = nil, participantConvos: [String]? = nil, missionID: String? = nil, missionIDKnown: Bool = false, missionCount: Int? = nil, archivedAt: Int64? = nil, unreadCount: Int? = nil) {
+    public init(id: String, title: String, sessionState: String, lastSeq: Int64, snippet: String, createdAt: Int64, lastTS: Int64? = nil, parentConvoID: String? = nil, agentDeviceID: Int64? = nil, participants: [Int64]? = nil, participantConvos: [String]? = nil, missionID: String? = nil, missionIDKnown: Bool = false, missionCount: Int? = nil, archivedAt: Int64? = nil, unreadCount: Int? = nil, system: String? = nil) {
+        self.system = system
         self.archivedAt = archivedAt
         self.unreadCount = unreadCount
         self.id = id
@@ -143,6 +149,13 @@ public struct ConversationRecord: Codable, FetchableRecord, PersistableRecord, E
     /// Its row stays; opening it pages the history back from the journal.
     /// Cleared by an unarchive, so a later archive purges again.
     public var historyPurgedAt: Int64? = nil
+    /// The journal's `system` mark (see `ConvoSummaryDTO.system`), or nil.
+    public var system: String? = nil
+
+    /// Whether this is an integration's feed: the journal's own read-only
+    /// conversation an integration posts into. False with integration
+    /// identities switched off.
+    public var isIntegrationFeed: Bool { IntegrationIdentities.isFeed(system: system) }
 
     /// Whether the conversation is archived.
     public var isArchived: Bool { archivedAt != nil }
@@ -193,6 +206,7 @@ public struct ConversationRecord: Codable, FetchableRecord, PersistableRecord, E
         case participantConvos = "participant_convos"
         case archivedAt = "archived_at"
         case historyPurgedAt = "history_purged_at"
+        case system
     }
 }
 
@@ -1111,6 +1125,27 @@ public final class JournalStore: @unchecked Sendable {
             try Self.addColumnIfMissing(db, table: "item", column: "chosen_actions_json", .text)
             try db.execute(sql: "DELETE FROM meta WHERE key = 'items_watermark_all' OR key LIKE 'items_watermark_convo_%'")
         }
+        // Integration identities: the integration that filed an item (its
+        // `source` tag) and whether a user's answer on it waits for an
+        // agent. Additive and nullable. No journal sends either yet, so no
+        // cached row can be missing them and the watermarks stay.
+        // The journal's `system` mark on a conversation (an integration's
+        // feed). Additive and nullable; no journal sends it yet.
+        migrator.registerMigration("conversation_system") { db in
+            try Self.addColumnIfMissing(db, table: "conversation", column: "system", .text)
+        }
+        migrator.registerMigration("item_integration_source") { db in
+            try Self.addColumnIfMissing(db, table: "item", column: "source_json", .text)
+            try Self.addColumnIfMissing(db, table: "item", column: "pending_owner", .boolean)
+        }
+        // Recommended action: the button an agent would pick, and its
+        // reason. The watermarks are cleared so items cached before this
+        // build (which dropped the fields) are fetched again.
+        migrator.registerMigration("item_recommended_action") { db in
+            try Self.addColumnIfMissing(db, table: "item", column: "recommended_action", .text)
+            try Self.addColumnIfMissing(db, table: "item", column: "recommended_reason", .text)
+            try db.execute(sql: "DELETE FROM meta WHERE key = 'items_watermark_all' OR key LIKE 'items_watermark_convo_%'")
+        }
         return migrator
     }
 
@@ -1537,6 +1572,7 @@ public final class JournalStore: @unchecked Sendable {
             if c.missionIDKnown { existing.missionID = c.missionID }
             if let count = c.missionCount { existing.missionCount = count }
             if adoptUnread, let unread = c.unreadCount { existing.unreadCount = unread }
+            if let system = c.system { existing.system = system }
             try existing.updateChanges(db, from: original)
             return existing
         } else {
@@ -1555,7 +1591,8 @@ public final class JournalStore: @unchecked Sendable {
                 // existing row's archive state is the archive feed's alone
                 // (`ArchiveSync`): a snapshot fetched before an Archive the
                 // user just tapped would otherwise put the row back.
-                archivedAt: c.archivedAt
+                archivedAt: c.archivedAt,
+                system: c.system
             )
             try record.insert(db)
             return record
@@ -2411,6 +2448,72 @@ public final class JournalStore: @unchecked Sendable {
         guard let text else { return nil }
         return OwnMessageSummary(seq: event.seq, date: event.ts, text: text)
     }
+
+    /// The agent's replies to the user's message `seq`, oldest first: a
+    /// reply whose `turn_causes` names that message, or an untagged reply
+    /// (from an older bridge) that follows it before any bridge notice or
+    /// the user's next message. Looks at the next `answerScanLimit` events.
+    public func answers(convoID: String, toSeq seq: Int64, limit: Int) throws -> [AskAnswer] {
+        guard limit > 0 else { return [] }
+        let ref = "\(convoID):\(seq)"
+        return try db.read { db in
+            var found: [AskAnswer] = []
+            var contiguous = true
+            var after = seq
+            var scanned = 0
+            while scanned < Self.answerScanLimit, found.count < limit {
+                let batch = try EventRecord
+                    .filter(Column("convo_id") == convoID && Column("seq") > after)
+                    .order(Column("seq"))
+                    .limit(Self.answerScanBatch)
+                    .fetchAll(db)
+                for record in batch {
+                    guard record.type == JournalEventType.text || Self.ownMessageTypes.contains(record.type) else { continue }
+                    let event = record.journalEvent
+                    let payload = event.payload
+                    // An item card's text mirror is never shown or typed.
+                    if payload["fallback_for"] != nil { continue }
+                    if record.sender == ownSender {
+                        contiguous = false
+                        continue
+                    }
+                    guard record.type == JournalEventType.text else { continue }
+                    if let notice = payload["notice"] as? [String: Any] {
+                        // A queue notice only says the user's message is
+                        // waiting; the reply after it is still to them.
+                        if notice["kind"] as? String != "queue" { contiguous = false }
+                        continue
+                    }
+                    if payload["notice"] != nil {
+                        contiguous = false
+                        continue
+                    }
+                    guard let body = payload["body"] as? String,
+                          !body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          !body.hasPrefix(Self.voiceNoteMirrorPrefix)
+                    else { continue }
+                    let answers: Bool
+                    if let causes = payload["turn_causes"] as? [[String: Any]], !causes.isEmpty {
+                        answers = causes.contains { $0["kind"] as? String == "user_message" && $0["ref"] as? String == ref }
+                    } else {
+                        answers = contiguous
+                    }
+                    guard answers else { continue }
+                    found.append(AskAnswer(seq: event.seq, date: event.ts, text: body))
+                    if found.count == limit { break }
+                }
+                scanned += batch.count
+                guard batch.count == Self.answerScanBatch, let last = batch.last else { break }
+                after = last.seq
+            }
+            return found
+        }
+    }
+
+    /// How far `answers(convoID:toSeq:limit:)` looks past the message, and
+    /// how many events it reads at a time.
+    static let answerScanLimit = 4000
+    static let answerScanBatch = 400
 
     /// What the bridge mirrors a voice note's words as, from its own device:
     /// "[Voice note transcription]: <words>".

@@ -1283,16 +1283,21 @@ final class MissionsDashboardLiveUpdateTests: XCTestCase {
 
     /// A burst of streams landing together (launch, reconnect) still
     /// assembles once, from all of them: the gate's first flush is
-    /// immediate, so the dashboard waits a turn before handing it over.
+    /// immediate, so the dashboard waits for the burst before handing it
+    /// over. The test's wait ends once the whole burst is in, not after a
+    /// time, so a slow runner can't split it.
     func testAGatedBurstAssemblesOnceFromEveryStream() async throws {
         let store = FakeDashboardStore(), sync = FakeDashboardSync(), roster = FakeRoster(), sender = SendRecorder()
         let summaries = SummariesSource()
         let gate = LiveUpdateGate(interval: .milliseconds(300))
         let now = Date(timeIntervalSince1970: 1_000_000)
+        let burst = BurstWaiter(size: 3)
         let vm = MissionsDashboardViewModel(store: store, sync: sync, summaries: { summaries.make() },
                                             roster: { try await roster.fetch() },
                                             send: { try await sender.send($0, $1) },
-                                            now: { now }, gate: gate)
+                                            now: { now }, gate: gate,
+                                            settle: { await burst.wait() })
+        burst.vm = vm
         defer { vm.stop() }
         vm.start()
         vm.pageDidAppear()
@@ -1300,6 +1305,7 @@ final class MissionsDashboardLiveUpdateTests: XCTestCase {
         // flush at once.
         try await Task.sleep(nanoseconds: 400_000_000)
         let before = vm.rebuildRunCount
+        burst.arm()
         store.missions.yield([Mission(id: "ms_1", num: 1, title: "One", originConvoID: "c1")])
         store.conversations.yield(["ms_1": [MissionConversation(id: "c1", title: "", box: nil, state: "running")]])
         store.milestones.yield(["ms_1": Milestone(id: "mi1", missionID: "ms_1", num: 1, kind: .progress,
@@ -1308,6 +1314,34 @@ final class MissionsDashboardLiveUpdateTests: XCTestCase {
         while vm.cards.first?.latestStep == nil, Date() < deadline { try await Task.sleep(nanoseconds: 10_000_000) }
         XCTAssertEqual(vm.cards.first?.latestStep?.title, "step")
         try await Task.sleep(nanoseconds: 500_000_000)
-        XCTAssertEqual(vm.rebuildRunCount - before, 1)
+        #if DEBUG
+        let trace = vm.rebuildTrace.dropFirst(before).joined(separator: " | ")
+        #else
+        let trace = "(debug builds only)"
+        #endif
+        XCTAssertEqual(vm.rebuildRunCount - before, 1, "assembles in the burst: \(trace)")
+    }
+}
+
+/// The dashboard's settle step for a burst test: once armed, a hand-over
+/// waits until `size` input changes have been applied (the whole burst),
+/// with a deadline so a broken test fails rather than hangs. Unarmed, it
+/// returns at once.
+@MainActor
+private final class BurstWaiter {
+    let size: Int
+    weak var vm: MissionsDashboardViewModel?
+    private var armed = false
+
+    init(size: Int) { self.size = size }
+
+    func arm() { armed = true }
+
+    func wait() async {
+        guard armed else { return }
+        #if DEBUG
+        let deadline = Date().addingTimeInterval(2)
+        while let vm, vm.changesSinceRebuild.count < size, Date() < deadline { await Task.yield() }
+        #endif
     }
 }

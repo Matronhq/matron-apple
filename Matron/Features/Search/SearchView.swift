@@ -53,7 +53,7 @@ struct SearchView: View {
                                     roomBoxShorts: line.roomBoxShorts,
                                     colorScheme: colorScheme)
                                 if let caption = SearchViewModel.chatHitCaption(for: chat) {
-                                    Text(caption).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                    Text(caption).font(.caption).foregroundStyle(.matronSecondary).lineLimit(1)
                                 }
                             }
                         }
@@ -83,9 +83,9 @@ struct SearchView: View {
                 }
             }
             if viewModel.query.isEmpty {
-                Section { Text("Search across chat titles and messages.").foregroundStyle(.secondary) }
+                Section { Text("Search across chat titles and messages.").foregroundStyle(.matronSecondary) }
             } else if viewModel.hasNoResults && !viewModel.isSearching {
-                Section { Text(viewModel.emptyResultsMessage).foregroundStyle(.secondary) }
+                Section { Text(viewModel.emptyResultsMessage).foregroundStyle(.matronSecondary) }
             }
             }
         }

@@ -88,6 +88,7 @@ enum TimelineTextViewFactory {
         view.isEditable = false
         view.isSelectable = true
         view.isScrollEnabled = false
+        view.hideScrollEdgeEffects()
         view.backgroundColor = .clear
         view.textContainerInset = .zero
         view.textContainer.lineFragmentPadding = 0
@@ -97,5 +98,20 @@ enum TimelineTextViewFactory {
             .foregroundColor: UIColor.tintColor,
             .underlineStyle: NSUnderlineStyle.single.rawValue,
         ]
+    }
+}
+
+extension UIScrollView {
+    /// From iOS 26 a scroll view that sits in a safe area draws a scroll
+    /// edge effect there, and a `UITextView` is a scroll view even with
+    /// scrolling off. Built with the iOS 27 SDK, a timeline row scrolled
+    /// under the navigation bar had its text, code block or table blurred.
+    /// Only the timeline itself should draw one.
+    func hideScrollEdgeEffects() {
+        if #available(iOS 26.0, *) {
+            for effect in [topEdgeEffect, bottomEdgeEffect, leftEdgeEffect, rightEdgeEffect] {
+                effect.isHidden = true
+            }
+        }
     }
 }

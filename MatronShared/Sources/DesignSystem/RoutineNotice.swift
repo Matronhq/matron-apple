@@ -12,7 +12,7 @@ public struct RoutineNotice: View {
     public var body: some View {
         Label(marker.text, systemImage: marker.isUndelivered ? "exclamationmark.triangle" : "alarm")
             .font(.caption)
-            .foregroundStyle(.secondary)
+            .foregroundStyle(.matronSecondary)
             .lineLimit(1)
             .accessibilityElement(children: .combine)
     }
