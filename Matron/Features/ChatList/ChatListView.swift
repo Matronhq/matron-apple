@@ -648,10 +648,6 @@ struct ChatListView: View {
         }
     }
 
-    /// Fires a chat-service action without awaiting its result. Used for
-    /// row context-menu items where the UI doesn't need to block on the
-    /// network response — Archive optimistically dismisses the menu and
-    /// the next sync snapshot reflects the change.
     /// Mark as Unread on a row with nothing unread, Mark as Read on an
     /// unread one (`ChatReadToggle`); nothing for a sub-chat.
     @ViewBuilder
@@ -665,6 +661,10 @@ struct ChatListView: View {
         }
     }
 
+    /// Fires a chat-service action without awaiting its result. Used for
+    /// row context-menu items where the UI doesn't need to block on the
+    /// network response — Archive optimistically dismisses the menu and
+    /// the next sync snapshot reflects the change.
     private func runChatAction(_ action: @escaping (ChatService) async throws -> Void) {
 
         guard let deps, let session else { return }
