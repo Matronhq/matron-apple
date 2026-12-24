@@ -22,7 +22,7 @@ final class ItemDetailImageIsolationTests: XCTestCase {
             ItemDetailView(model: model, draft: .constant(""),
                            image: { images[$0.blobRef] }, onOpenAttachment: { _ in }, onOpenLink: { _ in },
                            onOpenConversation: { _ in }, onSubmit: {}, onAttach: {}, onVoiceNote: {},
-                           onClose: { _ in }, onReopen: {}, now: Date(timeIntervalSince1970: 1_770_010_000))
+                           onClose: { _ in }, now: Date(timeIntervalSince1970: 1_770_010_000))
                 .frame(width: 560, height: 800)
         }
     }

@@ -43,7 +43,7 @@ final class ItemThreadRowHeightTests: XCTestCase {
     private func factory(_ model: ItemDetailView.Model, image: Image? = nil) -> ItemThreadPieceFactory {
         let detail = ItemDetailView(model: model, draft: .constant(""), image: { _ in image },
                                     onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-                                    onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {},
+                                    onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
                                     now: t0.addingTimeInterval(86_400), startsAtBottom: true)
         return ItemThreadPieceFactory(detail: detail, environment: TimelineHostedEnvironment())
     }
@@ -254,7 +254,7 @@ final class ItemThreadRowHeightTests: XCTestCase {
             ItemNativeThreadView(detail: ItemDetailView(
                 model: box.model, draft: .constant(""), image: { _ in nil },
                 onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-                onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {},
+                onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
                 now: now, startsAtBottom: true))
         }
     }

@@ -1211,8 +1211,7 @@ public final class ItemDetailViewModel {
     /// would hide it while the spawn request stays parked on the journal
     /// for its full life — the journal closes the item itself on every
     /// terminal outcome. Only *awaiting*, though (Bugbot, PR #230): a
-    /// closed item offers Reopen, and a user's comment on a closed item
-    /// reopens it too. Once the card has resolved — an outcome row, a 409
+    /// user's comment on a closed item reopens it. Once the card has resolved — an outcome row, a 409
     /// answered elsewhere — there is nothing left to park unseen, and the
     /// reopened item closes like any other question. A card that has not
     /// synced yet (no request) still counts as awaiting.
@@ -1933,10 +1932,6 @@ public final class ItemDetailViewModel {
 
     public func close(resolution: ItemResolution, comment: String?) async {
         await run { _ = try await self.api.closeItem(id: self.itemID, resolution: resolution, comment: comment) }
-    }
-
-    public func reopen() async {
-        await run { _ = try await self.api.reopenItem(id: self.itemID, comment: nil) }
     }
 
     public func reverse() async { await close(resolution: .reversed, comment: nil) }

@@ -34,7 +34,7 @@ private func makeItemHeader(num: Int, isOpen: Bool = true, busy: Bool = false,
                             publisher: AnyObject = itemPublisher) -> MacItemHeaderProps {
     MacItemHeaderProps(itemID: "it_\(num)", publisher: ObjectIdentifier(publisher),
                        isOpen: isOpen, resolutions: [.answered, .cancelled], isBusy: busy,
-                       canReopen: true, copyLink: nil, onClose: { _ in }, onReopen: {})
+                       copyLink: nil, onClose: { _ in })
 }
 
 @MainActor
@@ -140,7 +140,7 @@ final class MacChatHeaderAccessoryTests: XCTestCase {
         XCTAssertEqual(makeItemHeader(num: 1), makeItemHeader(num: 1),
                        "fresh closures alone must not read as a change")
         XCTAssertNotEqual(makeItemHeader(num: 1), makeItemHeader(num: 2))
-        XCTAssertNotEqual(makeItemHeader(num: 1), makeItemHeader(num: 1, isOpen: false), "closed offers Reopen")
+        XCTAssertNotEqual(makeItemHeader(num: 1), makeItemHeader(num: 1, isOpen: false), "a closed item drops its closes")
         XCTAssertNotEqual(makeItemHeader(num: 1), makeItemHeader(num: 1, busy: true), "the menu disables while busy")
         XCTAssertNotEqual(makeItemHeader(num: 1), makeItemHeader(num: 1, publisher: ItemPublisher()),
                           "a rebuilt view model must replace the menu's actions")

@@ -38,7 +38,7 @@ final class ItemDetailDeferredThreadTests: XCTestCase {
         var body: some View {
             ItemDetailView(model: model, draft: .constant(""), image: { _ in nil },
                            onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-                           onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {},
+                           onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
                            startsAtBottom: startsAtBottom)
                 .frame(width: 560, height: 800)
         }
@@ -163,7 +163,7 @@ final class ItemDetailDeferredThreadTests: XCTestCase {
                 if let model = swap.model {
                     ItemDetailView(model: model, draft: .constant(""), image: { _ in nil },
                                    onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-                                   onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {})
+                                   onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in })
                 } else {
                     Color.clear
                 }
