@@ -184,7 +184,34 @@ private final class FakeConsentAPI: CoordinatorConsentProviding, @unchecked Send
     private(set) var maxInFlight = 0
     private let lock = NSLock()
 
-    func coordinatorConsent() async throws -> Bool? { value }
+    var transfers: Bool? = false
+    /// Runs while the consent `GET` is in flight, before it returns.
+    var duringConsentRead: (@Sendable () async -> Void)?
+    private(set) var transferWrites: [Bool] = []
+
+    func coordinatorConsent() async throws -> Bool? {
+        let read = value
+        await duringConsentRead?()
+        return read
+    }
+    func coordinatorTransferConsent() async throws -> Bool? { transfers }
+    /// `GET /coordinator` calls made.
+    private(set) var reads = 0
+    func coordinatorConsents() async throws -> CoordinatorConsents {
+        lock.withLock { reads += 1 }
+        let read = value
+        await duringConsentRead?()
+        return CoordinatorConsents(consent: read, transfers: transfers)
+    }
+    func setCoordinatorTransferConsent(_ enabled: Bool) async throws -> Bool? {
+        let error = lock.withLock { () -> Error? in
+            transferWrites.append(enabled)
+            if self.error == nil { transfers = enabled }
+            return self.error
+        }
+        if let error { throw error }
+        return enabled
+    }
     func setCoordinatorConsent(_ enabled: Bool) async throws -> Bool? {
         lock.withLock {
             inFlight += 1
@@ -250,5 +277,65 @@ final class CoordinatorConsentStoreTests: XCTestCase {
         await store.set(false)
         XCTAssertEqual(store.isEnabled, true)
         XCTAssertNotNil(store.errorMessage)
+    }
+
+    func test_loadsAndWritesTheFileTransfersSwitch() async {
+        let api = FakeConsentAPI()
+        let store = CoordinatorConsentStore(api: api)
+        await store.load()
+        XCTAssertEqual(store.transfersEnabled, false)
+        XCTAssertEqual(api.reads, 1, "one GET /coordinator feeds both switches")
+        await store.setTransfers(true)
+        XCTAssertEqual(api.transferWrites, [true])
+        XCTAssertEqual(api.writes, [], "the chats-and-spawns switch is left alone")
+        XCTAssertEqual(store.transfersEnabled, true)
+    }
+
+    func test_aJournalWithoutTheFileTransfersSwitchHidesIt() async {
+        let api = FakeConsentAPI()
+        api.transfers = nil
+        let store = CoordinatorConsentStore(api: api)
+        await store.load()
+        XCTAssertEqual(store.isEnabled, true)
+        XCTAssertNil(store.transfersEnabled)
+    }
+
+    func test_aFailedFileTransfersWritePutsItBack() async {
+        let api = FakeConsentAPI()
+        let store = CoordinatorConsentStore(api: api)
+        await store.load()
+        api.error = JournalAPIError.forbidden
+        await store.setTransfers(true)
+        XCTAssertEqual(store.transfersEnabled, false)
+        XCTAssertNotNil(store.transfersErrorMessage)
+        XCTAssertNil(store.errorMessage)
+    }
+
+    /// A tap on the chats and spawns switch while the screen loads still
+    /// leaves the file-transfers switch read.
+    func test_aTapDuringLoadStillReadsTheFileTransfersSwitch() async {
+        let api = FakeConsentAPI()
+        api.transfers = true
+        let store = CoordinatorConsentStore(api: api)
+        api.duringConsentRead = { await store.set(false) }
+        await store.load()
+        XCTAssertEqual(store.isEnabled, false, "the tap wins over the read it overtook")
+        XCTAssertEqual(store.transfersEnabled, true)
+    }
+
+    /// A read that starts while a write is going out may carry the value
+    /// from before it: the write's answer stands.
+    func test_aReadOverlappingAWriteIsDropped() async {
+        let api = FakeConsentAPI()
+        api.slowOff = 50_000_000
+        let store = CoordinatorConsentStore(api: api)
+        await store.load()
+        let off = Task { await store.set(false) }
+        while store.isEnabled != false { await Task.yield() }
+        // The journal has not applied the write yet: this read says on.
+        await store.load()
+        await off.value
+        XCTAssertEqual(store.isEnabled, false)
+        XCTAssertEqual(api.value, false)
     }
 }

@@ -57,11 +57,18 @@ public struct UserSettings: Equatable, Sendable {
     /// predating the setting, where Settings shows no choice and the apps
     /// behave as in Quiet (`effectiveDisplayMode`).
     public var displayMode: DisplayMode?
+    /// Whether the journal approves, without asking, the spawns and chat
+    /// invites the Coordinator makes on the user's own word
+    /// (`auto_approve_coordinator_spawns`). `nil` from a journal predating
+    /// the setting, where Settings shows no switch.
+    public var autoApproveCoordinatorAsks: Bool?
 
-    public init(notices: Bool = true, autoArchiveDays: Int? = nil, displayMode: DisplayMode? = nil) {
+    public init(notices: Bool = true, autoArchiveDays: Int? = nil, displayMode: DisplayMode? = nil,
+                autoApproveCoordinatorAsks: Bool? = nil) {
         self.notices = notices
         self.autoArchiveDays = autoArchiveDays
         self.displayMode = displayMode
+        self.autoApproveCoordinatorAsks = autoApproveCoordinatorAsks
     }
 
     /// The display mode to act on: Quiet when the journal sent none.
@@ -90,7 +97,8 @@ public struct UserSettings: Equatable, Sendable {
             return number.intValue
         }
         return UserSettings(notices: obj["notices"] as? Bool ?? defaults.notices, autoArchiveDays: days,
-                            displayMode: DisplayMode.decode(obj["display_mode"]))
+                            displayMode: DisplayMode.decode(obj["display_mode"]),
+                            autoApproveCoordinatorAsks: obj["auto_approve_coordinator_spawns"] as? Bool)
     }
 }
 
@@ -105,6 +113,9 @@ public protocol UserSettingsProviding: Sendable {
     /// `PATCH /settings {display_mode}`. Returns the settings as the
     /// journal stored them.
     func updateUserSettings(displayMode: DisplayMode) async throws -> UserSettings
+    /// `PATCH /settings {auto_approve_coordinator_spawns}`. Returns the
+    /// settings as the journal stored them.
+    func updateUserSettings(autoApproveCoordinatorAsks: Bool) async throws -> UserSettings
 }
 
 public extension UserSettingsProviding {
@@ -115,6 +126,11 @@ public extension UserSettingsProviding {
 
     /// Default for fakes predating the setting.
     func updateUserSettings(displayMode: DisplayMode) async throws -> UserSettings {
+        throw JournalAPIError.notFound
+    }
+
+    /// Default for fakes predating the setting.
+    func updateUserSettings(autoApproveCoordinatorAsks: Bool) async throws -> UserSettings {
         throw JournalAPIError.notFound
     }
 }
@@ -137,6 +153,11 @@ extension JournalAPI: UserSettingsProviding {
     public func updateUserSettings(displayMode: DisplayMode) async throws -> UserSettings {
         try Self.decodeUserSettings(try await request(path: "/settings", method: "PATCH",
                                                       body: ["display_mode": displayMode.rawValue]))
+    }
+
+    public func updateUserSettings(autoApproveCoordinatorAsks: Bool) async throws -> UserSettings {
+        try Self.decodeUserSettings(try await request(path: "/settings", method: "PATCH",
+                                                      body: ["auto_approve_coordinator_spawns": autoApproveCoordinatorAsks]))
     }
 
     static func userSettingsBody(notices: Bool) -> [String: Any] {

@@ -21,7 +21,7 @@ final class MacItemThreadControllerTests: XCTestCase {
     private func detail(_ model: ItemDetailView.Model, startsAtBottom: Bool = false) -> ItemDetailView {
         ItemDetailView(model: model, draft: ItemReplyDraft(get: { "" }, set: { _ in }), image: { _ in nil },
                        onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-                       onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {},
+                       onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
                        startsAtBottom: startsAtBottom,
                        onBottomVisibilityChange: { [weak self] in self?.bottomReports.append($0) })
     }

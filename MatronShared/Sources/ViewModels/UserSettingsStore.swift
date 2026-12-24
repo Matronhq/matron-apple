@@ -56,6 +56,16 @@ public final class UserSettingsStore {
 
     /// The last failed display mode write, shown under that choice.
     public private(set) var displayModeErrorMessage: String?
+    /// The last failed auto-approve write, shown under that switch.
+    public private(set) var autoApproveErrorMessage: String?
+
+    /// The auto-approve switch's words, shared by the iPhone and the Mac
+    /// (and the web app).
+    public static let autoApproveTitle = "Auto-approve spawns and chat invites I ask for"
+
+    /// Whether the Coordinator settings show the auto-approve switch: only
+    /// on a journal that reports it.
+    public var showsAutoApprove: Bool { isSupported != false && settings?.autoApproveCoordinatorAsks != nil }
 
     /// The display mode to act on: Quiet until the journal answers, and on
     /// a journal that sends none.
@@ -180,6 +190,7 @@ public final class UserSettingsStore {
             }
             isSupported = true
             errorMessage = nil
+            autoApproveSaved = nil
             settings = answer
             confirmed = answer
             journalWords += 1
@@ -229,6 +240,70 @@ public final class UserSettingsStore {
         }
     }
 
+    /// The auto-approve switch. Same optimistic shape as the For you
+    /// switch.
+    public func setAutoApproveCoordinatorAsks(_ on: Bool) async {
+        let before = settings ?? .defaults
+        guard before.autoApproveCoordinatorAsks != on else { return }
+        var shown = before
+        shown.autoApproveCoordinatorAsks = on
+        // Its PATCHes go one after the other, in tap order: two in flight
+        // could land the other way round and leave the journal on the
+        // earlier tap. The switch itself still moves at once.
+        let prior = lastAutoApproveSend
+        let request = Task { @MainActor [api] in
+            await prior?.value
+            return try await api.updateUserSettings(autoApproveCoordinatorAsks: on)
+        }
+        lastAutoApproveSend = Task { _ = try? await request.value }
+        autoApproveTaps += 1
+        let tap = autoApproveTaps
+        pendingAutoApprove = on
+        var answer: UserSettings?
+        await write(shown, before: before, error: \.autoApproveErrorMessage) { _ in
+            let saved = try await request.value
+            answer = saved
+            // These PATCHes run one at a time, so each answer is the
+            // journal's newest word on this switch, even one a later tap
+            // supersedes: a failed later tap rolls back to it.
+            autoApproveSaved = (saved.autoApproveCoordinatorAsks, epoch)
+            confirmed?.autoApproveCoordinatorAsks = saved.autoApproveCoordinatorAsks
+            return saved
+        }
+        guard tap == autoApproveTaps else { return }
+        pendingAutoApprove = nil
+        // The last tap's answer is the journal's newest word on this switch,
+        // even when a frame or another setting's save landed while it was
+        // queued and moved the epoch on.
+        if let answer {
+            settings?.autoApproveCoordinatorAsks = answer.autoApproveCoordinatorAsks
+            confirmed?.autoApproveCoordinatorAsks = answer.autoApproveCoordinatorAsks
+        }
+    }
+
+    /// The last auto-approve PATCH: the next one waits for it.
+    private var lastAutoApproveSend: Task<Void, Never>?
+    /// Auto-approve taps so far, and the value of the newest one while its
+    /// PATCH is still queued or on its way. Until it lands, a frame or a
+    /// save of another setting carries an older value for this switch, so
+    /// the switch keeps showing the tap.
+    private var autoApproveTaps = 0
+    private var pendingAutoApprove: Bool?
+
+    /// The newest auto-approve answer, and the epoch when it landed. A
+    /// save of another setting that started before then may answer with
+    /// the older value, so it does not replace this one.
+    private var autoApproveSaved: (value: Bool?, epoch: Int)?
+
+    private func savedAutoApprove(since writeEpoch: Int) -> Bool?? {
+        guard let saved = autoApproveSaved, writeEpoch <= saved.epoch else { return nil }
+        return .some(saved.value)
+    }
+
+    private func keepPendingAutoApprove() {
+        if let pendingAutoApprove { settings?.autoApproveCoordinatorAsks = pendingAutoApprove }
+    }
+
     /// Shows `shown` at once, then sends it. A failure says why in `error`;
     /// once the last write in flight has finished, a batch with a failure
     /// in it shows the journal's latest word (`confirmed`, else `before`),
@@ -260,12 +335,15 @@ public final class UserSettingsStore {
             if journalWords == wordsAtStart, writeEpoch > lastConfirmedWrite {
                 confirmed = answer
                 lastConfirmedWrite = writeEpoch
+                if let saved = savedAutoApprove(since: writeEpoch) { confirmed?.autoApproveCoordinatorAsks = saved }
             }
             self[keyPath: errorKey] = nil
             // A newer write or frame landed meanwhile: it is the user's or
             // the journal's latest word, so this answer does not override it.
             guard epoch == writeEpoch else { return }
             settings = answer
+            if let saved = savedAutoApprove(since: writeEpoch) { settings?.autoApproveCoordinatorAsks = saved }
+            keepPendingAutoApprove()
         } catch {
             self[keyPath: errorKey] = "Couldn't save the setting — \(error.localizedDescription)"
             Self.logger.warning("PATCH /settings failed: \(error.localizedDescription, privacy: .public)")
@@ -286,7 +364,10 @@ public final class UserSettingsStore {
     }
 
     private func applyLive(_ settings: UserSettings) {
+        // The journal's own word: newer than any answer already in.
+        autoApproveSaved = nil
         self.settings = settings
+        keepPendingAutoApprove()
         confirmed = settings
         journalWords += 1
         epoch += 1
@@ -295,5 +376,6 @@ public final class UserSettingsStore {
         errorMessage = nil
         autoArchiveErrorMessage = nil
         displayModeErrorMessage = nil
+        autoApproveErrorMessage = nil
     }
 }

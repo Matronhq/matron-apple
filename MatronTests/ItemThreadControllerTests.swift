@@ -27,7 +27,7 @@ final class ItemThreadControllerTests: XCTestCase {
     private func factory(_ model: ItemDetailView.Model, startsAtBottom: Bool = false) -> ItemThreadPieceFactory {
         let detail = ItemDetailView(model: model, draft: .constant(""), image: { _ in nil },
                                     onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-                                    onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {},
+                                    onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
                                     now: t0.addingTimeInterval(86_400), startsAtBottom: startsAtBottom,
                                     onBottomVisibilityChange: { [weak self] in self?.bottomReports.append($0) })
         return ItemThreadPieceFactory(detail: detail, environment: TimelineHostedEnvironment())
@@ -180,7 +180,7 @@ final class ItemThreadControllerTests: XCTestCase {
         func factory(at seconds: TimeInterval) -> ItemThreadPieceFactory {
             let detail = ItemDetailView(model: model, draft: .constant(""), image: { _ in nil },
                                         onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-                                        onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {},
+                                        onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
                                         now: t0.addingTimeInterval(seconds))
             return ItemThreadPieceFactory(detail: detail, environment: TimelineHostedEnvironment())
         }

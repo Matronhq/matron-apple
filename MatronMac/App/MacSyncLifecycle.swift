@@ -189,15 +189,16 @@ final class MacSyncLifecycle {
 
     private func observe(_ center: NotificationCenter, _ name: Notification.Name,
                          _ change: @escaping @MainActor (MacSyncLifecycle) -> Void) {
-        let token = center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-            MainActor.assumeIsolated {
-                guard let self else { return }
-                change(self)
-                // A closing window is still `isVisible` while its will-close
-                // notification is delivered, so look again once it is gone.
-                self.refresh()
-                Task { @MainActor [weak self] in self?.refresh() }
-            }
+        // Never `queue: .main`: that blocks a background poster until the
+        // main thread runs this, and `UserDefaults.didChangeNotification` is
+        // posted by every background defaults write (see MainThreadObserver).
+        let token = MainThreadObserver.add(center, name) { [weak self] in
+            guard let self else { return }
+            change(self)
+            // A closing window is still `isVisible` while its will-close
+            // notification is delivered, so look again once it is gone.
+            self.refresh()
+            Task { @MainActor [weak self] in self?.refresh() }
         }
         observers.append((center, token))
     }

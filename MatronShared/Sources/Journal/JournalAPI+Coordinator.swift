@@ -39,6 +39,33 @@ public protocol CoordinatorConsentProviding: Sendable {
     func coordinatorConsent() async throws -> Bool?
     /// Returns what the journal stored.
     func setCoordinatorConsent(_ enabled: Bool) async throws -> Bool?
+    /// "Let the Coordinator approve file transfers": `transfer_consent` on
+    /// `/coordinator`, off by default. `nil` from a journal without it.
+    func coordinatorTransferConsent() async throws -> Bool?
+    /// Returns what the journal stored.
+    func setCoordinatorTransferConsent(_ enabled: Bool) async throws -> Bool?
+    /// Both switches from one read: one `GET /coordinator` answer carries
+    /// `consent` and `transfer_consent`.
+    func coordinatorConsents() async throws -> CoordinatorConsents
+}
+
+/// The two Coordinator approval switches as one `GET /coordinator` gives
+/// them; each `nil` from a journal without that key.
+public struct CoordinatorConsents: Equatable, Sendable {
+    public var consent: Bool?
+    public var transfers: Bool?
+    public init(consent: Bool?, transfers: Bool?) {
+        self.consent = consent
+        self.transfers = transfers
+    }
+}
+
+public extension CoordinatorConsentProviding {
+    func coordinatorConsents() async throws -> CoordinatorConsents {
+        CoordinatorConsents(consent: try await coordinatorConsent(), transfers: try await coordinatorTransferConsent())
+    }
+    func coordinatorTransferConsent() async throws -> Bool? { nil }
+    func setCoordinatorTransferConsent(_ enabled: Bool) async throws -> Bool? { throw JournalAPIError.notFound }
 }
 
 extension JournalAPI: CoordinatorConsentProviding {
@@ -53,7 +80,29 @@ extension JournalAPI: CoordinatorConsentProviding {
         return Self.decodeCoordinatorConsent(try await request(path: "/coordinator", method: "PUT", body: body))
     }
 
+    public func coordinatorTransferConsent() async throws -> Bool? {
+        Self.decodeCoordinatorTransferConsent(try await request(path: "/coordinator"))
+    }
+
+    public func coordinatorConsents() async throws -> CoordinatorConsents {
+        let obj = try await request(path: "/coordinator")
+        return CoordinatorConsents(consent: Self.decodeCoordinatorConsent(obj),
+                                   transfers: Self.decodeCoordinatorTransferConsent(obj))
+    }
+
+    public func setCoordinatorTransferConsent(_ enabled: Bool) async throws -> Bool? {
+        let body = try await approved(["transfer_consent": enabled], ApprovalRequest(
+            kind: .account, subject: ApprovalSubjects.setConsent(which: .transfers, on: enabled),
+            headline: enabled ? "Let the Coordinator approve file transfers"
+                : "Stop the Coordinator approving file transfers"))
+        return Self.decodeCoordinatorTransferConsent(try await request(path: "/coordinator", method: "PUT", body: body))
+    }
+
     static func decodeCoordinatorConsent(_ obj: [String: Any]) -> Bool? {
         obj["consent"] as? Bool
+    }
+
+    static func decodeCoordinatorTransferConsent(_ obj: [String: Any]) -> Bool? {
+        obj["transfer_consent"] as? Bool
     }
 }

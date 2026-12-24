@@ -77,7 +77,7 @@ final class ItemDetailViewModelTests: XCTestCase {
         func cancelQueuedComment(localID: String) async -> OutboxCancelResult { onCancel?(localID); return cancelResult }
     }
     @MainActor private final class API: ItemsProviding {
-        var uploads: [String] = []; var closes: [(ItemResolution, String?)] = []; var reopens = 0
+        var uploads: [String] = []; var closes: [(ItemResolution, String?)] = []
         var failUpload = false
         /// When set, the next `uploadMedia` suspends until `releaseUpload()`.
         var holdUpload = false
@@ -97,7 +97,7 @@ final class ItemDetailViewModelTests: XCTestCase {
             return try await uploadMedia(Data(), contentType: contentType)
         }
         func closeItem(id: String, resolution: ItemResolution, comment: String?) async throws -> TrackerItem { closes.append((resolution, comment)); return TrackerItem(id: id, num: 1, kind: .task, state: .closed, title: "", originConvoID: "c1") }
-        func reopenItem(id: String, comment: String?) async throws -> TrackerItem { reopens += 1; return TrackerItem(id: id, num: 1, kind: .task, title: "", originConvoID: "c1") }
+        func reopenItem(id: String, comment: String?) async throws -> TrackerItem { return TrackerItem(id: id, num: 1, kind: .task, title: "", originConvoID: "c1") }
         func listItems(_ query: ItemsListQuery) async throws -> ItemsPage { fatalError() }
         func item(id: String) async throws -> (item: TrackerItem, comments: [TrackerComment]) { fatalError() }
         func createItem(_ new: NewItem, idempotencyKey: String?) async throws -> TrackerItem { fatalError() }
@@ -775,7 +775,7 @@ final class ItemDetailViewModelTests: XCTestCase {
         XCTAssertEqual(sync.retried, ["it_1"])
     }
 
-    func testCloseReopenReverseAndResolutions() async throws {
+    func testCloseReverseAndResolutions() async throws {
         let api = API(); let sync = Sync(); let store = Store()
         let vm = ItemDetailViewModel(itemID: "it_1", store: store, api: api, sync: sync)
         vm.start()
@@ -789,9 +789,7 @@ final class ItemDetailViewModelTests: XCTestCase {
         XCTAssertEqual(vm.availableResolutions, [.reversed, .decided, .cancelled])
         await vm.reverse()
         XCTAssertEqual(api.closes.first?.0, .reversed)
-        await vm.reopen()
-        XCTAssertEqual(api.reopens, 1)
-        XCTAssertEqual(sync.refetched, ["it_1", "it_1", "it_1"])
+        XCTAssertEqual(sync.refetched, ["it_1", "it_1"])
     }
 
     /// Offline at Send: the upload fails before anything is queued, so the
