@@ -36,6 +36,9 @@ struct MatronMacApp: App {
     /// grace (it is dropped with the session, in `tearDownSession`).
     @State private var syncLifecycle: MacSyncLifecycle?
     @State private var bootstrapDone = false
+    /// Set by the first `bootstrap()` call. The main window and the Settings
+    /// scene both start it, since macOS may restore either one alone.
+    @State private var bootstrapStarted = false
     /// The Settings pane shown; its label names it.
     #if DEBUG
     @State private var settingsTab = DebugSnapshot.settingsTab ?? "General"
@@ -214,24 +217,7 @@ struct MatronMacApp: App {
                     // is open with no window on screen, a scoped activity
                     // keeps App Nap off the engine's timers, so a dropped
                     // socket is still noticed; with it closed the Mac may idle.
-                    .task(id: session.userID) {
-                        // Failed voice notes an earlier launch kept, with
-                        // Retry.
-                        voiceNotes.restoreSavedFailures(resolveDeliver: dependencies.voiceNoteDeliverer(for: session))
-                        // One per session, whichever window mounts first.
-                        guard syncLifecycle?.userID != session.userID else { return }
-                        syncLifecycle?.stop()
-                        // The lifecycle watches the voice notes itself, so a
-                        // note that ends with no window open still releases
-                        // the socket.
-                        let notes = voiceNotes
-                        let lifecycle = MacSyncLifecycle(
-                            userID: session.userID,
-                            engine: dependencies.syncEngine(for: session),
-                            voiceNoteBusy: { notes.isRecording || notes.isStarting || notes.isSending })
-                        syncLifecycle = lifecycle
-                        lifecycle.start()
-                    }
+                    .task(id: session.userID) { startSessionServices(for: session) }
                 } else {
                     let linkViewModel = LinkSignInViewModel(auth: dependencies.auth, deviceDisplayName: "Matron Mac")
                     MacSignInView(
@@ -404,11 +390,19 @@ struct MatronMacApp: App {
                         MacAdvancedSettingsPane(session: session, deps: dependencies)
                             .tabItem { Label("Advanced", systemImage: "gearshape.2") }.tag("Advanced")
                     }
-                } else {
-                    Text("Sign in to view settings.")
-                        .padding()
+                } else if !bootstrapDone {
+                    // macOS can restore Settings as the only window at
+                    // launch, with no main window to restore the session.
+                    ProgressView("Loading…")
                         .frame(width: 420, height: 200)
+                        .task { await bootstrap() }
+                } else {
+                    MacSettingsSignedOutView()
                 }
+            }
+            // Settings can be the only window, so it starts sync too.
+            .task(id: session?.userID) {
+                if let session { startSessionServices(for: session) }
             }
             // Settings is a scene of its own: it needs the app's link
             // policy installed here too, like the main window.
@@ -430,7 +424,10 @@ struct MatronMacApp: App {
     /// Restores any persisted journal session (Keychain-backed, keyed
     /// `"matron.journal.session"`); a first launch finds no session and
     /// falls through to the sign-in view.
+    /// Safe to call from every scene: only the first call restores.
     private func bootstrap() async {
+        guard !bootstrapStarted else { return }
+        bootstrapStarted = true
         // Before any session is published: a restored session whose device
         // was signed out elsewhere is refused on its first connect.
         dependencies.onCredentialsRevoked = { revoked in signOutRemotely(revoked) }
@@ -439,6 +436,26 @@ struct MatronMacApp: App {
         let wasRevoked = restored.map { restored in revokedSession.map { restored.isSameSignIn(as: $0) } ?? false } ?? false
         session = wasRevoked ? nil : restored
         bootstrapDone = true
+    }
+
+    /// What a signed-in session runs whatever window is open: the saved
+    /// voice-note failures and the sync lifecycle. Each window that mounts
+    /// with the session calls it; only the first starts anything.
+    private func startSessionServices(for session: UserSession) {
+        // Failed voice notes an earlier launch kept, with Retry.
+        voiceNotes.restoreSavedFailures(resolveDeliver: dependencies.voiceNoteDeliverer(for: session))
+        // One per session, whichever window mounts first.
+        guard syncLifecycle?.userID != session.userID else { return }
+        syncLifecycle?.stop()
+        // The lifecycle watches the voice notes itself, so a note that ends
+        // with no window open still releases the socket.
+        let notes = voiceNotes
+        let lifecycle = MacSyncLifecycle(
+            userID: session.userID,
+            engine: dependencies.syncEngine(for: session),
+            voiceNoteBusy: { notes.isRecording || notes.isStarting || notes.isSending })
+        syncLifecycle = lifecycle
+        lifecycle.start()
     }
 
     /// Sign-out side effect, mirroring the iOS host's `signOut()`. Drops
