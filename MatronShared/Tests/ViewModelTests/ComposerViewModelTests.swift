@@ -132,6 +132,15 @@ final class FakeTimelineService: TimelineService, @unchecked Sendable {
         try await sendImage(data, filename: filename, mimeType: mimeType, caption: caption,
                             progress: progress)
     }
+    /// `as_file` per file send, in order, for the sends that pass it.
+    var sentFilesAsFile: [Bool] = []
+    func sendFile(_ data: Data, filename: String, mimeType: String, caption: String?,
+                  asFile: Bool, batch: AttachmentBatchTag?,
+                  progress: (@Sendable (Double) -> Void)?) async throws {
+        sentFilesAsFile.append(asFile)
+        try await sendFile(data, filename: filename, mimeType: mimeType, caption: caption,
+                           batch: batch, progress: progress)
+    }
     func sendFile(_ data: Data, filename: String, mimeType: String, caption: String?,
                   batch: AttachmentBatchTag?,
                   progress: (@Sendable (Double) -> Void)?) async throws {
@@ -444,6 +453,32 @@ final class ComposerViewModelTests: XCTestCase {
         XCTAssertTrue(fake.sentText.isEmpty)
         XCTAssertNil(vm.sendError)
         XCTAssertTrue(vm.stagedAttachments.isEmpty)
+    }
+
+    /// A picked audio file goes out marked `as_file`, so the bridge
+    /// delivers it as a file; a recorded note and a picked document don't.
+    @MainActor
+    func test_aPickedAudioFileGoesAsAFile_butARecordingDoesNot() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let song = dir.appendingPathComponent("interview.m4a")
+        let notes = dir.appendingPathComponent("notes.pdf")
+        try Data("audio".utf8).write(to: song)
+        try Data("%PDF".utf8).write(to: notes)
+        let fake = FakeTimelineService()
+        let vm = ComposerViewModel(roomID: "!test:s", timeline: fake, commands: [])
+
+        await vm.attachFiles([song, notes])
+        XCTAssertEqual(vm.stagedAttachments.map(\.sendsAsFile), [true, false])
+        await vm.send()
+        XCTAssertEqual(fake.sentFiles.map(\.filename), ["interview.m4a", "notes.pdf"])
+        XCTAssertEqual(fake.sentFilesAsFile, [true, false])
+
+        let error = await vm.sendVoiceNote(url: try makeRecording(), duration: 2)
+        XCTAssertNil(error)
+        XCTAssertEqual(fake.sentFiles.last?.filename, "voice-note.m4a")
+        XCTAssertEqual(fake.sentFilesAsFile.last, false, "a recording stays a voice note")
     }
 
     /// Type, then record — the typed text rides on the

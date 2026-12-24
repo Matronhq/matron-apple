@@ -679,7 +679,7 @@ public final class ComposerViewModel {
                     try await timeline.sendFile(
                         data, filename: attachment.filename,
                         mimeType: attachment.mimeType, caption: itemCaption,
-                        batch: batch, progress: onProgress
+                        asFile: attachment.sendsAsFile, batch: batch, progress: onProgress
                     )
                 }
             } catch {

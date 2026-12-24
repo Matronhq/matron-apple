@@ -217,6 +217,19 @@ final class WireModelsTests: XCTestCase {
         XCTAssertEqual(payload["caption"] as? String, "what breed is this?")
     }
 
+    /// `as_file` rides inside `payload` too, and only when set: a recording
+    /// or any other file keeps the frame it always had.
+    func testEncodeSendMediaCarriesAsFileOnlyWhenSet() throws {
+        let picked = try encodedObject(.sendMedia(convoID: "c1", type: "file", blobRef: "b9",
+                                                   name: "interview.m4a", contentType: "audio/mp4", size: 42,
+                                                   caption: nil, batch: nil, asFile: true, localID: "L3"))
+        XCTAssertEqual((picked["payload"] as? [String: Any])?["as_file"] as? Bool, true)
+        let recorded = try encodedObject(.sendMedia(convoID: "c1", type: "file", blobRef: "b9",
+                                                     name: "voice-note.m4a", contentType: "audio/mp4", size: 42,
+                                                     caption: nil, batch: nil, localID: "L4"))
+        XCTAssertNil((recorded["payload"] as? [String: Any])?["as_file"])
+    }
+
     /// The batch tag rides inside `payload` for the same reason the caption
     /// does — that's the only part of a media send the server stores
     /// verbatim and replays to the bridge, which gathers frames sharing a
