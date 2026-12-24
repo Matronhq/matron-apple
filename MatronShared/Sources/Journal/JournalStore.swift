@@ -2591,7 +2591,8 @@ public final class JournalStore: @unchecked Sendable {
     /// too large), and a mirror wipe must not eat the user's unsent
     /// messages OR unsent tracker comments/creates — both are refetched or
     /// replayed independently of the mirror, but the outbox rows are the
-    /// only record of what hasn't gone out yet. Sign-out calls
+    /// only record of what hasn't gone out yet. The unmarks owed to the
+    /// journal (`unmarkRetriesKey`) stay for the same reason. Sign-out calls
     /// `wipeOutbox()` separately for those.
     public func wipe() throws {
         try metrics.measureWrite("wipe", on: db) { db in
@@ -2599,7 +2600,10 @@ public final class JournalStore: @unchecked Sendable {
             // conversation, item, comment and event: every subscriber drops
             // its rows and reloads.
             self.changeFeed.markReset(.all)
-            try db.execute(sql: "DELETE FROM event; DELETE FROM conversation; DELETE FROM meta; DELETE FROM summary_entry;")
+            // The unmarks owed to the journal are unsent choices, like the
+            // outbox: they stay (`wipeOutbox()` clears them at sign-out).
+            try db.execute(sql: "DELETE FROM event; DELETE FROM conversation; DELETE FROM meta WHERE key != ?; DELETE FROM summary_entry;",
+                           arguments: [Self.unmarkRetriesKey])
             // Tracker cache (item/item_comment only — NOT item_outbox, see
             // the doc comment above): cleared inline, in the same
             // transaction, rather than via `wipeItems()` — that helper
@@ -2745,6 +2749,7 @@ public final class JournalStore: @unchecked Sendable {
     public func wipeOutbox() throws {
         try metrics.measureWrite("wipeOutbox", on: db) { db in
             try db.execute(sql: "DELETE FROM outbox; DELETE FROM item_outbox;")
+            try db.execute(sql: "DELETE FROM meta WHERE key = ?", arguments: [Self.unmarkRetriesKey])
         }
     }
 

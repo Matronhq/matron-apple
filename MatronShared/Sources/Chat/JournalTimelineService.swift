@@ -996,22 +996,36 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
     /// conversation marked unread counts only because of its mark, and
     /// the journal clears the mark on this `read_marker`.
     public func markAsRead() async throws {
+        let marks = engine.unreadMarks
+        // A Mark as Unread chosen while the marker goes out stands, and is
+        // sent once the journal has the marker.
+        let read = await marks.readStarting([convoID])
         // No stored events (a history not paged in yet): the row's own
         // newest seq, so a marked conversation still gets its marker.
-        guard let maxSeq = try store.maxSeq(convoID: convoID) ?? store.conversation(id: convoID)?.lastSeq,
-              maxSeq > 0 else {
+        let maxSeq: Int64
+        do {
+            maxSeq = try store.maxSeq(convoID: convoID) ?? store.conversation(id: convoID)?.lastSeq ?? 0
+        } catch {
+            await marks.readSettled(read)
+            throw error
+        }
+        guard maxSeq > 0 else {
             // Nothing to read up to (a conversation with no event yet): a
             // mark comes off with `POST /unread-marks` instead.
-            await engine.unreadMarks.clearWithoutMarker([convoID])
+            await marks.clearWithoutMarker([convoID], since: read)
+            await marks.readSettled(read)
             return
         }
-        // A Mark as Unread chosen while the marker goes out stands.
-        let read = await engine.unreadMarks.readStarting()
         do {
             try await engine.sendOp(.readMarker(convoID: convoID, upToSeq: maxSeq))
-            await engine.unreadMarks.noteRead([convoID], upTo: [convoID: maxSeq], since: read)
+            await marks.noteRead([convoID], upTo: [convoID: maxSeq], since: read)
+            if await marks.holdsWrites(read) { await engine.awaitSentOps() }
         } catch JournalSyncError.offline {
             // Best-effort; the next markAsRead after reconnect converges devices.
+        } catch {
+            await marks.readSettled(read)
+            throw error
         }
+        await marks.readSettled(read)
     }
 }

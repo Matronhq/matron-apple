@@ -94,6 +94,11 @@ extension JournalAPI: UnreadMarksWriting {
 /// after which the journal clears the mark itself. `noteRead` drops the
 /// local mark as soon as that marker is on its way.
 ///
+/// One rule orders a read against the user's other choices: a choice made
+/// after a read started (`readStarting`) wins over the read and over any
+/// feed change until then, and is held back until the journal has the
+/// read's `read_marker` (`readSettled`), so that marker cannot clear it.
+///
 /// Every choice the user makes for a conversation (mark, unmark, read)
 /// gets the next number of one counter, its generation. Writes go out one
 /// `POST` at a time, always with the latest choice for each conversation,
@@ -140,6 +145,9 @@ public actor UnreadMarksSync {
     private var wanted: [String: Want] = [:]
     /// The batch whose `POST` is out now, as it was sent.
     private var inFlight: [String: Want] = [:]
+    /// The reads under way, by their token, and their conversations: no
+    /// write for them goes out until the read is settled.
+    private var reads: [UInt64: Set<String>] = [:]
     /// Refused unmarks waiting to be sent again, by their generation. Any
     /// newer choice for the conversation drops its entry.
     private var retries: [String: UInt64] = [:]
@@ -198,11 +206,42 @@ public actor UnreadMarksSync {
         startWorker()
     }
 
-    /// Call before sending a `read_marker`, and pass the token to
-    /// `noteRead`: a choice the user makes while the marker is on its way
-    /// is newer than the read, and stands.
-    public func readStarting() -> ReadToken {
-        ReadToken(generation: clock)
+    /// Call before sending the conversations' `read_marker`s, pass the
+    /// token to `noteRead` or `clearWithoutMarker`, and end with
+    /// `readSettled` once the journal has the markers. A choice the user
+    /// makes in between is newer than the read and stands; no write for
+    /// these conversations goes out until then.
+    public func readStarting(_ convoIDs: [String]) -> ReadToken {
+        clock += 1
+        reads[clock] = Set(convoIDs)
+        return ReadToken(generation: clock)
+    }
+
+    /// Whether a write for the read's conversations is waiting for it to
+    /// be settled: only then is it worth waiting for the journal.
+    public func holdsWrites(_ read: ReadToken) -> Bool {
+        reads[read.generation]?.contains { wanted[$0] != nil } ?? false
+    }
+
+    /// The journal has the read's markers (or the read was given up): the
+    /// writes held for it go out.
+    public func readSettled(_ read: ReadToken) {
+        guard reads.removeValue(forKey: read.generation) != nil else { return }
+        if !wanted.isEmpty { startWorker() }
+    }
+
+    /// The conversations of `ids` the user marked unread after `read`
+    /// started: they keep the mark.
+    private func markedSince(_ read: ReadToken?, in ids: [String]) -> Set<String> {
+        guard let read else { return [] }
+        return Set(ids.filter { id in
+            (lastChoice[id] ?? 0) > read.generation
+                && (wanted[id]?.state ?? ((try? store.conversation(id: id))?.markedUnread == true))
+        })
+    }
+
+    private var held: Set<String> {
+        reads.values.reduce(into: Set<String>()) { $0.formUnion($1) }
     }
 
     /// The conversations' `read_marker` was sent, up to `upTo[id]`: the
@@ -217,16 +256,11 @@ public actor UnreadMarksSync {
     /// the journal takes it. An unmark still going out is no longer rolled
     /// back if it is refused.
     ///
-    /// A conversation the user marked unread after `since` keeps its mark,
-    /// and the mark is sent again after the marker if it already went out.
+    /// A conversation the user marked unread after `since` keeps its mark.
     public func noteRead(_ convoIDs: [String], upTo: [String: Int64], since read: ReadToken? = nil) {
         guard !convoIDs.isEmpty else { return }
         defer { persistRetries() }
-        let keep: Set<String> = read.map { read in
-            Set(convoIDs.filter { id in
-                (lastChoice[id] ?? 0) > read.generation && (try? store.conversation(id: id))?.markedUnread == true
-            })
-        } ?? []
+        let keep = markedSince(read, in: convoIDs)
         let reads = convoIDs.filter { !keep.contains($0) }
         let generation = choose(reads)
         var send = false
@@ -238,15 +272,6 @@ public actor UnreadMarksSync {
                 wanted[id] = nil
             } else if wanted[id] != nil {
                 wanted[id]?.rollsBack = false
-            }
-        }
-        if syncsWithJournal {
-            // The newer mark may have reached the journal before the
-            // marker, which clears it: send it again.
-            for id in keep where wanted[id] == nil || inFlight[id] != nil {
-                clock += 1
-                wanted[id] = Want(state: true, generation: clock)
-                send = true
             }
         }
         do {
@@ -261,19 +286,23 @@ public actor UnreadMarksSync {
     /// yet: there is no seq for a `read_marker`, so a mark comes off with
     /// `POST /unread-marks` instead, and the count goes with it (it can
     /// only be the mark's: there is no message).
-    public func clearWithoutMarker(_ convoIDs: [String]) {
+    /// A conversation the user marked unread after `since` keeps its mark.
+    public func clearWithoutMarker(_ convoIDs: [String], since read: ReadToken? = nil) {
         guard !convoIDs.isEmpty else { return }
         defer { persistRetries() }
-        let marked = convoIDs.filter { id in
+        let keep = markedSince(read, in: convoIDs)
+        let clears = convoIDs.filter { !keep.contains($0) }
+        let marked = clears.filter { id in
             (try? store.conversation(id: id))?.markedUnread == true
                 || wanted[id]?.state == true || inFlight[id]?.state == true
         }
         do {
-            try store.noteRead(convoIDs, upTo: Dictionary(uniqueKeysWithValues: convoIDs.map { ($0, 0) }))
+            try store.noteRead(convoIDs, upTo: Dictionary(uniqueKeysWithValues: convoIDs.map { ($0, 0) }),
+                               keepingMarkOn: keep)
         } catch {
             Self.logger.error("unread mark clear failed: \(error.localizedDescription, privacy: .public)")
         }
-        let generation = choose(convoIDs)
+        let generation = choose(clears)
         guard syncsWithJournal, !marked.isEmpty else { return }
         for id in marked { wanted[id] = Want(state: false, generation: generation) }
         startWorker()
@@ -299,11 +328,12 @@ public actor UnreadMarksSync {
     ///
     /// A conversation with a choice of the user's still going out keeps
     /// it: that write is what the journal will end on. A change that
-    /// agrees with it means the journal is there already, so a refused
-    /// `POST` does not roll it back; when it agrees with the very write
+    /// agrees with it is applied (its count too), and a refused `POST`
+    /// then does not roll the row back; when it agrees with the very write
     /// out now, that write is settled and later changes apply as they
-    /// come. An unmark waiting to be sent again is settled by the
-    /// journal's own unmark.
+    /// come. An unmark after a read still goes out and is still retried:
+    /// the change may be from before the mark it follows landed. An unmark
+    /// waiting to be sent again is settled by the journal's own unmark.
     public func apply(_ delta: UnreadMarksDelta) {
         syncsWithJournal = true
         defer { persistRetries() }
@@ -319,12 +349,11 @@ public actor UnreadMarksSync {
                 continue
             }
             guard want.state == change.markedUnread else { continue }
+            applied.append(change)
             if inFlight[id]?.generation == want.generation {
                 wanted[id] = nil
-                applied.append(change)
             } else {
                 want.rollsBack = false
-                want.retries = false
                 wanted[id] = want
             }
         }
@@ -397,13 +426,14 @@ public actor UnreadMarksSync {
     /// same state at a time, until none is left.
     private func drain() async {
         defer { worker = nil }
-        while let first = wanted.first {
-            await send(state: first.value.state)
+        while let next = wanted.first(where: { !held.contains($0.key) }) {
+            await send(state: next.value.state)
         }
     }
 
     private func send(state: Bool) async {
-        let picked = wanted.filter { $0.value.state == state }.sorted { $0.key < $1.key }.prefix(Self.batchLimit)
+        let held = held
+        let picked = wanted.filter { $0.value.state == state && !held.contains($0.key) }.sorted { $0.key < $1.key }.prefix(Self.batchLimit)
         let batch = Dictionary(uniqueKeysWithValues: picked.map { ($0.key, $0.value) })
         inFlight = batch
         defer {

@@ -143,6 +143,18 @@ final class JournalStoreUnreadMarksTests: XCTestCase {
     }
 }
 
+/// The unmarks owed to the journal outlive a mirror rebuild, not sign-out.
+final class JournalStoreUnmarkRetriesTests: XCTestCase {
+    func testAMirrorWipeKeepsOwedUnmarksAndSignOutClearsThem() throws {
+        let store = try makeTestStore(.queue)
+        try store.setUnmarkRetries(["a"])
+        try store.wipe()
+        XCTAssertEqual(try store.unmarkRetries(), ["a"], "snapshot_required must not drop an unsent unmark")
+        try store.wipeOutbox()
+        XCTAssertEqual(try store.unmarkRetries(), [], "sign-out does")
+    }
+}
+
 /// Marks for conversations not stored yet, and reading a row whose count
 /// was adopted from the journal.
 final class JournalStoreUnreadMarksPendingTests: XCTestCase {
@@ -260,7 +272,10 @@ final class UnreadMarksSyncTests: XCTestCase {
         var holds = false
         var failsOnce = false
 
+        var failingUnmarks = false
+
         func setFailing(_ value: Bool) { failing = value }
+        func setFailingUnmarks(_ value: Bool) { failingUnmarks = value }
         /// The next call fails; the ones after it do as `failing` says.
         func failOnce() { failsOnce = true }
         func setAnswer(_ changes: [UnreadMarkChange]) { answer = changes }
@@ -278,7 +293,7 @@ final class UnreadMarksSyncTests: XCTestCase {
                 failsOnce = false
                 throw JournalAPIError.transport("offline")
             }
-            if failing { throw JournalAPIError.transport("offline") }
+            if failing || (failingUnmarks && !unread) { throw JournalAPIError.transport("offline") }
             return answer
         }
     }
@@ -640,11 +655,12 @@ final class UnreadMarksSyncTests: XCTestCase {
         let store = try seeded(["a"])
         let writer = FakeWriter()
         let sync = await synced(store, writer)
-        let read = await sync.readStarting()
+        let read = await sync.readStarting(["a"])
         // The user marks it while the read_marker is on its way.
         await sync.setMarkedUnread(["a"], unread: true)
         await sync.noteRead(["a"], upTo: ["a": 4], since: read)
         XCTAssertEqual(try marked(store), ["a"], "the later choice stands")
+        await sync.readSettled(read)
         await sync.waitUntilIdle()
         let calls = await writer.calls
         XCTAssertEqual(calls.last?.unread, true)
@@ -655,9 +671,10 @@ final class UnreadMarksSyncTests: XCTestCase {
         let writer = FakeWriter()
         let sync = UnreadMarksSync(store: store, writer: writer)
         await sync.applyHello(nil)
-        let read = await sync.readStarting()
+        let read = await sync.readStarting(["a"])
         await sync.setMarkedUnread(["a"], unread: true)
         await sync.noteRead(["a"], upTo: ["a": 4], since: read)
+        await sync.readSettled(read)
         XCTAssertEqual(try marked(store), ["a"])
     }
 
@@ -667,9 +684,102 @@ final class UnreadMarksSyncTests: XCTestCase {
         let sync = await synced(store, writer)
         await sync.setMarkedUnread(["a"], unread: true)
         await sync.waitUntilIdle()
-        let read = await sync.readStarting()
+        let read = await sync.readStarting(["a"])
         await sync.noteRead(["a"], upTo: ["a": 4], since: read)
+        await sync.readSettled(read)
         XCTAssertEqual(try marked(store), [])
+    }
+
+    func testAMarkChosenDuringAReadIsHeldUntilTheJournalHasTheMarker() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        let sync = await synced(store, writer)
+        let read = await sync.readStarting(["a"])
+        await sync.setMarkedUnread(["a"], unread: true)
+        await sync.waitUntilIdle()
+        var calls = await writer.calls
+        XCTAssertTrue(calls.isEmpty, "not sent while the marker may still be on its way")
+        await sync.noteRead(["a"], upTo: ["a": 4], since: read)
+        await sync.waitUntilIdle()
+        calls = await writer.calls
+        XCTAssertTrue(calls.isEmpty, "a marker written to the socket is not yet one the journal has")
+        await sync.readSettled(read)
+        await sync.waitUntilIdle()
+        calls = await writer.calls
+        XCTAssertEqual(calls.map(\.unread), [true], "sent once the journal has the marker")
+        XCTAssertEqual(try marked(store), ["a"])
+    }
+
+    func testTheMarkersFrameDoesNotUndoAMarkChosenDuringTheRead() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        let sync = await synced(store, writer)
+        await sync.apply(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)], at: 15))
+        let read = await sync.readStarting(["a"])
+        await sync.setMarkedUnread(["a"], unread: false)
+        await sync.setMarkedUnread(["a"], unread: true)
+        await sync.waitUntilIdle()
+        // The journal takes the marker and says the mark is off before
+        // this device notes the read.
+        await sync.apply(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: false, unreadCount: 0)], at: 20))
+        await sync.noteRead(["a"], upTo: ["a": 4], since: read)
+        XCTAssertEqual(try marked(store), ["a"], "the choice made after the read started wins")
+        await sync.readSettled(read)
+        await sync.waitUntilIdle()
+        let calls = await writer.calls
+        XCTAssertEqual(calls.last?.unread, true, "and is sent after the marker")
+    }
+
+    func testAMarkChosenDuringAReadOfARowWithNoEventIsKept() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        let sync = await synced(store, writer)
+        let read = await sync.readStarting(["a"])
+        await sync.setMarkedUnread(["a"], unread: true)
+        await sync.clearWithoutMarker(["a"], since: read)
+        XCTAssertEqual(try marked(store), ["a"])
+        await sync.readSettled(read)
+        await sync.waitUntilIdle()
+        let calls = await writer.calls
+        XCTAssertEqual(calls.map(\.unread), [true], "no unmark goes out over the newer mark")
+    }
+
+    func testAFrameAgreeingWithAQueuedWriteStillLowersTheCount() async throws {
+        let store = try seeded(["a", "b"])
+        // A count adopted from the journal that included an old mark.
+        try store.refreshSummaries([ConvoSummaryDTO(id: "a", title: "a", sessionState: "done", lastSeq: 0, snippet: "",
+                                                    createdAt: 0, unreadCount: 3)], adoptUnread: true)
+        let writer = FakeWriter()
+        await writer.hold()
+        let sync = await synced(store, writer)
+        await sync.setMarkedUnread(["b"], unread: true)
+        try await waitForCalls(writer, 1)
+        // Queued behind b's POST.
+        await sync.setMarkedUnread(["a"], unread: true)
+        await sync.apply(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)], at: 20))
+        XCTAssertEqual(try store.conversation(id: "a")?.unreadCount, 1, "the journal's count is taken")
+        await writer.release()
+        await sync.waitUntilIdle()
+    }
+
+    func testAStaleAgreeingFrameKeepsTheUnmarkAfterAReadRetrying() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        await writer.hold()
+        let sync = await synced(store, writer, retryDelay: .milliseconds(20))
+        await sync.setMarkedUnread(["a"], unread: true)
+        try await waitForCalls(writer, 1)
+        await sync.noteRead(["a"], upTo: ["a": 0])
+        // A frame from before the mark landed says it is off.
+        await sync.apply(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: false, unreadCount: 0)], at: 20))
+        await writer.setFailingUnmarks(true)
+        await writer.release()
+        await sync.waitUntilIdle()
+        await writer.setFailingUnmarks(false)
+        try await waitForCalls(writer, 3)
+        await sync.waitUntilIdle()
+        let calls = await writer.calls
+        XCTAssertEqual(calls.map(\.unread), [true, false, false], "the refused unmark is still sent again")
     }
 
     func testWithoutJournalMarksTheyStayLocal() async throws {
