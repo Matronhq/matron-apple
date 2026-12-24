@@ -307,13 +307,14 @@ public struct ItemDetailView: View {
     /// ⋯ row.
     @Environment(\.itemDetailFillsTitleBar) private var fillsTitleBar
     @Environment(\.trackerNumberLinks) private var trackerNumberLinks
-    @Environment(\.colorScheme) private var colorScheme
     /// How far the header's top row stays clear of the trailing edge, so
     /// its status chip never sits under the title-bar menu: zero while the
     /// centred measure leaves a wide enough margin, more as the pane
     /// narrows (`titleBarMenuReserve`).
     @State private var titleBarReserve: CGFloat = 0
     #endif
+    /// The owner pill's session tag takes its box hue from the scheme.
+    @Environment(\.colorScheme) private var colorScheme
 
     /// For previews and tests: a `Binding` made in the caller's body
     /// subscribes that body to the draft, so hosts pass an `ItemReplyDraft`.
