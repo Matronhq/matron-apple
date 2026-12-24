@@ -33,14 +33,15 @@ final class FakeWebSocketConnection: WebSocketConnection, @unchecked Sendable {
         closed = true
         let pending = waiters
         waiters = []
-        let pings = heldPings
-        heldPings = []
+        let pings = pingsOutliveClose ? [] : heldPings
+        if !pingsOutliveClose { heldPings = [] }
         lock.unlock()
         pending.forEach { $0.resume(throwing: JournalConnectionError.socketClosed) }
         pings.forEach { $0.resume(throwing: JournalConnectionError.socketClosed) }
     }
 
     private var pingsHeld = false
+    private var pingsOutliveClose = false
     private var heldPings: [CheckedContinuation<Void, Error>] = []
     private var _pingCount = 0
     /// Pings asked for so far.
@@ -48,8 +49,14 @@ final class FakeWebSocketConnection: WebSocketConnection, @unchecked Sendable {
 
     /// From now on a ping waits for `releasePings()` (or the socket
     /// closing) before its pong: the journal still busy with what came
-    /// before it.
-    func holdPings() { lock.withLock { pingsHeld = true } }
+    /// before it. `evenAfterClose`: closing does not end the wait either,
+    /// as a transport whose pong handler never fires.
+    func holdPings(evenAfterClose: Bool = false) {
+        lock.withLock {
+            pingsHeld = true
+            pingsOutliveClose = evenAfterClose
+        }
+    }
 
     func releasePings() {
         let waiting = lock.withLock { () -> [CheckedContinuation<Void, Error>] in
@@ -64,7 +71,7 @@ final class FakeWebSocketConnection: WebSocketConnection, @unchecked Sendable {
         try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
             lock.lock()
             _pingCount += 1
-            if pingsHeld, !closed {
+            if pingsHeld, !closed || pingsOutliveClose {
                 heldPings.append(continuation)
                 lock.unlock()
             } else {

@@ -19,6 +19,9 @@ public struct JournalConnection: Sendable {
     public let syncHello: SyncScope?
     /// Tells this connection from whichever one later replaces it.
     let id = UUID()
+    /// Fires once this connection is closed: `close()`, or its frame
+    /// stream ending (the socket dropped, or the engine moved on).
+    private let closed = CloseSignal()
 
     private init(socket: any WebSocketConnection, coordinatorHello: HelloCoordinator, archiveHello: ArchiveDelta?,
                  syncHello: SyncScope?, unreadMarksHello: UnreadMarksDelta?) {
@@ -112,9 +115,11 @@ public struct JournalConnection: Sendable {
                     continuation.finish(throwing: error)
                 }
             }
+            let closed = closed
             continuation.onTermination = { _ in
                 pump.cancel()
                 socket.close()
+                closed.fire()
             }
         }
     }
@@ -154,7 +159,69 @@ public struct JournalConnection: Sendable {
         }
     }
 
+    /// Returns once the journal answers a ping sent now, with no time
+    /// limit: on the pong, a failed ping, or this connection closing,
+    /// whichever comes first. A stalled journal is waited for; a dead
+    /// socket is closed by the engine's watchdog, which ends the wait.
+    public func awaitPong() async {
+        let socket = self.socket
+        let closed = self.closed
+        let finished = OSAllocatedUnfairLock(initialState: false)
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            let finish: @Sendable () -> Void = {
+                let first = finished.withLock { done -> Bool in
+                    defer { done = true }
+                    return !done
+                }
+                if first { continuation.resume() }
+            }
+            let waiter = closed.onClose(finish)
+            Task {
+                try? await socket.ping()
+                finish()
+                if let waiter { closed.remove(waiter) }
+            }
+        }
+    }
+
     public func close() {
         socket.close()
+        closed.fire()
+    }
+
+    /// Runs the actions waiting for a connection to close, once.
+    private final class CloseSignal: @unchecked Sendable {
+        private let lock = NSLock()
+        private var fired = false
+        private var actions: [UUID: @Sendable () -> Void] = [:]
+
+        /// Runs `action` when the connection closes, or now if it has.
+        /// Returns the id to `remove` it with, or nil when it already ran.
+        func onClose(_ action: @escaping @Sendable () -> Void) -> UUID? {
+            lock.lock()
+            guard !fired else {
+                lock.unlock()
+                action()
+                return nil
+            }
+            let id = UUID()
+            actions[id] = action
+            lock.unlock()
+            return id
+        }
+
+        func remove(_ id: UUID) {
+            lock.withLock { _ = actions.removeValue(forKey: id) }
+        }
+
+        func fire() {
+            let waiting = lock.withLock { () -> [@Sendable () -> Void] in
+                guard !fired else { return [] }
+                fired = true
+                defer { actions = [:] }
+                return Array(actions.values)
+            }
+            waiting.forEach { $0() }
+        }
     }
 }

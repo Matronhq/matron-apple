@@ -669,13 +669,15 @@ public actor JournalSyncEngine {
         if let failure { throw failure }
     }
 
-    /// Returns once the journal has read what this socket sent so far: one
-    /// ping round-trip, whose pong the journal sends only after reading the
-    /// frames before it. Best effort: no socket, a failure or `timeout`
-    /// returns too.
-    public func awaitSentOps(timeout: Duration = .seconds(5)) async {
+    /// Returns once the journal has handled what this socket sent so far:
+    /// one ping round-trip, whose pong the journal sends only after the
+    /// frames before it. No time limit, since a stalled journal may still
+    /// store them: it also returns when the ping fails or the connection
+    /// closes (a drop, or the watchdog replacing a dead socket), or at once
+    /// with no socket.
+    public func awaitSentOps() async {
         guard let connection = liveConnection else { return }
-        try? await connection.ping(timeout: timeout)
+        await connection.awaitPong()
     }
 
     public func sendOp(_ op: ClientOp) async throws {

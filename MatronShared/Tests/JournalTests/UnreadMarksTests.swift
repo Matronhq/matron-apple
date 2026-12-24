@@ -890,6 +890,62 @@ final class JournalSyncEngineUnreadMarksTests: XCTestCase {
         await engine.endSync()
     }
 
+    /// Mark read with the journal's pong held, then Mark as Unread.
+    private func markWhileThePongIsHeld(_ socket: FakeWebSocketConnection, _ engine: JournalSyncEngine,
+                                        evenAfterClose: Bool = false) async throws {
+        socket.holdPings(evenAfterClose: evenAfterClose)
+        try await engine.markRead(["c1"])
+        await engine.unreadMarks.setMarkedUnread(["c1"], unread: true)
+        for _ in 0..<100 where socket.pingCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
+    }
+
+    func testAHeldMarkWaitsForThePongHoweverLongItTakes() async throws {
+        let socket = FakeWebSocketConnection()
+        socket.serve(#"{"kind":"control","op":"hello_ok","seq":4,"unread_marks":{"changes":[],"at":150}}"#)
+        let store = try seededStore()
+        let writer = RecordingWriter()
+        let engine = makeEngine(store, socket, writer: writer)
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        try await markWhileThePongIsHeld(socket, engine)
+        // A stalled journal: the pong takes longer than any timer would
+        // allow, and the marker may still be waiting to be stored.
+        try await Task.sleep(for: .milliseconds(5_600))
+        await engine.unreadMarks.waitUntilIdle()
+        var calls = await writer.calls
+        XCTAssertTrue(calls.isEmpty, "no timer releases the mark ahead of the marker")
+
+        socket.releasePings()
+        for _ in 0..<200 where await writer.calls.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        calls = await writer.calls
+        XCTAssertEqual(calls.map(\.unread), [true])
+        await engine.endSync()
+    }
+
+    func testAHeldMarkGoesOutWhenTheSocketClosesEvenIfItsPingNeverEnds() async throws {
+        let socket = FakeWebSocketConnection()
+        socket.serve(#"{"kind":"control","op":"hello_ok","seq":4,"unread_marks":{"changes":[],"at":150}}"#)
+        let next = FakeWebSocketConnection()
+        next.serve(#"{"kind":"control","op":"hello_ok","seq":4,"unread_marks":{"changes":[],"at":150}}"#)
+        let store = try seededStore()
+        let writer = RecordingWriter()
+        let engine = JournalSyncEngine(api: JournalAPI(serverURL: URL(string: "https://example.com")!), store: store,
+                                       connector: FakeConnector([socket, next]), token: "t", ownSender: "user:alice",
+                                       search: nil, backoffBaseSeconds: 0.01, unreadMarksWriter: writer)
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        try await markWhileThePongIsHeld(socket, engine, evenAfterClose: true)
+
+        // The socket goes; the engine reconnects. Its ping never ends, but
+        // the hold does: nothing waits for a closed connection.
+        socket.closeFromServer()
+        for _ in 0..<200 where await writer.calls.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        let calls = await writer.calls
+        XCTAssertEqual(calls.map(\.unread), [true])
+        socket.releasePings()
+        await engine.endSync()
+    }
+
     func testMarkReadSendsAReadMarkerForAConversationWithNothingUnreadButItsMark() async throws {
         let socket = FakeWebSocketConnection()
         socket.serve(#"{"kind":"control","op":"hello_ok","seq":4,"unread_marks":{"changes":[{"convo_id":"c1","marked_unread":true,"unread_count":1}],"at":150}}"#)
