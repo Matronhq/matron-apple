@@ -186,13 +186,23 @@ final class MacSidebarAppKitListTests: XCTestCase {
         // A row outside the selection: itself.
         m.table.clickedRowOverrideForTesting = m.row(of: "c6")
         m.listHost.menuNeedsUpdate(m.listHost.contextMenu)
-        XCTAssertEqual(m.listHost.contextMenu.items.map(\.title), ["Archive"])
+        XCTAssertEqual(m.listHost.contextMenu.items.map(\.title), ["Mark as Unread", "Archive"])
 
-        // A row inside it: the whole selection.
+        // A row inside it: the whole selection. Mark as Unread acts on all
+        // of it and leaves the rows where they are.
         m.table.clickedRowOverrideForTesting = m.row(of: "c3")
         m.listHost.menuNeedsUpdate(m.listHost.contextMenu)
-        XCTAssertEqual(m.listHost.contextMenu.items.map(\.title), ["Archive 2 Conversations"])
-        (m.listHost.contextMenu.items.first as? MacActionMenuItem)?.performForTesting()
+        XCTAssertEqual(m.listHost.contextMenu.items.map(\.title), ["Mark as Unread", "Archive 2 Conversations"])
+        func item(_ title: String) -> MacActionMenuItem? {
+            m.listHost.contextMenu.items.first { $0.title == title } as? MacActionMenuItem
+        }
+        item("Mark as Unread")?.performForTesting()
+        for _ in 0..<100 where m.chat.markedUnread.isEmpty { m.spin() }
+        XCTAssertEqual(m.chat.markedUnread, [["c1", "c3"]])
+        XCTAssertTrue(m.chat.archived.isEmpty, "marking unread archives nothing")
+        XCTAssertEqual(Set(m.listHost.selection), ["c1", "c3"], "marking unread keeps the selection")
+
+        item("Archive 2 Conversations")?.performForTesting()
         for _ in 0..<100 where m.chat.archived.isEmpty { m.spin() }
         XCTAssertEqual(m.chat.archived, [["c1", "c3"]])
         XCTAssertFalse(["c1", "c3"].contains(m.box.selection ?? ""), "an archived chat is not left selected")
