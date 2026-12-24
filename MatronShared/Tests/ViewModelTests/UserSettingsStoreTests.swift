@@ -482,4 +482,68 @@ final class UserSettingsStoreTests: XCTestCase {
         XCTAssertEqual(api.stored.autoApproveCoordinatorAsks, false)
         XCTAssertEqual(store.settings?.autoApproveCoordinatorAsks, false)
     }
+
+    /// A frame carrying the first tap's value lands while the second tap
+    /// is queued: the switch keeps showing the second tap, and ends on it.
+    func testAFrameFromAnEarlierAutoApproveTapDoesNotMoveTheSwitchBack() async {
+        let api = FakeUserSettingsAPI(stored: UserSettings(notices: true, autoApproveCoordinatorAsks: false))
+        let store = makeStore(api)
+        await store.refresh()
+        store.start()
+        let gate = AsyncStream<Void>.makeStream()
+        api.patchGate = gate.stream
+        let on = Task { await store.setAutoApproveCoordinatorAsks(true) }
+        await eventually("the first PATCH is out") { api.autoApprovePatches == [true] }
+        let off = Task { await store.setAutoApproveCoordinatorAsks(false) }
+        await eventually("the switch moves at once") { store.settings?.autoApproveCoordinatorAsks == false }
+        frames.continuation.yield(UserSettings(notices: true, autoApproveCoordinatorAsks: true))
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(store.settings?.autoApproveCoordinatorAsks, false, "the frame is older than the queued tap")
+        gate.continuation.yield()
+        await on.value
+        await off.value
+        XCTAssertEqual(api.stored.autoApproveCoordinatorAsks, false)
+        XCTAssertEqual(store.settings?.autoApproveCoordinatorAsks, false)
+        store.stop()
+    }
+
+    /// Another setting's save answers while an auto-approve PATCH is on its
+    /// way: its answer carries the old auto-approve value, which the switch
+    /// does not show.
+    func testAnotherSettingsSaveDoesNotUndoAQueuedAutoApproveTap() async {
+        let api = FakeUserSettingsAPI(stored: UserSettings(notices: true, autoApproveCoordinatorAsks: false))
+        let store = makeStore(api)
+        await store.refresh()
+        let gate = AsyncStream<Void>.makeStream()
+        api.patchGate = gate.stream
+        let on = Task { await store.setAutoApproveCoordinatorAsks(true) }
+        await eventually("the PATCH is out") { api.autoApprovePatches == [true] }
+        await store.setNotices(false)
+        XCTAssertEqual(store.settings?.notices, false)
+        XCTAssertEqual(store.settings?.autoApproveCoordinatorAsks, true, "the save's answer predates the tap")
+        gate.continuation.yield()
+        await on.value
+        XCTAssertEqual(store.settings?.autoApproveCoordinatorAsks, true)
+        XCTAssertEqual(store.settings?.notices, false)
+    }
+
+    /// A frame lands while the last tap's PATCH is on its way, so the epoch
+    /// moves on; the tap's answer still sets the switch when it arrives.
+    func testTheLastAutoApproveAnswerLandsAfterAnOlderFrame() async {
+        let api = FakeUserSettingsAPI(stored: UserSettings(notices: true, autoApproveCoordinatorAsks: false))
+        let store = makeStore(api)
+        await store.refresh()
+        store.start()
+        let gate = AsyncStream<Void>.makeStream()
+        api.patchGate = gate.stream
+        let on = Task { await store.setAutoApproveCoordinatorAsks(true) }
+        await eventually("the PATCH is out") { api.autoApprovePatches == [true] }
+        frames.continuation.yield(UserSettings(notices: false, autoApproveCoordinatorAsks: false))
+        await eventually("the frame lands") { store.settings?.notices == false }
+        XCTAssertEqual(store.settings?.autoApproveCoordinatorAsks, true)
+        gate.continuation.yield()
+        await on.value
+        XCTAssertEqual(store.settings?.autoApproveCoordinatorAsks, true)
+        store.stop()
+    }
 }

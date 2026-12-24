@@ -255,13 +255,38 @@ public final class UserSettingsStore {
             return try await api.updateUserSettings(autoApproveCoordinatorAsks: on)
         }
         lastAutoApproveSend = Task { _ = try? await request.value }
+        autoApproveTaps += 1
+        let tap = autoApproveTaps
+        pendingAutoApprove = on
+        var answer: UserSettings?
         await write(shown, before: before, error: \.autoApproveErrorMessage) { _ in
-            try await request.value
+            let saved = try await request.value
+            answer = saved
+            return saved
+        }
+        guard tap == autoApproveTaps else { return }
+        pendingAutoApprove = nil
+        // The last tap's answer is the journal's newest word on this switch,
+        // even when a frame or another setting's save landed while it was
+        // queued and moved the epoch on.
+        if let answer {
+            settings?.autoApproveCoordinatorAsks = answer.autoApproveCoordinatorAsks
+            confirmed?.autoApproveCoordinatorAsks = answer.autoApproveCoordinatorAsks
         }
     }
 
     /// The last auto-approve PATCH: the next one waits for it.
     private var lastAutoApproveSend: Task<Void, Never>?
+    /// Auto-approve taps so far, and the value of the newest one while its
+    /// PATCH is still queued or on its way. Until it lands, a frame or a
+    /// save of another setting carries an older value for this switch, so
+    /// the switch keeps showing the tap.
+    private var autoApproveTaps = 0
+    private var pendingAutoApprove: Bool?
+
+    private func keepPendingAutoApprove() {
+        if let pendingAutoApprove { settings?.autoApproveCoordinatorAsks = pendingAutoApprove }
+    }
 
     /// Shows `shown` at once, then sends it. A failure says why in `error`;
     /// once the last write in flight has finished, a batch with a failure
@@ -300,6 +325,7 @@ public final class UserSettingsStore {
             // the journal's latest word, so this answer does not override it.
             guard epoch == writeEpoch else { return }
             settings = answer
+            keepPendingAutoApprove()
         } catch {
             self[keyPath: errorKey] = "Couldn't save the setting — \(error.localizedDescription)"
             Self.logger.warning("PATCH /settings failed: \(error.localizedDescription, privacy: .public)")
@@ -321,6 +347,7 @@ public final class UserSettingsStore {
 
     private func applyLive(_ settings: UserSettings) {
         self.settings = settings
+        keepPendingAutoApprove()
         confirmed = settings
         journalWords += 1
         epoch += 1
