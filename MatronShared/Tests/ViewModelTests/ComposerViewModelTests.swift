@@ -455,6 +455,18 @@ final class ComposerViewModelTests: XCTestCase {
         XCTAssertTrue(vm.stagedAttachments.isEmpty)
     }
 
+    /// A picked file that happens to be called voice-note.m4a goes as a
+    /// file, so it is not a voice note: its retry keeps its quotes.
+    @MainActor
+    func test_aPickedFileNamedLikeAVoiceNoteIsNotOne() {
+        let url = URL(fileURLWithPath: "/tmp/voice-note.m4a")
+        var picked = StagedAttachment(url: url, filename: ComposerViewModel.voiceNoteFilename,
+                                      mimeType: ComposerViewModel.voiceNoteMimeType, sizeBytes: 1)
+        XCTAssertTrue(ComposerViewModel.isVoiceNote(picked))
+        picked.sendsAsFile = true
+        XCTAssertFalse(ComposerViewModel.isVoiceNote(picked))
+    }
+
     /// A picked audio file goes out marked `as_file`, so the bridge
     /// delivers it as a file; a recorded note and a picked document don't.
     @MainActor
