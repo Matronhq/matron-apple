@@ -19,12 +19,20 @@ public struct ItemContext: Equatable, Sendable {
     /// — the question is which conversation, and the answer stands — but
     /// not offered as a tap that would land on a chat with nothing behind
     /// it (the conversation-link pills' rule).
+    ///
+    /// The header draws it as a pill: `tag` (box letter and session short,
+    /// coloured as in the chat list) then `title`, the conversation's title
+    /// without its `[bc]` prefix. `label` (`box · title`) is what it says
+    /// to VoiceOver.
     public struct OwnerRow: Equatable, Sendable {
         public let id: String
         public let label: String
         public let isOpenable: Bool
-        public init(id: String, label: String, isOpenable: Bool = true) {
+        public let title: String
+        public let tag: SessionTagInputs?
+        public init(id: String, label: String, isOpenable: Bool = true, title: String? = nil, tag: SessionTagInputs? = nil) {
             self.id = id; self.label = label; self.isOpenable = isOpenable
+            self.title = title ?? label; self.tag = tag
         }
     }
 
@@ -55,8 +63,13 @@ public struct ItemContext: Equatable, Sendable {
     ///     (`JournalStore.conversationOriginStream(id:)`); `nil` falls back to the
     ///     journal's `originConvoTitle`, then to `unnamedConversation`.
     ///   - ownerIsOpenable: whether this device has a row for the owner.
+    ///   - ownerTitle: the owner's stored title (`[bc] Title`), if this
+    ///     device has it; else the journal's `originConvoTitle` stands in.
+    ///   - ownerTag: the owner's session tag from the local store. Without
+    ///     one, the session short in the title still makes a tag.
     public static func make(item: TrackerItem, currentConvoID: String?, mission: Mission?,
-                            ownerLabel: String?, ownerIsOpenable: Bool) -> ItemContext {
+                            ownerLabel: String?, ownerIsOpenable: Bool,
+                            ownerTitle: String? = nil, ownerTag: SessionTagInputs? = nil) -> ItemContext {
         var context = ItemContext()
         if let num = item.missionNum {
             let label = mission.map { "#\($0.num) \($0.name ?? $0.title)" } ?? "Mission #\(num)"
@@ -66,8 +79,22 @@ public struct ItemContext: Equatable, Sendable {
         // conversation, which this user cannot open.
         let origin = item.originConvoID
         if !origin.isEmpty, origin != currentConvoID {
-            context.owner = OwnerRow(id: origin, label: ownerLabel ?? item.originConvoTitle ?? unnamedConversation,
-                                     isOpenable: ownerIsOpenable)
+            let label = ownerLabel ?? item.originConvoTitle ?? unnamedConversation
+            let split = (ownerTitle ?? item.originConvoTitle).map(SessionTitle.split)
+            // The store's tag wins, but a title it was not read from (the
+            // journal's, while the local row is untitled) may still carry
+            // the session short it lacks.
+            var tag = ownerTag ?? split?.sessionShort.map { SessionTagInputs(boxLetter: nil, boxName: nil, sessionShort: $0) }
+            if tag?.sessionShort == nil, let short = split?.sessionShort { tag?.sessionShort = short }
+            var title = split?.title ?? ""
+            // A room tag (two or more boxes) already says "room": the
+            // bridge's room marker would repeat it, as chat rows drop it.
+            if (tag?.roomBoxNames.count ?? 0) >= 2,
+               let marker = SessionTitle.roomMarkers.first(where: { title.hasPrefix($0) }) {
+                title = String(title.dropFirst(marker.count))
+            }
+            if title.isEmpty { title = unnamedConversation }
+            context.owner = OwnerRow(id: origin, label: label, isOpenable: ownerIsOpenable, title: title, tag: tag)
         }
         context.handover = item.handover
         return context

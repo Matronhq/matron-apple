@@ -250,7 +250,9 @@ public final class ItemDetailViewModel {
         let mission = contextMission?.id == item.missionID ? contextMission : nil
         let owner = ownerConvoID == item.originConvoID ? ownerState : .unknown
         return ItemContext.make(item: item, currentConvoID: currentConvoID, mission: mission,
-                                ownerLabel: owner.label, ownerIsOpenable: owner.exists)
+                                ownerLabel: owner.label, ownerIsOpenable: owner.exists,
+                                ownerTitle: owner.title,
+                                ownerTag: ownerConvoID == item.originConvoID ? ownerTag : nil)
     }
 
     /// Reads for the context block. Optional so existing call sites
@@ -266,6 +268,8 @@ public final class ItemDetailViewModel {
     /// label, for `ownerConvoID` — checked against the item's origin like
     /// `contextMission` against its mission.
     private var ownerState: JournalStore.ConversationOrigin = .unknown
+    /// The owner conversation's session tag, read with each `ownerState`.
+    private var ownerTag: SessionTagInputs?
     private var ownerConvoID: String?
     /// The mission and owner the streams below follow, and whether the
     /// mission stream has started — so an item update that leaves both
@@ -275,6 +279,7 @@ public final class ItemDetailViewModel {
     private var contextOriginID: String?
     private var contextTask: Task<Void, Never>?
     private var ownerTask: Task<Void, Never>?
+    private var ownerRosterTask: Task<Void, Never>?
 
     /// Follows the item's mission, and kicks one detail fetch for it when
     /// this device lacks the mission row. Keyed on the mission, like
@@ -340,6 +345,7 @@ public final class ItemDetailViewModel {
     /// owner is "": nothing to follow.
     private func subscribeOwner(_ convoID: String) {
         ownerTask?.cancel(); ownerTask = nil
+        ownerRosterTask?.cancel(); ownerRosterTask = nil
         ownerSessionTask?.cancel(); ownerSessionTask = nil
         ownerLivenessTask?.cancel(); ownerLivenessTask = nil
         ownerSessionState = nil
@@ -372,8 +378,25 @@ public final class ItemDetailViewModel {
                 guard let self, !Task.isCancelled else { return }
                 if self.ownerConvoID != convoID { self.ownerConvoID = convoID }
                 if self.ownerState != state { self.ownerState = state }
+                // The tag follows the title (its session short) and the
+                // room's participants, both of which re-emit the origin;
+                // the box roster is watched below.
+                self.refreshOwnerTag(convoID)
             }
         }
+        ownerRosterTask = Task { [weak self] in
+            for await _ in contextStore.agentRosterStream() {
+                guard let self, !Task.isCancelled else { return }
+                self.refreshOwnerTag(convoID)
+            }
+        }
+    }
+
+    /// Re-derives the owner pill's tag from the store: box letter, room
+    /// tag and session short. Nil while this device has no row for it.
+    private func refreshOwnerTag(_ convoID: String) {
+        let tag = ownerState.exists ? contextStore?.sessionTag(convoID: convoID) : nil
+        if ownerTag != tag { ownerTag = tag }
     }
 
     /// Asks whether `convoID`'s stored session state is live. Asked again
@@ -1044,6 +1067,7 @@ public final class ItemDetailViewModel {
         // the next item delivery resubscribes to the mission and owner.
         contextTask?.cancel(); contextTask = nil
         ownerTask?.cancel(); ownerTask = nil
+        ownerRosterTask?.cancel(); ownerRosterTask = nil
         ownerSessionTask?.cancel(); ownerSessionTask = nil; ownerSessionState = nil
         ownerLivenessTask?.cancel(); ownerLivenessTask = nil
         workingLapseTask?.cancel(); workingLapseTask = nil; workingLapseDate = nil
@@ -1211,8 +1235,7 @@ public final class ItemDetailViewModel {
     /// would hide it while the spawn request stays parked on the journal
     /// for its full life — the journal closes the item itself on every
     /// terminal outcome. Only *awaiting*, though (Bugbot, PR #230): a
-    /// closed item offers Reopen, and a user's comment on a closed item
-    /// reopens it too. Once the card has resolved — an outcome row, a 409
+    /// user's comment on a closed item reopens it. Once the card has resolved — an outcome row, a 409
     /// answered elsewhere — there is nothing left to park unseen, and the
     /// reopened item closes like any other question. A card that has not
     /// synced yet (no request) still counts as awaiting.
@@ -1933,10 +1956,6 @@ public final class ItemDetailViewModel {
 
     public func close(resolution: ItemResolution, comment: String?) async {
         await run { _ = try await self.api.closeItem(id: self.itemID, resolution: resolution, comment: comment) }
-    }
-
-    public func reopen() async {
-        await run { _ = try await self.api.reopenItem(id: self.itemID, comment: nil) }
     }
 
     public func reverse() async { await close(resolution: .reversed, comment: nil) }

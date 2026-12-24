@@ -180,7 +180,7 @@ final class ShareViewModelTests: XCTestCase {
         await model.send()
 
         XCTAssertEqual(model.phase, .sent)
-        guard case let .sendMedia(convoID, _, _, name, _, _, caption, _, _)? = transport.delivered.first?.first
+        guard case let .sendMedia(convoID, _, _, name, _, _, caption, _, _, _)? = transport.delivered.first?.first
         else { return XCTFail("nothing delivered") }
         XCTAssertEqual(convoID, "c2")
         XCTAssertEqual(name, "archive.zip")
@@ -311,7 +311,7 @@ final class ShareViewModelTests: XCTestCase {
 
         XCTAssertEqual(model.phase, .sent)
         XCTAssertEqual(transport.starts, [9])
-        guard case let .sendMedia(convoID, _, _, _, _, _, caption, _, _)? = transport.delivered.first?.first
+        guard case let .sendMedia(convoID, _, _, _, _, _, caption, _, _, _)? = transport.delivered.first?.first
         else { return XCTFail("no media op") }
         XCTAssertEqual(convoID, "new-9-1")
         XCTAssertEqual(caption, "have a look")

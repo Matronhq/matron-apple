@@ -67,6 +67,6 @@ final class ItemOriginTitleTests: XCTestCase {
                             createdAt: 1, agentDeviceID: 7),
         ], headSeq: 1)
         let second = await iterator.next()
-        XCTAssertEqual(second, .init(exists: true, label: "dev-mac \u{00B7} Missions plan"))
+        XCTAssertEqual(second, .init(exists: true, label: "dev-mac \u{00B7} Missions plan", title: "Missions plan"))
     }
 }

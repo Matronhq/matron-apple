@@ -252,9 +252,9 @@ final class JournalStoreItemsTests: XCTestCase {
             return await iterator.next()
         }
         let c1 = await origin("c1"), c2 = await origin("c2"), c3 = await origin("c3"), unknown = await origin("c4-does-not-exist")
-        XCTAssertEqual(c1, .init(exists: true, label: "dev-mac \u{00B7} Missions plan"))
-        XCTAssertEqual(c2, .init(exists: true, label: "No box"))
-        XCTAssertEqual(c3, .init(exists: true, label: nil), "empty title is nil from the single-id stream too")
+        XCTAssertEqual(c1, .init(exists: true, label: "dev-mac \u{00B7} Missions plan", title: "Missions plan"))
+        XCTAssertEqual(c2, .init(exists: true, label: "No box", title: "No box"))
+        XCTAssertEqual(c3, .init(exists: true, label: nil, title: nil), "empty title is nil from the single-id stream too")
         XCTAssertEqual(unknown, .unknown, "unknown id is nil")
     }
 

@@ -679,7 +679,7 @@ public final class ComposerViewModel {
                     try await timeline.sendFile(
                         data, filename: attachment.filename,
                         mimeType: attachment.mimeType, caption: itemCaption,
-                        batch: batch, progress: onProgress
+                        asFile: attachment.sendsAsFile, batch: batch, progress: onProgress
                     )
                 }
             } catch {
@@ -848,7 +848,7 @@ public final class ComposerViewModel {
     /// A voice note back in the tray after a failed send: its retry, like
     /// the note itself, carries no quotes.
     static func isVoiceNote(_ attachment: StagedAttachment) -> Bool {
-        attachment.filename == voiceNoteFilename && attachment.mimeType == voiceNoteMimeType
+        attachment.filename == voiceNoteFilename && attachment.mimeType == voiceNoteMimeType && !attachment.sendsAsFile
     }
     static let voiceNoteMimeType = "audio/mp4"
 

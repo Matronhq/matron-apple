@@ -410,13 +410,23 @@ extension JournalStore {
     }
 
     /// One conversation as the item detail's owner row reads it: whether
-    /// this device has its row, and its origin label.
+    /// this device has its row, its origin label, and its stored title.
     public struct ConversationOrigin: Equatable, Sendable {
         public let exists: Bool
         /// Same label as `conversationOriginLabels()`: `nil` when unknown or
         /// untitled.
         public let label: String?
-        public init(exists: Bool, label: String?) { self.exists = exists; self.label = label }
+        /// The conversation's title as stored, session short and all
+        /// (`[bc] Title`): the owner pill restyles the short as a tag and
+        /// shows the rest. `nil` when unknown or untitled.
+        public let title: String?
+        /// The room's participant boxes as stored (`participants`), so the
+        /// stream re-emits when a box joins or leaves a room and the owner
+        /// pill's room tag follows. `nil` for anything that is not a room.
+        public let participants: String?
+        public init(exists: Bool, label: String?, title: String? = nil, participants: String? = nil) {
+            self.exists = exists; self.label = label; self.title = title; self.participants = participants
+        }
         public static let unknown = ConversationOrigin(exists: false, label: nil)
     }
 
@@ -446,13 +456,15 @@ extension JournalStore {
 
     private static func conversationOrigin(_ db: Database, id: String) throws -> ConversationOrigin {
         guard let row = try Row.fetchOne(db, sql: """
-            SELECT conversation.title AS title, agent.name AS agent_name
+            SELECT conversation.title AS title, conversation.participants AS participants, agent.name AS agent_name
             FROM conversation LEFT JOIN agent ON agent.id = conversation.agent_device_id
             WHERE conversation.id = ?
             """, arguments: [id]) else { return .unknown }
         let title: String = row["title"]
         return ConversationOrigin(exists: true,
-                                  label: title.isEmpty ? nil : originLabel(title: title, agentName: row["agent_name"]))
+                                  label: title.isEmpty ? nil : originLabel(title: title, agentName: row["agent_name"]),
+                                  title: title.isEmpty ? nil : title,
+                                  participants: row["participants"])
     }
 
     /// A conversation's own title, for the conversation-link pills under a

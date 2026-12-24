@@ -81,21 +81,21 @@ final class ItemDetailJumpToBottomTests: XCTestCase {
 }
 
 final class ItemResolveControlLabelTests: XCTestCase {
-    /// A consent ask's item is open exactly while its request waits; the
-    /// journal answers 409 to reopening one, so a closed one has no menu.
-    func testAClosedConsentItemOffersNoReopen() {
-        XCTAssertTrue(ItemResolveControl.hasActions(isOpen: false, resolutions: [], canReopen: true))
-        XCTAssertFalse(ItemResolveControl.hasActions(isOpen: false, resolutions: [], canReopen: false))
-        XCTAssertTrue(ItemResolveControl.hasActions(isOpen: true, resolutions: [.cancelled], canReopen: false))
-        XCTAssertFalse(ItemResolveControl.hasActions(isOpen: true, resolutions: [], canReopen: true))
+    /// A closed item offers no Reopen (replying reopens it), so without a
+    /// link it has no menu; an open one has a menu while it has a close.
+    func testAClosedItemOffersNoReopen() {
+        XCTAssertFalse(ItemResolveControl.hasActions(isOpen: false, resolutions: []))
+        XCTAssertFalse(ItemResolveControl.hasActions(isOpen: false, resolutions: [.done, .cancelled]))
+        XCTAssertTrue(ItemResolveControl.hasActions(isOpen: true, resolutions: [.cancelled]))
+        XCTAssertFalse(ItemResolveControl.hasActions(isOpen: true, resolutions: []))
     }
 
-    /// Copy link is always there when the item has a link, so even a
-    /// closed consent item keeps a menu.
+    /// Copy link is always there when the item has a link, so a closed
+    /// item keeps a menu.
     func testCopyLinkAloneIsEnoughForAMenu() {
         let link = URL(string: "https://journal.example.com/u/alice/412")!
-        XCTAssertTrue(ItemResolveControl.hasActions(isOpen: false, resolutions: [], canReopen: false, copyLink: link))
-        XCTAssertTrue(ItemResolveControl.hasActions(isOpen: true, resolutions: [], canReopen: true, copyLink: link))
+        XCTAssertTrue(ItemResolveControl.hasActions(isOpen: false, resolutions: [], copyLink: link))
+        XCTAssertTrue(ItemResolveControl.hasActions(isOpen: true, resolutions: [], copyLink: link))
     }
 
     func testEntriesNameTheActNotTheState() {

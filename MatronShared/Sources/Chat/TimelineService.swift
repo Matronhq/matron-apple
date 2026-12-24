@@ -76,6 +76,12 @@ public protocol TimelineService: Sendable {
     func sendFile(_ data: Data, filename: String, mimeType: String, caption: String?,
                   batch: AttachmentBatchTag?,
                   progress: (@Sendable (Double) -> Void)?) async throws
+    /// A file the user picked, as opposed to one the app recorded:
+    /// `asFile` asks the bridge to deliver an audio file as a file, not
+    /// transcribe it as a voice note (`StagedAttachment.sendsAsFile`).
+    func sendFile(_ data: Data, filename: String, mimeType: String, caption: String?,
+                  asFile: Bool, batch: AttachmentBatchTag?,
+                  progress: (@Sendable (Double) -> Void)?) async throws
 
     /// Loads older history. UI subscribes via `items()`.
     /// Returns `true` once the start of the conversation's
@@ -191,5 +197,14 @@ public extension TimelineService {
                   progress: (@Sendable (Double) -> Void)?) async throws {
         try await sendFile(data, filename: filename, mimeType: mimeType, caption: caption,
                            progress: progress)
+    }
+
+    /// Default: drop the flag — a transport without it sends the file as
+    /// before.
+    func sendFile(_ data: Data, filename: String, mimeType: String, caption: String?,
+                  asFile: Bool, batch: AttachmentBatchTag?,
+                  progress: (@Sendable (Double) -> Void)?) async throws {
+        try await sendFile(data, filename: filename, mimeType: mimeType, caption: caption,
+                           batch: batch, progress: progress)
     }
 }

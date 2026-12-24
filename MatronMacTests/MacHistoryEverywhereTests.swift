@@ -46,8 +46,8 @@ final class MacHistoryEverywhereTests: XCTestCase {
     private static func leadingCapsule(itemWithChrome: Bool) async throws -> CGRect? {
         let model = MacChatHeaderModel()
         model.item = MacItemHeaderProps(itemID: "it_1", publisher: ObjectIdentifier(model), isOpen: true,
-                                        resolutions: [], isBusy: false, canReopen: false, copyLink: nil,
-                                        onClose: { _ in }, onReopen: {})
+                                        resolutions: [], isBusy: false, copyLink: nil,
+                                        onClose: { _ in })
         if itemWithChrome {
             model.coordinatorPage = MacCoordinatorPageChrome(
                 navigation: MacNavigationActions(canGoBack: false, canGoForward: false, goBack: {}, goForward: {}),

@@ -157,7 +157,7 @@ final class ItemReplyComposerTests: XCTestCase {
             model: .init(item: item, comments: comments, pending: [], availableResolutions: [.done], isBusy: false),
             draft: .constant(""), image: { _ in nil },
             onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-            onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {},
+            onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
             now: t0.addingTimeInterval(86_400))
         let hosting = UIHostingController(rootView: ItemNativeThreadView(detail: detail)
             .environment(\.itemCommentField, ItemDetailHost.replyField(stagingInto: FakeStager())))

@@ -2,10 +2,11 @@ import Foundation
 import os
 import MatronJournal
 
-/// Settings' "Let the Coordinator approve chats and spawns" switch: the
-/// journal's `consent` flag on `/coordinator`. Read on `load()`, written
-/// optimistically: the toggle moves at once, and a failed `PUT` puts it
-/// back and says why.
+/// Settings' "Let the Coordinator approve chats and spawns" switch (the
+/// journal's `consent` flag on `/coordinator`) and its "Let the
+/// Coordinator approve file transfers" switch (`transfer_consent`). Read on
+/// `load()`, written optimistically: the toggle moves at once, and a failed
+/// `PUT` puts it back and says why.
 @Observable @MainActor
 public final class CoordinatorConsentStore {
     private static let logger = Logger(subsystem: "chat.matron", category: "coordinator-consent")
@@ -16,6 +17,11 @@ public final class CoordinatorConsentStore {
     public private(set) var isEnabled: Bool?
     /// The last failed write, for the row to show. Cleared by the next one.
     public private(set) var errorMessage: String?
+    /// The file-transfers switch: `nil` until the journal answers, and for
+    /// a journal without it.
+    public private(set) var transfersEnabled: Bool?
+    /// The last failed write of the file-transfers switch.
+    public private(set) var transfersErrorMessage: String?
 
     private let api: any CoordinatorConsentProviding
     /// Bumped by every write, so a `GET` that started before one is dropped
@@ -28,20 +34,42 @@ public final class CoordinatorConsentStore {
     /// Writes go one at a time, in tap order, so the journal ends on the
     /// user's last tap — two `PUT`s in flight could land the other way round.
     private var lastWrite: Task<Void, Never>?
+    /// The same three for the file-transfers switch.
+    private var transfersEpoch = 0
+    private var transfersConfirmed: Bool?
+    private var lastTransfersWrite: Task<Void, Never>?
+    /// Writes not yet answered, per switch: a read that overlaps one is dropped.
+    private var writesInFlight = 0
+    private var transfersWritesInFlight = 0
 
     public init(api: any CoordinatorConsentProviding) {
         self.api = api
     }
 
     public func load() async {
+        // A read that overlaps a write (one still going out when it starts,
+        // or a tap while it is on its way) may carry the value from before
+        // the write: it is dropped, and the write's answer stands.
         let startEpoch = epoch
+        let consentQuiet = writesInFlight == 0
+        let startTransfersEpoch = transfersEpoch
+        let transfersQuiet = transfersWritesInFlight == 0
+        let values: CoordinatorConsents
         do {
-            let value = try await api.coordinatorConsent()
-            guard epoch == startEpoch else { return }
-            confirmed = value
-            isEnabled = value
+            values = try await api.coordinatorConsents()
         } catch {
             Self.logger.warning("GET /coordinator failed: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        // Each switch takes its half of the answer on its own terms: a tap
+        // on one does not drop the other's value.
+        if consentQuiet, epoch == startEpoch, writesInFlight == 0 {
+            confirmed = values.consent
+            isEnabled = values.consent
+        }
+        if transfersQuiet, transfersEpoch == startTransfersEpoch, transfersWritesInFlight == 0 {
+            transfersConfirmed = values.transfers
+            transfersEnabled = values.transfers
         }
     }
 
@@ -52,7 +80,9 @@ public final class CoordinatorConsentStore {
         isEnabled = enabled
         errorMessage = nil
         let prior = lastWrite
+        writesInFlight += 1
         let write = Task { @MainActor [api] in
+            defer { self.writesInFlight -= 1 }
             await prior?.value
             do {
                 let stored = try await api.setCoordinatorConsent(enabled) ?? enabled
@@ -65,6 +95,31 @@ public final class CoordinatorConsentStore {
             }
         }
         lastWrite = write
+        await write.value
+    }
+
+    public func setTransfers(_ enabled: Bool) async {
+        guard transfersEnabled != enabled else { return }
+        transfersEpoch += 1
+        let writeEpoch = transfersEpoch
+        transfersEnabled = enabled
+        transfersErrorMessage = nil
+        let prior = lastTransfersWrite
+        transfersWritesInFlight += 1
+        let write = Task { @MainActor [api] in
+            defer { self.transfersWritesInFlight -= 1 }
+            await prior?.value
+            do {
+                let stored = try await api.setCoordinatorTransferConsent(enabled) ?? enabled
+                self.transfersConfirmed = stored
+                if self.transfersEpoch == writeEpoch { self.transfersEnabled = stored }
+            } catch {
+                guard self.transfersEpoch == writeEpoch else { return }
+                self.transfersEnabled = self.transfersConfirmed
+                self.transfersErrorMessage = error.localizedDescription
+            }
+        }
+        lastTransfersWrite = write
         await write.value
     }
 }

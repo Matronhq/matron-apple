@@ -5,7 +5,7 @@ import MatronModels
 
 /// Full detail surface for a single tracker item: header, body, item-level
 /// attachments, the comment thread (including in-flight pending comments),
-/// the close/reopen action bar, and the reply composer. A pure leaf view —
+/// the resolve menu, and the reply composer. A pure leaf view —
 /// the host view model supplies everything through `Model` and the closure
 /// bag, and this view never touches Journal/ViewModels directly (DesignSystem
 /// may only depend on Models/Events/Search).
@@ -136,7 +136,6 @@ public struct ItemDetailView: View {
     let onAttach: () -> Void
     let onVoiceNote: () -> Void
     let onClose: (ItemResolution) -> Void
-    let onReopen: () -> Void
     /// Reference instant for relative comment-date captions ("5 min ago").
     /// Defaulted to `Date()` so existing/host call sites stay source-compatible;
     /// snapshot tests pass a fixed instant so the thread renders deterministically.
@@ -303,7 +302,7 @@ public struct ItemDetailView: View {
     @State fileprivate var cardSelection = MessageSelectionController()
     /// The host has no header of its own over the thread (the Mac Decisions
     /// page): the thread runs up under the window's clear title bar, and
-    /// the host draws the resolve/reopen menu there instead of the pinned
+    /// the host draws the resolve menu there instead of the pinned
     /// ⋯ row.
     @Environment(\.itemDetailFillsTitleBar) private var fillsTitleBar
     @Environment(\.trackerNumberLinks) private var trackerNumberLinks
@@ -313,6 +312,8 @@ public struct ItemDetailView: View {
     /// narrows (`titleBarMenuReserve`).
     @State private var titleBarReserve: CGFloat = 0
     #endif
+    /// The owner pill's session tag takes its box hue from the scheme.
+    @Environment(\.colorScheme) private var colorScheme
 
     /// For previews and tests: a `Binding` made in the caller's body
     /// subscribes that body to the draft, so hosts pass an `ItemReplyDraft`.
@@ -321,7 +322,7 @@ public struct ItemDetailView: View {
                 expired: @escaping (TrackerAttachment) -> Bool = { $0.isExpired && !$0.hasKeptPreview },
                 onOpenAttachment: @escaping (TrackerAttachment) -> Void, onOpenLink: @escaping (URL) -> Void,
                 onOpenConversation: @escaping (String) -> Void, onSubmit: @escaping () -> Void, onAttach: @escaping () -> Void,
-                onVoiceNote: @escaping () -> Void, onClose: @escaping (ItemResolution) -> Void, onReopen: @escaping () -> Void,
+                onVoiceNote: @escaping () -> Void, onClose: @escaping (ItemResolution) -> Void,
                 now: Date = Date(), startsAtBottom: Bool = false, onBottomVisibilityChange: ((Bool) -> Void)? = nil,
                 onAnswerSpawn: ((Bool) -> Void)? = nil, onOpenRoom: ((String) -> Void)? = nil,
                 onAction: ((String) -> Void)? = nil, onRemoveAttachment: @escaping (UUID) -> Void = { _ in },
@@ -336,7 +337,7 @@ public struct ItemDetailView: View {
         self.init(model: model, draft: ItemReplyDraft(draft), image: image, animation: animation, expired: expired,
                   onOpenAttachment: onOpenAttachment,
                   onOpenLink: onOpenLink, onOpenConversation: onOpenConversation, onSubmit: onSubmit, onAttach: onAttach,
-                  onVoiceNote: onVoiceNote, onClose: onClose, onReopen: onReopen, now: now, startsAtBottom: startsAtBottom,
+                  onVoiceNote: onVoiceNote, onClose: onClose, now: now, startsAtBottom: startsAtBottom,
                   onBottomVisibilityChange: onBottomVisibilityChange, onAnswerSpawn: onAnswerSpawn, onOpenRoom: onOpenRoom,
                   onAction: onAction, onRemoveAttachment: onRemoveAttachment, replyDelivery: replyDelivery,
                   onCommentAction: onCommentAction, onOpenMission: onOpenMission,
@@ -350,7 +351,7 @@ public struct ItemDetailView: View {
                 expired: @escaping (TrackerAttachment) -> Bool = { $0.isExpired && !$0.hasKeptPreview },
                 onOpenAttachment: @escaping (TrackerAttachment) -> Void, onOpenLink: @escaping (URL) -> Void,
                 onOpenConversation: @escaping (String) -> Void, onSubmit: @escaping () -> Void, onAttach: @escaping () -> Void,
-                onVoiceNote: @escaping () -> Void, onClose: @escaping (ItemResolution) -> Void, onReopen: @escaping () -> Void,
+                onVoiceNote: @escaping () -> Void, onClose: @escaping (ItemResolution) -> Void,
                 now: Date = Date(), startsAtBottom: Bool = false, onBottomVisibilityChange: ((Bool) -> Void)? = nil,
                 onAnswerSpawn: ((Bool) -> Void)? = nil, onOpenRoom: ((String) -> Void)? = nil,
                 onAction: ((String) -> Void)? = nil, onRemoveAttachment: @escaping (UUID) -> Void = { _ in },
@@ -370,7 +371,7 @@ public struct ItemDetailView: View {
         self.expired = expired
         self.onOpenAttachment = onOpenAttachment
         self.onOpenLink = onOpenLink; self.onOpenConversation = onOpenConversation; self.onSubmit = onSubmit
-        self.onAttach = onAttach; self.onVoiceNote = onVoiceNote; self.onClose = onClose; self.onReopen = onReopen
+        self.onAttach = onAttach; self.onVoiceNote = onVoiceNote; self.onClose = onClose
         self.now = now; self.startsAtBottom = startsAtBottom; self.onBottomVisibilityChange = onBottomVisibilityChange
         self.onAnswerSpawn = onAnswerSpawn; self.onOpenRoom = onOpenRoom; self.onAction = onAction
         self.onRemoveAttachment = onRemoveAttachment
@@ -439,14 +440,14 @@ public struct ItemDetailView: View {
     public func reportBottomVisibility(_ atBottom: Bool) { onBottomVisibilityChange?(atBottom) }
 
     #if os(macOS)
-    /// The pinned resolve/reopen row over the thread, for a host that draws
+    /// The pinned resolve row over the thread, for a host that draws
     /// the thread itself. The Decisions page draws the control in its
     /// title bar instead (`itemDetailFillsTitleBar`).
     public func resolveControlRow(copyLink: URL? = nil) -> some View {
         HStack {
             Spacer()
-            ItemResolveControl(isOpen: item.state == .open, resolutions: model.availableResolutions, isBusy: model.isBusy, canReopen: !item.isConsentAsk,
-                               copyLink: copyLink, onClose: onClose, onReopen: onReopen)
+            ItemResolveControl(isOpen: item.state == .open, resolutions: model.availableResolutions, isBusy: model.isBusy,
+                               copyLink: copyLink, onClose: onClose)
                 .menuStyle(.borderlessButton).fixedSize()
         }
         .padding(.horizontal, 12).padding(.top, 8)
@@ -528,7 +529,7 @@ public struct ItemDetailView: View {
         VStack(spacing: 0) {
             #if os(macOS)
             // The Mac pane has no navigation bar of its own to host the
-            // resolve/reopen menu (its pushes share the window toolbar),
+            // resolve menu (its pushes share the window toolbar),
             // so a slim pinned row above the thread stands in — pinned,
             // not in the scrolling header, so it stays reachable after
             // reading to the tail (Bugbot). The iOS host puts the same
@@ -881,24 +882,27 @@ public struct ItemDetailView: View {
                     Text(verbatim: " · \(ItemGlyph.label(item.kind))")
                 }
                 .font(.caption).foregroundStyle(.matronSecondary)
-                Spacer()
+                .fixedSize()
+                if let owner = model.context.owner { ownerPill(owner) }
+                Spacer(minLength: 8)
                 statusPill
             }
             .padding(.trailing, fillsTitleBar ? titleBarReserve : 0)
-            if !model.context.isEmpty || showsIntegrationContext { contextBlock(model.context) }
+            if hasContextRows(model.context) { contextBlock(model.context) }
             Text(item.title).font(ItemTypography.titleFont).textSelection(.enabled)
         }
     }
     #else
-    /// The phone's header: the title first, right under the navigation
-    /// bar, which carries the kind, number, status and mission
-    /// (`navigationSummary`). Then the owner conversation and the links,
-    /// side by side wherever they fit. Labels are left out here: they sort
+    /// The phone's header: the session that filed the item as a pill
+    /// (`ownerPill`), then the title, right under the navigation bar, which
+    /// carries the kind, number, status and mission (`navigationSummary`).
+    /// Then the links, side by side wherever they fit. Labels are left out here: they sort
     /// items for agents and say little to someone reading the thread.
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let owner = model.context.owner { ownerPill(owner) }
             Text(item.title).font(ItemTypography.titleFont).textSelection(.enabled)
-            if model.context.owner != nil || !item.links.isEmpty || showsIntegrationContext {
+            if !item.links.isEmpty || showsIntegrationContext {
                 ItemHeaderFlow(spacing: 14, lineSpacing: 4) {
                     contextRows(model.context, includesMission: false)
                     linkList
@@ -1004,12 +1008,54 @@ public struct ItemDetailView: View {
             }
             .accessibilityElement(children: .combine)
         }
-        if let owner = context.owner {
-            contextRow(owner.label, systemImage: "bubble.left.and.bubble.right",
-                       accessibility: "Conversation: \(owner.label)"
-                           + (owner.isOpenable ? "" : ", not on this device yet"),
-                       hint: "Opens the conversation",
-                       action: owner.isOpenable ? { onOpenConversation(owner.id) } : nil)
+    }
+
+    /// Whether the context block has a row to draw: the owner is the
+    /// header's pill, not a row.
+    private func hasContextRows(_ context: ItemContext) -> Bool {
+        context.mission != nil || context.handover != nil || showsIntegrationContext
+    }
+
+    /// The session that filed the item, as a pill: its coloured session
+    /// tag (box letter and session short, as in the chat list) and its
+    /// title, in a tinted capsule. It sits with the kind and number on the
+    /// Mac and over the title on the phone, so the reader sees who is
+    /// asking before the body. A tap opens the conversation, when this
+    /// device has it.
+    @ViewBuilder
+    private func ownerPill(_ owner: ItemContext.OwnerRow) -> some View {
+        let tagRun = owner.tag.flatMap { tag in
+            SessionTagText.room(letters: tag.roomBoxShorts, names: tag.roomBoxNames,
+                                sessionShort: tag.sessionShort, colorScheme: colorScheme)
+                ?? SessionTagText.run(boxLetter: tag.boxLetter, boxName: tag.boxName,
+                                      sessionShort: tag.sessionShort, colorScheme: colorScheme)
+        }
+        // One `Text`, so the title truncates and the tag keeps its colours
+        // (a `.foregroundStyle` over the whole run would flatten them).
+        let text = tagRun.map { $0 + Text(verbatim: " ") + Text(verbatim: owner.title).foregroundStyle(.primary) }
+            ?? Text(verbatim: owner.title).foregroundStyle(.primary)
+        let pill = HStack(spacing: 5) {
+            Image(systemName: "bubble.left.and.bubble.right").imageScale(.small).foregroundStyle(.matronSecondary)
+            text.lineLimit(1).truncationMode(.tail)
+        }
+        .font(.caption.weight(.medium))
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(Color.secondary.opacity(0.14), in: Capsule())
+        .contentShape(Capsule())
+        let spoken = "Asked from \(owner.label)"
+            + (owner.tag.flatMap {
+                SessionTagText.plainLabel(boxName: $0.boxName, sessionShort: $0.sessionShort, roomBoxNames: $0.roomBoxNames)
+            }.map { ", \($0)" } ?? "")
+        if owner.isOpenable {
+            Button { onOpenConversation(owner.id) } label: { pill }
+                .buttonStyle(.plain)
+                .accessibilityLabel(spoken)
+                .accessibilityHint("Opens the conversation")
+                .accessibilityIdentifier("item.owner")
+        } else {
+            pill.accessibilityElement(children: .ignore)
+                .accessibilityLabel(spoken + ", not on this device yet")
+                .accessibilityIdentifier("item.owner")
         }
     }
 

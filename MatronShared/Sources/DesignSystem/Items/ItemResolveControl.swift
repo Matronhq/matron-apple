@@ -6,7 +6,7 @@ import AppKit
 import UIKit
 #endif
 
-/// The item's resolve/reopen menu — an `ellipsis.circle` in the top
+/// The item's resolve menu — an `ellipsis.circle` in the top
 /// right corner (the iOS navigation bar, the Mac thread header), not a
 /// button above the keyboard. It used to sit in an action bar over the
 /// composer, where a "Close" read as "close this screen" and, worse,
@@ -15,6 +15,9 @@ import UIKit
 /// answered by *replying*, and a task or decision is usually settled in
 /// the thread too, so the control lives out of the composer's way and
 /// names each outcome as the act it performs ("Mark done", "Dismiss").
+/// A closed item offers no Reopen: replying to it in the thread reopens
+/// it (the journal does that on any user comment), so the only way back
+/// is the natural one.
 /// The host decides which resolutions are honest to offer
 /// (`ItemDetailViewModel.availableResolutions`).
 ///
@@ -26,39 +29,34 @@ public struct ItemResolveControl: View {
     let isOpen: Bool
     let resolutions: [ItemResolution]
     let isBusy: Bool
-    /// False for a consent ask's item: it is open exactly while its request
-    /// waits for an answer, and the journal refuses to reopen one (409), so
-    /// a closed one offers no menu at all.
-    let canReopen: Bool
     /// The item's shareable link, for Copy link; `nil` leaves it out (no
     /// signed-in journal to build it from).
     let copyLink: URL?
     let onClose: (ItemResolution) -> Void
-    let onReopen: () -> Void
 
     /// Set when Copy link ran, so the ⋯ shows a tick for a moment.
     @State private var copied = false
     /// Counts the copies, so each one restarts the tick's timer.
     @State private var copies = 0
 
-    public init(isOpen: Bool, resolutions: [ItemResolution], isBusy: Bool, canReopen: Bool = true,
+    public init(isOpen: Bool, resolutions: [ItemResolution], isBusy: Bool,
                 copyLink: URL? = nil,
-                onClose: @escaping (ItemResolution) -> Void, onReopen: @escaping () -> Void) {
-        self.isOpen = isOpen; self.resolutions = resolutions; self.isBusy = isBusy; self.canReopen = canReopen
+                onClose: @escaping (ItemResolution) -> Void) {
+        self.isOpen = isOpen; self.resolutions = resolutions; self.isBusy = isBusy
         self.copyLink = copyLink
-        self.onClose = onClose; self.onReopen = onReopen
+        self.onClose = onClose
     }
 
-    /// Whether there is anything to offer: Copy link, a close for an open
-    /// item, Reopen for a closed one that may be reopened.
-    public static func hasActions(isOpen: Bool, resolutions: [ItemResolution], canReopen: Bool,
+    /// Whether there is anything to offer: Copy link, or a close for an
+    /// open item.
+    public static func hasActions(isOpen: Bool, resolutions: [ItemResolution],
                                   copyLink: URL? = nil) -> Bool {
-        copyLink != nil || hasStateActions(isOpen: isOpen, resolutions: resolutions, canReopen: canReopen)
+        copyLink != nil || offersCloses(isOpen: isOpen, resolutions: resolutions)
     }
 
-    /// Whether there is a close or a reopen to offer.
-    static func hasStateActions(isOpen: Bool, resolutions: [ItemResolution], canReopen: Bool) -> Bool {
-        isOpen ? !resolutions.isEmpty : canReopen
+    /// Whether there is a close to offer.
+    static func offersCloses(isOpen: Bool, resolutions: [ItemResolution]) -> Bool {
+        isOpen && !resolutions.isEmpty
     }
 
     /// Puts `url` on the clipboard as plain text, as a pasted link reads
@@ -94,20 +92,15 @@ public struct ItemResolveControl: View {
     }
 
     public var body: some View {
-        if Self.hasActions(isOpen: isOpen, resolutions: resolutions, canReopen: canReopen, copyLink: copyLink) {
+        if Self.hasActions(isOpen: isOpen, resolutions: resolutions, copyLink: copyLink) {
             Menu {
-                if Self.hasStateActions(isOpen: isOpen, resolutions: resolutions, canReopen: canReopen) {
+                if Self.offersCloses(isOpen: isOpen, resolutions: resolutions) {
                     Section {
-                        if isOpen {
-                            ForEach(resolutions, id: \.self) { r in
-                                Button(role: r == .cancelled ? .destructive : nil) { onClose(r) } label: {
-                                    Label(Self.actionLabel(r), systemImage: Self.symbol(r))
-                                }
-                                .disabled(isBusy)
+                        ForEach(resolutions, id: \.self) { r in
+                            Button(role: r == .cancelled ? .destructive : nil) { onClose(r) } label: {
+                                Label(Self.actionLabel(r), systemImage: Self.symbol(r))
                             }
-                        } else {
-                            Button { onReopen() } label: { Label("Reopen", systemImage: "arrow.uturn.backward.circle") }
-                                .disabled(isBusy)
+                            .disabled(isBusy)
                         }
                     }
                 }

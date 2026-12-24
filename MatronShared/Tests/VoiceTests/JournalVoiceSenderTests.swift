@@ -41,7 +41,7 @@ final class JournalVoiceSenderTests: XCTestCase {
     func testAVoiceNoteToAConversationIsAFileSend() async throws {
         let log = Log()
         try await makeSender(log).sendVoiceNote(blobRef: "m-1", size: 9, to: .conversation("c1"))
-        guard case .sendMedia(let convoID, let type, let blobRef, let name, let contentType, let size, let caption, let batch, _)? = log.ops.first else {
+        guard case .sendMedia(let convoID, let type, let blobRef, let name, let contentType, let size, let caption, let batch, _, _)? = log.ops.first else {
             return XCTFail("expected a media send")
         }
         XCTAssertEqual(convoID, "c1"); XCTAssertEqual(type, "file"); XCTAssertEqual(blobRef, "m-1")

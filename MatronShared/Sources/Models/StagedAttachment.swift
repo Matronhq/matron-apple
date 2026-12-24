@@ -37,15 +37,22 @@ public struct StagedAttachment: Identifiable, Equatable, Sendable {
     /// the frame would sit waiting for siblings that already went out, and
     /// the user's one message would arrive fractured.
     public var batchTag: AttachmentBatchTag?
+    /// An audio file the user picked, dropped or pasted, as opposed to a
+    /// recording the app made: it goes out marked `as_file`, so the bridge
+    /// delivers it as a file instead of transcribing it as a voice note.
+    /// Set when it is staged, from where it came from, never guessed from
+    /// the name at send time.
+    public var sendsAsFile: Bool
 
     public init(id: UUID = UUID(), url: URL, filename: String, mimeType: String, sizeBytes: Int,
-                batchTag: AttachmentBatchTag? = nil) {
+                batchTag: AttachmentBatchTag? = nil, sendsAsFile: Bool = false) {
         self.id = id
         self.url = url
         self.filename = filename
         self.mimeType = mimeType
         self.sizeBytes = sizeBytes
         self.batchTag = batchTag
+        self.sendsAsFile = sendsAsFile
     }
 
     /// Drives both the tray (thumbnail vs. file chip) and the send path
@@ -130,12 +137,15 @@ public struct StagedAttachment: Identifiable, Equatable, Sendable {
             throw error
         }
         let size = (try? FileManager.default.attributesOfItem(atPath: destination.path)[.size] as? Int) ?? 0
+        let type = mimeType(forExtension: source.pathExtension)
+        // A file the user chose: audio goes as a file, never as a voice note.
         return StagedAttachment(
             id: id,
             url: destination,
             filename: name,
-            mimeType: mimeType(forExtension: source.pathExtension),
-            sizeBytes: size
+            mimeType: type,
+            sizeBytes: size,
+            sendsAsFile: type.hasPrefix("audio/")
         )
     }
 

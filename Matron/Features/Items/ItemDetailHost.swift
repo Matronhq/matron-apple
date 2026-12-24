@@ -202,7 +202,6 @@ struct ItemDetailHost: View {
                     onAttach: {},
                     onVoiceNote: { Task { await startRecording(vm) } },
                     onClose: { resolution in Task { await vm.close(resolution: resolution, comment: nil) } },
-                    onReopen: { Task { await vm.reopen() } },
                     startsAtBottom: startsAtBottom,
                     onBottomVisibilityChange: { isAtBottom = $0 },
                     onAnswerSpawn: { approve in Task { await vm.answerSpawn(approve: approve) } },
@@ -236,15 +235,14 @@ struct ItemDetailHost: View {
                     .environment(\.itemCommentField, Self.replyField(stagingInto: vm))
                     .environment(\.itemCommentRecording, replyRecording)
                     .environment(\.itemCommentAttachOptions, attachOptions)
-                    // Resolve/reopen lives in the navigation bar's top-right
+                    // The resolve menu lives in the navigation bar's top-right
                     // corner, out of the composer's way (see the control's
                     // own doc comment).
                     .toolbar {
                         ToolbarItem(placement: .primaryAction) {
-                            ItemResolveControl(isOpen: item.state == .open, resolutions: vm.availableResolutions, isBusy: vm.isBusy, canReopen: !item.isConsentAsk,
+                            ItemResolveControl(isOpen: item.state == .open, resolutions: vm.availableResolutions, isBusy: vm.isBusy,
                                                copyLink: trackerNumberLinks?.origin.url(for: item.num),
-                                               onClose: { resolution in Task { await vm.close(resolution: resolution, comment: nil) } },
-                                               onReopen: { Task { await vm.reopen() } })
+                                               onClose: { resolution in Task { await vm.close(resolution: resolution, comment: nil) } })
                         }
                     }
                     .overlay(alignment: .bottom) {

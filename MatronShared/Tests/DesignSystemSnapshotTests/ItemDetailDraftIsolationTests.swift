@@ -45,7 +45,7 @@ final class ItemDetailDraftIsolationTests: XCTestCase {
             ItemDetailView(model: model, draft: ItemReplyDraft(get: { draft.text }, set: { draft.text = $0 }),
                            image: { _ in nil }, onOpenAttachment: { _ in }, onOpenLink: { _ in },
                            onOpenConversation: { _ in }, onSubmit: {}, onAttach: {}, onVoiceNote: {},
-                           onClose: { _ in }, onReopen: {}, now: Date(timeIntervalSince1970: 1_770_010_000))
+                           onClose: { _ in }, now: Date(timeIntervalSince1970: 1_770_010_000))
                 .environment(\.itemCommentField, ItemCommentFieldFactory { field in
                     AnyView(ProbeField(draft: field.draft, log: log))
                 })

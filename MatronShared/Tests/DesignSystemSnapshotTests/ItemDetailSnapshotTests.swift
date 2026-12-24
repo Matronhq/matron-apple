@@ -20,7 +20,8 @@ final class ItemDetailSnapshotTests: XCTestCase {
         let model = ItemDetailView.Model(item: item, comments: comments,
                                          pending: [.init(id: "L1", body: "Also rename the module", attachmentCount: 0, attempts: 2, lastError: "offline"),
                                                    .init(id: "L2", body: "Fix the tests too", attachmentCount: 0, attempts: 0, lastError: nil)],
-                                         context: .init(owner: .init(id: "c1", label: "auth refactor")), availableResolutions: [.answered, .cancelled], isBusy: false)
+                                         context: .init(owner: .init(id: "c1", label: "lab-mac \u{00B7} [ab] auth refactor", title: "auth refactor",
+                                                                     tag: SessionTagInputs(boxLetter: "L", boxName: "lab-mac", sessionShort: "ab"))), availableResolutions: [.answered, .cancelled], isBusy: false)
         let view = ItemDetailView(model: model, draft: .constant(""),
                                   image: { _ in
                                       Image(size: CGSize(width: 320, height: 200), label: Text("shot")) { ctx in
@@ -28,7 +29,7 @@ final class ItemDetailSnapshotTests: XCTestCase {
                                       }
                                   },
                                   onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-                                  onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {},
+                                  onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
                                   now: Date(timeIntervalSince1970: 1_770_000_600))
             .frame(width: 380, height: 760)
         assertVariants(of: view, named: "ItemDetail_question")
@@ -47,7 +48,7 @@ final class ItemDetailSnapshotTests: XCTestCase {
         let model = ItemDetailView.Model(item: item, comments: [status], pending: [], availableResolutions: [], isBusy: false)
         let view = ItemDetailView(model: model, draft: .constant("Draft text"), image: { _ in nil },
                                   onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-                                  onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {},
+                                  onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
                                   now: Date(timeIntervalSince1970: 1_770_000_600))
             .frame(width: 380, height: 520)
         assertVariants(of: view, named: "ItemDetail_closedDecision")
@@ -69,7 +70,7 @@ final class ItemDetailSnapshotTests: XCTestCase {
                                          availableResolutions: [.answered], isBusy: false)
         let view = ItemDetailView(model: model, draft: .constant(""), image: { _ in nil },
                                   onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-                                  onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {},
+                                  onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
                                   now: Date(timeIntervalSince1970: 1_770_000_600))
             .frame(width: 900, height: 560)
         assertVariants(of: view, named: "ItemDetail_wide")
@@ -112,7 +113,7 @@ final class ItemDetailSnapshotTests: XCTestCase {
         let model = ItemDetailView.Model(item: item, comments: comments, pending: [], availableResolutions: [.answered], isBusy: false)
         let view = ItemDetailView(model: model, draft: .constant(""), image: { _ in nil },
                                   onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-                                  onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {},
+                                  onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
                                   now: Date(timeIntervalSince1970: 1_770_000_600))
             .frame(width: 720, height: 980)
         assertVariants(of: view, named: "ItemDetail_codeAndTable")
@@ -129,12 +130,14 @@ final class ItemDetailSnapshotTests: XCTestCase {
                                missionID: "m1", missionNum: 57)
         let context = ItemContext(
             mission: .init(num: 57, label: "#57 Item detail shows its mission and conversations"),
-            owner: .init(id: "c-origin", label: "lab-mac \u{00B7} [cq] Coordinator: the conversation that filed this task and still owns it"))
+            owner: .init(id: "c-origin", label: "lab-mac \u{00B7} [cq] Coordinator: the conversation that filed this task and still owns it",
+                         title: "Coordinator: the conversation that filed this task and still owns it",
+                         tag: SessionTagInputs(boxLetter: "L", boxName: "lab-mac", sessionShort: "cq")))
         let model = ItemDetailView.Model(item: item, comments: [], pending: [], context: context,
                                          availableResolutions: [.done], isBusy: false)
         let view = ItemDetailView(model: model, draft: .constant(""), image: { _ in nil },
                                   onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-                                  onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {},
+                                  onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
                                   now: Date(timeIntervalSince1970: 1_770_000_600), onOpenMission: { _ in })
             .frame(width: 380, height: 360)
         assertVariants(of: view, named: "ItemDetail_context")
@@ -156,7 +159,7 @@ final class ItemDetailSnapshotTests: XCTestCase {
                                          availableResolutions: [.answered], isBusy: false)
         let view = ItemDetailView(model: model, draft: .constant(""), image: { _ in nil },
                                   onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-                                  onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {},
+                                  onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
                                   now: Date(timeIntervalSince1970: 1_770_000_600), onOpenMission: { _ in })
             .environment(\.itemDetailFillsTitleBar, true)
             .frame(width: 520, height: 300)
