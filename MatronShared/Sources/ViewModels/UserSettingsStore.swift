@@ -190,6 +190,7 @@ public final class UserSettingsStore {
             }
             isSupported = true
             errorMessage = nil
+            autoApproveSaved = nil
             settings = answer
             confirmed = answer
             journalWords += 1
@@ -262,6 +263,11 @@ public final class UserSettingsStore {
         await write(shown, before: before, error: \.autoApproveErrorMessage) { _ in
             let saved = try await request.value
             answer = saved
+            // These PATCHes run one at a time, so each answer is the
+            // journal's newest word on this switch, even one a later tap
+            // supersedes: a failed later tap rolls back to it.
+            autoApproveSaved = (saved.autoApproveCoordinatorAsks, epoch)
+            confirmed?.autoApproveCoordinatorAsks = saved.autoApproveCoordinatorAsks
             return saved
         }
         guard tap == autoApproveTaps else { return }
@@ -283,6 +289,17 @@ public final class UserSettingsStore {
     /// the switch keeps showing the tap.
     private var autoApproveTaps = 0
     private var pendingAutoApprove: Bool?
+
+    /// The newest auto-approve answer, and the epoch when it landed. A
+    /// save of another setting that started before then may answer with
+    /// the older value, so it does not replace this one.
+    private var autoApproveSaved: (value: Bool?, epoch: Int)?
+
+    private func keepSavedAutoApprove(since writeEpoch: Int) {
+        guard let saved = autoApproveSaved, writeEpoch <= saved.epoch else { return }
+        settings?.autoApproveCoordinatorAsks = saved.value
+        confirmed?.autoApproveCoordinatorAsks = saved.value
+    }
 
     private func keepPendingAutoApprove() {
         if let pendingAutoApprove { settings?.autoApproveCoordinatorAsks = pendingAutoApprove }
@@ -319,12 +336,14 @@ public final class UserSettingsStore {
             if journalWords == wordsAtStart, writeEpoch > lastConfirmedWrite {
                 confirmed = answer
                 lastConfirmedWrite = writeEpoch
+                keepSavedAutoApprove(since: writeEpoch)
             }
             self[keyPath: errorKey] = nil
             // A newer write or frame landed meanwhile: it is the user's or
             // the journal's latest word, so this answer does not override it.
             guard epoch == writeEpoch else { return }
             settings = answer
+            keepSavedAutoApprove(since: writeEpoch)
             keepPendingAutoApprove()
         } catch {
             self[keyPath: errorKey] = "Couldn't save the setting — \(error.localizedDescription)"
@@ -346,6 +365,8 @@ public final class UserSettingsStore {
     }
 
     private func applyLive(_ settings: UserSettings) {
+        // The journal's own word: newer than any answer already in.
+        autoApproveSaved = nil
         self.settings = settings
         keepPendingAutoApprove()
         confirmed = settings

@@ -43,7 +43,26 @@ private final class FakeUserSettingsAPI: UserSettingsProviding, @unchecked Senda
         return snapshot
     }
 
+    /// Holds the next notices PATCH on its own, and answers it with the
+    /// settings as they were when it reached the journal.
+    private var _noticesGate: AsyncStream<Void>?
+    var noticesGate: AsyncStream<Void>? { get { lock.withLock { _noticesGate } } set { lock.withLock { _noticesGate = newValue } } }
+    /// An auto-approve value whose PATCH fails.
+    private var _failingAutoApprove: Bool?
+    var failingAutoApprove: Bool? { get { lock.withLock { _failingAutoApprove } } set { lock.withLock { _failingAutoApprove = newValue } } }
+
     func updateUserSettings(notices: Bool) async throws -> UserSettings {
+        let held = lock.withLock { () -> (AsyncStream<Void>, UserSettings)? in
+            guard let gate = _noticesGate else { return nil }
+            _noticesGate = nil
+            _patches.append(notices)
+            _stored.notices = notices
+            return (gate, _stored)
+        }
+        if let (gate, answer) = held {
+            for await _ in gate { break }
+            return answer
+        }
         let gate = lock.withLock { () -> AsyncStream<Void>? in
             _patches.append(notices)
             let gate = _patchGate
@@ -79,6 +98,7 @@ private final class FakeUserSettingsAPI: UserSettingsProviding, @unchecked Senda
         }
         if let gate { for await _ in gate { break } }
         if let patchError { throw patchError }
+        if failingAutoApprove == autoApproveCoordinatorAsks { throw URLError(.timedOut) }
         return lock.withLock {
             _stored.autoApproveCoordinatorAsks = autoApproveCoordinatorAsks
             return _stored
@@ -546,4 +566,56 @@ final class UserSettingsStoreTests: XCTestCase {
         XCTAssertEqual(store.settings?.autoApproveCoordinatorAsks, true)
         store.stop()
     }
+
+    /// An auto-approve save and then a notices save go out; the journal
+    /// handles the notices one first, but its answer arrives last and
+    /// carries the old auto-approve value. The switch keeps the saved one.
+    func testALateAnswerToAnotherSaveDoesNotUndoASavedAutoApprove() async {
+        let api = FakeUserSettingsAPI(stored: UserSettings(notices: true, autoApproveCoordinatorAsks: false))
+        let store = makeStore(api)
+        await store.refresh()
+        let autoGate = AsyncStream<Void>.makeStream()
+        api.patchGate = autoGate.stream
+        let noticesGate = AsyncStream<Void>.makeStream()
+        api.noticesGate = noticesGate.stream
+        let on = Task { await store.setAutoApproveCoordinatorAsks(true) }
+        await eventually("the auto-approve PATCH is out") { api.autoApprovePatches == [true] }
+        let notices = Task { await store.setNotices(false) }
+        await eventually("the notices PATCH is out") { api.patches == [false] }
+        autoGate.continuation.yield()
+        await on.value
+        XCTAssertEqual(store.settings?.autoApproveCoordinatorAsks, true)
+        noticesGate.continuation.yield()
+        await notices.value
+        XCTAssertEqual(api.stored.autoApproveCoordinatorAsks, true)
+        XCTAssertEqual(store.settings?.autoApproveCoordinatorAsks, true, "the notices answer predates the saved tap")
+        XCTAssertEqual(store.settings?.notices, false)
+    }
+
+    /// A frame from before the first tap lands, the first tap saves, and
+    /// the second tap fails: the switch goes back to what the journal
+    /// saved, not to the older frame.
+    func testAFailedAutoApproveTapFallsBackToTheSavedEarlierTap() async {
+        let api = FakeUserSettingsAPI(stored: UserSettings(notices: true, autoApproveCoordinatorAsks: false))
+        let store = makeStore(api)
+        await store.refresh()
+        store.start()
+        let gate = AsyncStream<Void>.makeStream()
+        api.patchGate = gate.stream
+        api.failingAutoApprove = false
+        let on = Task { await store.setAutoApproveCoordinatorAsks(true) }
+        await eventually("the first PATCH is out") { api.autoApprovePatches == [true] }
+        let off = Task { await store.setAutoApproveCoordinatorAsks(false) }
+        await eventually("the switch moves at once") { store.settings?.autoApproveCoordinatorAsks == false }
+        frames.continuation.yield(UserSettings(notices: true, autoApproveCoordinatorAsks: false))
+        try? await Task.sleep(for: .milliseconds(30))
+        gate.continuation.yield()
+        await on.value
+        await off.value
+        XCTAssertEqual(api.stored.autoApproveCoordinatorAsks, true)
+        XCTAssertEqual(store.settings?.autoApproveCoordinatorAsks, true)
+        XCTAssertNotNil(store.autoApproveErrorMessage)
+        store.stop()
+    }
 }
+
