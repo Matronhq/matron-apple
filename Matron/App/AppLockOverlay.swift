@@ -54,8 +54,12 @@ struct LockScreenView: View {
                 Image(systemName: controller.isLocked ? "lock.fill" : "lock.shield")
                     .font(.system(size: 44))
                     .foregroundStyle(.matronSecondary)
-                Text("Matron")
+                // Locked, it says so, as on the Mac. The shield over the
+                // app switcher's snapshot (not locked) shows just the name.
+                Text(controller.isLocked ? "Matron is locked" : "Matron")
                     .font(.title2.weight(.semibold))
+                    // At the largest text sizes it wraps: keep both lines centred.
+                    .multilineTextAlignment(.center)
                 if controller.isLocked {
                     Button {
                         Task { await controller.unlock() }
