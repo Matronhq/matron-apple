@@ -390,6 +390,17 @@ struct MatronMacApp: App {
                         MacAdvancedSettingsPane(session: session, deps: dependencies)
                             .tabItem { Label("Advanced", systemImage: "gearshape.2") }.tag("Advanced")
                     }
+                    // The lock's idle timeout, for when Settings is the only
+                    // window (macOS can restore it alone). With the main
+                    // window open too, both report: the second call of each
+                    // does nothing. Anchored on this branch view, not the
+                    // Group, for the reason given on the main window.
+                    .onReceive(NotificationCenter.default.publisher(for: NSApplication.willResignActiveNotification)) { _ in
+                        appLock.noteResignedActive()
+                    }
+                    .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                        appLock.noteBecameActive()
+                    }
                 } else if !bootstrapDone {
                     // macOS can restore Settings as the only window at
                     // launch, with no main window to restore the session.
