@@ -170,8 +170,11 @@ public actor JournalSyncEngine {
     static let conversationMaxPages = 3
     /// Per-day counts of sync work, shown in Settings.
     public nonisolated let stats: SyncStatsRecorder?
-    /// When the current catch-up began, for `stats`.
-    private var catchUpStartedAt: ContinuousClock.Instant?
+    /// Times the current catch-up for `stats`, leaving out one the process
+    /// was frozen in.
+    private var catchUpTimer: CatchUpTimer?
+    private var catchUpTick: Duration = .seconds(1)
+    private var catchUpFreezeLimit: Duration = .seconds(3)
     private var liveConnection: JournalConnection?
     /// Every timeline currently on screen, in registration order (a Mac
     /// window's main chat + its Coordinator panel, an iOS sheet over a
@@ -521,6 +524,13 @@ public actor JournalSyncEngine {
             setState(.connecting)
             current.close()
         }
+    }
+
+    /// Test hook: how often the catch-up timer ticks, and the gap between
+    /// ticks it takes for a freeze.
+    func setCatchUpTimer(tick: Duration, freezeLimit: Duration) {
+        catchUpTick = tick
+        catchUpFreezeLimit = freezeLimit
     }
 
     /// Host hook: the databases were resumed. Wakes a reconnect loop parked
@@ -1896,14 +1906,19 @@ public actor JournalSyncEngine {
     private func setState(_ new: SyncConnectionState) {
         guard new != state else { return }
         if case .catchingUp = new {
-            catchUpStartedAt = .now
-        } else if case .running = new, let started = catchUpStartedAt {
-            let elapsed = ContinuousClock.now - started
-            stats?.noteCatchUp(seconds: Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18)
-            catchUpStartedAt = nil
+            catchUpTimer?.cancel()
+            catchUpTimer = stats == nil ? nil : CatchUpTimer(tick: catchUpTick, freezeLimit: catchUpFreezeLimit)
+        } else if case .running = new, let timer = catchUpTimer {
+            catchUpTimer = nil
+            if let seconds = timer.finish() {
+                stats?.noteCatchUp(seconds: seconds)
+            } else {
+                Self.logger.info("catch-up spanned a freeze; left out of the sync stats")
+            }
         } else if case .catchingUp = state {
             // Dropped before reaching the head: not a finished catch-up.
-            catchUpStartedAt = nil
+            catchUpTimer?.cancel()
+            catchUpTimer = nil
         }
         state = new
         for continuation in stateContinuations.values { continuation.yield(new) }
