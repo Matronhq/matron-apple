@@ -247,7 +247,7 @@ final class SubChatStripViewModelTests: XCTestCase {
     func test_resolveSubtaskTarget_doesNotLinkDescriptionThatOnlySharesACutTitlesStart() {
         XCTAssertNil(
             SubChatStripViewModel.resolveSubtaskTarget(
-                description: "Explore the cache layer",
+                description: "Explore the cache layer, the queue and every worker that reads it",
                 among: [SubChatSummary(id: "p:sub:a", title: "Explore…", isRunning: false)]),
             "a cut title this short says too little to link to")
         let other = "Explore every auth call site and list the ones that skip the check"
@@ -261,6 +261,52 @@ final class SubChatStripViewModelTests: XCTestCase {
                 description: "Explore every auth call site and list",
                 among: [SubChatSummary(id: "p:sub:a", title: watcherTitle(other), isRunning: false)]),
             "a description equal to the stem is short enough for its own child to carry it whole")
+    }
+
+    func test_resolveSubtaskTarget_linksCutTitleOnlyToDescriptionsTheWatcherWouldCut() {
+        // The watcher cuts only descriptions longer than 40 units, so a
+        // description of 38 to 40 units has a child of its own titled in
+        // full, even when it starts with another child's cut title.
+        let stem = String(repeating: "a", count: 37)
+        let children = [SubChatSummary(id: "p:sub:cut", title: stem + "…", isRunning: true)]
+        for extra in ["B", "BCD"] {
+            XCTAssertNil(
+                SubChatStripViewModel.resolveSubtaskTarget(description: stem + extra, among: children),
+                "\(stem.count + extra.count) units: the watcher would not have cut it")
+        }
+        XCTAssertEqual(
+            SubChatStripViewModel.resolveSubtaskTarget(description: stem + "BCDE", among: children)?.id,
+            "p:sub:cut", "41 units: the watcher cuts it to this title")
+    }
+
+    func test_resolveSubtaskTarget_matchesHalfAnEmojiOnlyAgainstAnEmoji() {
+        // A U+FFFD left by a cut stands for the first half of an emoji, not
+        // for any character.
+        let title = String(repeating: "a", count: 36) + "\u{FFFD}…"
+        XCTAssertNil(
+            SubChatStripViewModel.resolveSubtaskTarget(
+                description: String(repeating: "a", count: 36) + "X " + String(repeating: "b", count: 60),
+                among: [SubChatSummary(id: "p:sub:a", title: title, isRunning: false)]),
+            "the title's cut split an emoji where this description has a letter")
+
+        let line = String(repeating: "a", count: 79) + "\u{FFFD}"
+        XCTAssertNil(
+            SubChatStripViewModel.resolveSubtaskTarget(
+                description: line,
+                among: [SubChatSummary(id: "p:sub:b", title: String(repeating: "a", count: 79) + "X and more", isRunning: false)]),
+            "the line's cut split an emoji where this title has a letter")
+        XCTAssertNil(
+            SubChatStripViewModel.resolveSubtaskTarget(
+                description: line,
+                among: [SubChatSummary(id: "p:sub:c", title: String(repeating: "a", count: 79), isRunning: false)]),
+            "a title that ends where the split emoji began is not longer than the line")
+
+        let fox = String(repeating: "a", count: 36) + "🦊 " + String(repeating: "b", count: 60)
+        XCTAssertNil(
+            SubChatStripViewModel.resolveSubtaskTarget(
+                description: fox,
+                among: [SubChatSummary(id: "p:sub:d", title: String(repeating: "a", count: 36) + "X…", isRunning: false)]),
+            "only U+FFFD stands for half an emoji; a letter there is a different label")
     }
 
     func test_resolveSubtaskTarget_matchesTitleBehindSessionShortAndMarker() {

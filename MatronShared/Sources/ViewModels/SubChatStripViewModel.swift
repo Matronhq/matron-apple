@@ -138,6 +138,9 @@ public final class SubChatStripViewModel {
 
     /// The bridge cuts an indicator's description at this many UTF-16 units.
     nonisolated private static let subtaskDescriptionLimit = 80
+    /// The subagent watcher cuts a title only from a description longer
+    /// than this many UTF-16 units.
+    nonisolated private static let watcherTitleLimit = 40
     /// "…", which ends a title the subagent watcher cut short.
     nonisolated private static let titleEllipsis: UInt16 = 0x2026
     /// A cut title whose stem is shorter than this says too little to link
@@ -155,37 +158,39 @@ public final class SubChatStripViewModel {
     }
 
     /// Whether `title` and `description` are the same label cut short by
-    /// the bridge on either side: a watcher title "<first 37>…" that the
-    /// longer description starts with, or a description cut at the limit
-    /// that the longer title starts with. Compared in UTF-16 units, as the
-    /// bridge cuts. A short description that merely starts a longer title is
-    /// not a match: its own child may simply not have arrived yet.
+    /// the bridge on either side: a watcher title "<first 37>…" that a
+    /// description long enough for the watcher to cut starts with, or a
+    /// description cut at the limit that the longer title starts with.
+    /// Compared in UTF-16 units, as the bridge cuts. A short description
+    /// that merely starts a longer title is not a match: its own child may
+    /// simply not have arrived yet.
     nonisolated private static func isCutMatch(description: [UInt16], title: [UInt16]) -> Bool {
         if title.last == titleEllipsis {
-            let head = cutStem(title.dropLast())
-            if head.count >= minCutTitleLength, description.count > head.count,
-               description.starts(with: head) {
+            let stem = title.dropLast()
+            if stem.count >= minCutTitleLength, description.count > watcherTitleLimit,
+               starts(description, withCut: stem) {
                 return true
             }
         }
         // Trimming can take a space off the end of a cut description, so
         // allow one unit less.
-        if description.count >= subtaskDescriptionLimit - 1 {
-            let head = cutStem(description[...])
-            if title.count > head.count, title.starts(with: head) { return true }
+        if description.count >= subtaskDescriptionLimit - 1,
+           starts(title, withCut: description[...]) {
+            return true
         }
         return false
     }
 
-    /// `units` without the half character a cut at a UTF-16 unit can leave
-    /// at its end: a lone high surrogate, or the U+FFFD it became when
-    /// decoded.
-    nonisolated private static func cutStem(_ units: ArraySlice<UInt16>) -> ArraySlice<UInt16> {
-        var stem = units
-        while let last = stem.last, last == 0xFFFD || UTF16.isLeadSurrogate(last) {
-            stem.removeLast()
-        }
-        return stem
+    /// Whether `full` is longer than `cut` and starts with it, where `cut`
+    /// is a prefix the bridge took at a UTF-16 unit. A cut through an emoji
+    /// leaves its first half, which reaches the app as U+FFFD; that unit
+    /// matches only where `full` has the first half of a surrogate pair.
+    nonisolated private static func starts(_ full: [UInt16], withCut cut: ArraySlice<UInt16>) -> Bool {
+        guard full.count > cut.count else { return false }
+        if full.starts(with: cut) { return true }
+        guard cut.last == 0xFFFD else { return false }
+        let stem = cut.dropLast()
+        return full.starts(with: stem) && UTF16.isLeadSurrogate(full[stem.count])
     }
 
     /// The navigation path after switching the OPEN sub-chat viewer from
