@@ -7,11 +7,11 @@ import SwiftUI
 ///   - own-message bubble: light cyan `#c4f5fb`
 ///   - bubble shadow: `0 1px 2px rgb(18,16,14 / 0.08)`
 ///
-/// The web app is light-only; the dark variants here are warm-neutral
-/// equivalents chosen to keep the same figure/ground relationship
-/// (bubbles slightly lighter than the timeline behind them).
-/// The soft dark palette used on iPhone and iPad, in 0–255 sRGB. The Mac
-/// keeps its own dark colours.
+/// The web app is light-only; the dark variants keep the same
+/// figure/ground relationship (bubbles slightly lighter than the timeline
+/// behind them).
+/// The soft dark palette, in 0–255 sRGB, used in dark mode on iPhone, iPad
+/// and Mac alike.
 public enum MatronDarkSurface {
     public static let page: (Double, Double, Double) = (34, 35, 39)         // #222327
     public static let card: (Double, Double, Double) = (46, 47, 54)         // #2e2f36
@@ -29,17 +29,13 @@ public enum MatronDarkSurface {
 
 public extension Color {
     static let matronTimelineTop = adaptive(
-        light: (242, 240, 234), dark: (29, 27, 24),
-        iPhoneDark: MatronDarkSurface.page)               // #f2f0ea
+        light: (242, 240, 234), dark: MatronDarkSurface.page)               // #f2f0ea
     static let matronTimelineBottom = adaptive(
-        light: (232, 229, 220), dark: (23, 21, 18),
-        iPhoneDark: MatronDarkSurface.page)               // #e8e5dc
+        light: (232, 229, 220), dark: MatronDarkSurface.page)               // #e8e5dc
     static let matronBubbleBot = adaptive(
-        light: (255, 255, 255), dark: (38, 36, 33),
-        iPhoneDark: MatronDarkSurface.card)               // canvas white
+        light: (255, 255, 255), dark: MatronDarkSurface.card)               // canvas white
     static let matronBubbleMe = adaptive(
-        light: (196, 245, 251), dark: (18, 58, 65),
-        iPhoneDark: MatronDarkSurface.ownBubble)          // #c4f5fb
+        light: (196, 245, 251), dark: MatronDarkSurface.ownBubble)          // #c4f5fb
     /// `rgb(18,16,14 / 0.08)` — warm near-black at 8%.
     static let matronBubbleShadow = Color(
         red: 18 / 255, green: 16 / 255, blue: 14 / 255).opacity(0.08)
@@ -50,8 +46,7 @@ public extension Color {
     /// cream palette. Light: deep teal legible on the white card; dark:
     /// brightened cyan legible on the warm-dark surfaces.
     static let matronAccent = adaptive(
-        light: (11, 110, 125), dark: (110, 205, 220),
-        iPhoneDark: MatronDarkSurface.accent)
+        light: (11, 110, 125), dark: MatronDarkSurface.accent)
 
     /// Secondary ink for small text (a chat row's snippet and time, a nav
     /// label, a usage reset time): matron-web's `--mj-color-text-secondary`.
@@ -59,40 +54,34 @@ public extension Color {
     /// every Matron surface; this keeps 4.5:1 on the sidebar, a selected
     /// row, the cards and both bubbles, light and dark.
     static let matronTextSecondary = adaptive(
-        light: (107, 101, 92), dark: (163, 158, 149),
-        iPhoneDark: MatronDarkSurface.secondaryLabel)     // #6b655c / #a39e95
+        light: (107, 101, 92), dark: MatronDarkSurface.secondaryLabel)     // #6b655c
 
     /// Secondary ink on a selected row's grey fill, which is darker (light)
     /// or lighter (dark) than the panel around it: matron-web's
     /// `--mj-color-text-secondary-on-selected`.
     static let matronTextSecondaryOnSelected = adaptive(
-        light: (96, 91, 83), dark: (174, 169, 162),
-        iPhoneDark: MatronDarkSurface.secondaryLabel)     // #605b53 / #aea9a2
+        light: (96, 91, 83), dark: MatronDarkSurface.secondaryLabel)     // #605b53
 
     /// Secondary ink on the user's own bubble (a time, a file size). On
     /// iPhone in dark the secondary label is 4.2:1 on that blue; this is a
     /// step lighter, 4.8:1.
     static let matronTextSecondaryOnOwnBubble = adaptive(
-        light: (107, 101, 92), dark: (163, 158, 149), iPhoneDark: (176, 174, 179))
+        light: (107, 101, 92), dark: (176, 174, 179))
 
     /// A plain `List` row's background: the page colour, so rows sit flush
     /// with the header and section headers around them. A plain row with
     /// swipe actions otherwise draws the system's own cell colour, which
     /// the soft dark palette does not reach. Light: white, as the system's.
     static let matronPlainRow = adaptive(
-        light: (255, 255, 255), dark: (0, 0, 0),
-        iPhoneDark: MatronDarkSurface.page)
+        light: (255, 255, 255), dark: MatronDarkSurface.page)
 
     /// Builds a light/dark adaptive color from 0–255 sRGB components.
-    /// `iPhoneDark` replaces `dark` on iPhone and iPad, whose dark mode uses
-    /// the softer palette (`MatronDarkSurface`).
     private static func adaptive(
-        light: (Double, Double, Double), dark: (Double, Double, Double),
-        iPhoneDark: (Double, Double, Double)
+        light: (Double, Double, Double), dark: (Double, Double, Double)
     ) -> Color {
         #if canImport(UIKit) && !os(macOS)
         return Color(UIColor { traits in
-            let c = traits.userInterfaceStyle == .dark ? iPhoneDark : light
+            let c = traits.userInterfaceStyle == .dark ? dark : light
             return UIColor(red: c.0 / 255, green: c.1 / 255, blue: c.2 / 255, alpha: 1)
         })
         #elseif os(macOS)
@@ -159,13 +148,13 @@ public extension NSColor {
     /// string caches keyed on the colour's identity hit.
     /// Named, so its description is the same in every process (the
     /// markdown fingerprint test prints it).
-    static let matronTextSecondary = named("matronTextSecondary", light: (107, 101, 92), dark: (163, 158, 149))
+    static let matronTextSecondary = named("matronTextSecondary", light: (107, 101, 92), dark: (165, 163, 168))
     static let matronTextSecondaryOnSelected = named("matronTextSecondaryOnSelected",
-                                                     light: (96, 91, 83), dark: (174, 169, 162))
+                                                     light: (96, 91, 83), dark: (165, 163, 168))
     /// A chip's label, on the chip's own fill: that fill darkens (light)
     /// or lightens (dark) the ground, most of all on the user's own bubble,
     /// where the secondary ink was 4.0:1 and 3.4:1. This is 4.6:1 there.
-    static let matronChipText = named("matronChipText", light: (96, 91, 83), dark: (190, 186, 180))
+    static let matronChipText = named("matronChipText", light: (96, 91, 83), dark: (192, 190, 195))
 
     private static func named(_ name: String, light: (CGFloat, CGFloat, CGFloat),
                               dark: (CGFloat, CGFloat, CGFloat)) -> NSColor {

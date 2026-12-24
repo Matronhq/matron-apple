@@ -104,12 +104,12 @@ final class BoxChipTests: XCTestCase {
         (99, 230, 226),   // .mint
     ]
 
-    /// The darkest-margin surface the chip's fill sits on in dark mode:
-    /// `matronBubbleBot`'s dark variant (MatronPalette.swift). The iOS
-    /// plain-List background (pure black) is darker still, which only
-    /// RAISES contrast for the light-mixed text, so this is the binding
+    /// The surface the chip's fill sits on in dark mode that leaves the
+    /// text the least room: `matronBubbleBot`'s dark variant, the soft
+    /// dark palette's card (MatronPalette.swift). The page
+    /// behind it is darker still, which only RAISES contrast for the light-mixed text, so this is the binding
     /// case; light mode's binding surface is plain white.
-    private static let darkSurface: RGB = (38, 36, 33)
+    private static let darkSurface: RGB = (46, 47, 54)
 
     private static func srgbToLinear(_ channel255: Double) -> Double {
         let c = channel255 / 255
@@ -171,9 +171,9 @@ final class BoxChipTests: XCTestCase {
     /// (4.5:1) for every palette entry in both schemes, over the fill the
     /// chip text actually sits on. Measured ratios this pins (light over
     /// white / dark over `darkSurface`):
-    ///   blue 7.68/5.34, green 5.46/6.76, orange 5.42/6.61,
-    ///   purple 7.89/5.37, teal 6.02/6.75, pink 7.06/5.34,
-    ///   indigo 9.32/4.57, brown 7.33/5.54, cyan 5.97/7.11, mint 5.24/7.50.
+    ///   blue 7.68/5.30, green 5.46/6.31, orange 5.42/6.22,
+    ///   purple 7.89/5.34, teal 6.02/6.27, pink 7.06/5.36,
+    ///   indigo 9.32/4.73, brown 7.33/5.42, cyan 5.97/6.50, mint 5.24/6.77.
     /// Dark indigo is the closest call: the SAME maths over Android's
     /// palette (light hues in both themes) fails at 4.32:1 — Apple only
     /// clears it because dark systemIndigo (94,92,230) is lighter, so any
