@@ -212,16 +212,28 @@ final class JournalStoreUnreadMarksPendingTests: XCTestCase {
         XCTAssertEqual(try store.conversation(id: "a")?.displayUnreadCount, 3, "3 to 5 are past the marker; 1 and 2 are read")
     }
 
-    func testAShortMarkerDropsAnAdoptedCountThatWasOnlyTheMark() throws {
+    func testAShortMarkerKeepsAnAdoptedOneItCannotTellFromTheMark() throws {
         let store = try makeTestStore(.queue)
         try store.applyJournal(agentMessage(1))
         try store.applyJournal(JournalEvent(seq: 2, convoID: "a", ts: Date(), sender: "user:alice",
                                             type: JournalEventType.readMarker,
                                             payloadData: Data(#"{"convo_id":"a","up_to_seq":1}"#.utf8)))
-        // Read here, then marked: the journal's 1 is the mark's.
+        // Marked, and the journal counts 1 with events 3 and 4 not stored
+        // here: the 1 may be the mark's, or a real message past the marker.
         try store.refreshSummaries([dto("a", lastSeq: 4, unread: 1)], adoptUnread: true)
         try store.setMarkedUnread(["a"], unread: true)
         try store.noteRead(["a"], upTo: ["a": 2])
+        let row = try XCTUnwrap(store.conversation(id: "a"))
+        XCTAssertFalse(row.markedUnread)
+        XCTAssertEqual(row.displayUnreadCount, 1, "a real message past the marker must not be hidden")
+    }
+
+    func testAMarkerReachingTheNewestSeqClearsAnAdoptedOne() throws {
+        let store = try makeTestStore(.queue)
+        try store.applyJournal(agentMessage(1))
+        try store.refreshSummaries([dto("a", lastSeq: 4, unread: 1)], adoptUnread: true)
+        try store.setMarkedUnread(["a"], unread: true)
+        try store.noteRead(["a"], upTo: ["a": 4])
         XCTAssertEqual(try store.conversation(id: "a")?.displayUnreadCount, 0)
     }
 

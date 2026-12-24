@@ -77,8 +77,10 @@ extension JournalStore {
     /// stored (a device that does not mirror everything), the count also
     /// keeps the unread messages this device has not got: the stored count
     /// less the unread messages it has, at most one per seq it is missing.
-    /// A marked row's count of 1 with no unread message stored is taken to
-    /// be the mark's own and dropped, as the journal drops it on the read.
+    /// A marked row's 1 is kept here too: an event exists past the marker,
+    /// and this device cannot tell a real message there from the mark's 1.
+    /// It goes once a marker reaches the newest seq, or with the journal's
+    /// next count.
     public func noteRead(_ convoIDs: [String], upTo: [String: Int64]) throws {
         guard !convoIDs.isEmpty else { return }
         try metrics.measureWrite("noteRead", on: db) { db in
@@ -95,9 +97,7 @@ extension JournalStore {
                 let covered = max(marker, stored)
                 var notStored = 0
                 if record.lastSeq > covered {
-                    let markOnly = original.markedUnread && original.unreadCount == 1 && storedUnreadBefore == 0
-                    let adopted = markOnly ? 0 : original.unreadCount
-                    notStored = min(Int(record.lastSeq - covered), max(0, adopted - storedUnreadBefore))
+                    notStored = min(Int(record.lastSeq - covered), max(0, original.unreadCount - storedUnreadBefore))
                 }
                 record.unreadCount = recount + notStored
                 try record.updateChanges(db, from: original)
