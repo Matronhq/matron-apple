@@ -1,5 +1,6 @@
 import XCTest
 import MatronChat
+import MatronJournal
 import MatronModels
 @testable import MatronViewModels
 
@@ -22,6 +23,19 @@ final class ChatReadToggleTests: XCTestCase {
         func forceSnapshot() async throws {}
         func markUnread(_ roomIDs: [String]) async { calls.append(("unread", roomIDs)) }
         func markRead(_ roomIDs: [String]) async { calls.append(("read", roomIDs)) }
+    }
+
+    func testAPinnedEntryOffersTheToggleForItsConversation() {
+        let pin = ConvoPin(convoID: "a", label: "Desk")
+        XCTAssertEqual(ChatReadToggle.forPin(pin, summary: summary("a")), .markUnread(["a"]))
+        XCTAssertEqual(ChatReadToggle.forPin(pin, summary: summary("a", unread: 2)), .markRead(["a"]))
+    }
+
+    func testAMissingOrUnknownPinnedEntryOffersNoToggle() {
+        XCTAssertNil(ChatReadToggle.forPin(ConvoPin(convoID: "a", label: "Desk", missing: true), summary: summary("a")))
+        XCTAssertNil(ChatReadToggle.forPin(ConvoPin(convoID: "a", label: "Desk"), summary: nil))
+        XCTAssertNil(ChatReadToggle.forPin(ConvoPin(convoID: "s", label: "Desk"), summary: summary("s", parent: "p")),
+                     "a pinned sub-chat is never marked")
     }
 
     func testARowWithNothingUnreadOffersMarkAsUnread() throws {

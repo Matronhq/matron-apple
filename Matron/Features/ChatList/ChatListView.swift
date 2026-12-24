@@ -652,7 +652,12 @@ struct ChatListView: View {
     /// unread one (`ChatReadToggle`); nothing for a sub-chat.
     @ViewBuilder
     func readToggleButton(for summary: ChatSummary) -> some View {
-        if let toggle = ChatReadToggle.choice(for: [summary]) {
+        readToggleButton(ChatReadToggle.choice(for: [summary]))
+    }
+
+    @ViewBuilder
+    func readToggleButton(_ toggle: ChatReadToggle?) -> some View {
+        if let toggle {
             Button {
                 runChatAction { await toggle.perform(on: $0) }
             } label: {
@@ -717,6 +722,7 @@ extension ChatListView {
             }
         }
         .contextMenu {
+            readToggleButton(ChatReadToggle.forPin(pin, summary: summary))
             if !pin.missing {
                 Button { pinEditTarget = .edit(pin) } label: { Label("Edit pin…", systemImage: "pencil") }
                 if let notifyStore {
