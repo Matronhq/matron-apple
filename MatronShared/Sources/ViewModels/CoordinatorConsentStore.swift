@@ -38,18 +38,24 @@ public final class CoordinatorConsentStore {
     private var transfersEpoch = 0
     private var transfersConfirmed: Bool?
     private var lastTransfersWrite: Task<Void, Never>?
+    /// Writes not yet answered, per switch: a read that overlaps one is dropped.
+    private var writesInFlight = 0
+    private var transfersWritesInFlight = 0
 
     public init(api: any CoordinatorConsentProviding) {
         self.api = api
     }
 
     public func load() async {
+        // A read that overlaps a write (one still going out when it starts,
+        // or a tap while it is on its way) may carry the value from before
+        // the write: it is dropped, and the write's answer stands.
         let startEpoch = epoch
+        let consentQuiet = writesInFlight == 0
         do {
             let value = try await api.coordinatorConsent()
-            // A tap since the `GET` started wins; the transfers read below
-            // still runs.
-            if epoch == startEpoch {
+            // The transfers read below still runs.
+            if consentQuiet, epoch == startEpoch, writesInFlight == 0 {
                 confirmed = value
                 isEnabled = value
             }
@@ -57,9 +63,10 @@ public final class CoordinatorConsentStore {
             Self.logger.warning("GET /coordinator failed: \(error.localizedDescription, privacy: .public)")
         }
         let startTransfersEpoch = transfersEpoch
+        let transfersQuiet = transfersWritesInFlight == 0
         do {
             let value = try await api.coordinatorTransferConsent()
-            guard transfersEpoch == startTransfersEpoch else { return }
+            guard transfersQuiet, transfersEpoch == startTransfersEpoch, transfersWritesInFlight == 0 else { return }
             transfersConfirmed = value
             transfersEnabled = value
         } catch {
@@ -74,7 +81,9 @@ public final class CoordinatorConsentStore {
         isEnabled = enabled
         errorMessage = nil
         let prior = lastWrite
+        writesInFlight += 1
         let write = Task { @MainActor [api] in
+            defer { self.writesInFlight -= 1 }
             await prior?.value
             do {
                 let stored = try await api.setCoordinatorConsent(enabled) ?? enabled
@@ -97,7 +106,9 @@ public final class CoordinatorConsentStore {
         transfersEnabled = enabled
         transfersErrorMessage = nil
         let prior = lastTransfersWrite
+        transfersWritesInFlight += 1
         let write = Task { @MainActor [api] in
+            defer { self.transfersWritesInFlight -= 1 }
             await prior?.value
             do {
                 let stored = try await api.setCoordinatorTransferConsent(enabled) ?? enabled

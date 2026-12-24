@@ -246,10 +246,22 @@ public final class UserSettingsStore {
         guard before.autoApproveCoordinatorAsks != on else { return }
         var shown = before
         shown.autoApproveCoordinatorAsks = on
-        await write(shown, before: before, error: \.autoApproveErrorMessage) {
-            try await $0.updateUserSettings(autoApproveCoordinatorAsks: on)
+        // Its PATCHes go one after the other, in tap order: two in flight
+        // could land the other way round and leave the journal on the
+        // earlier tap. The switch itself still moves at once.
+        let prior = lastAutoApproveSend
+        let request = Task { @MainActor [api] in
+            await prior?.value
+            return try await api.updateUserSettings(autoApproveCoordinatorAsks: on)
+        }
+        lastAutoApproveSend = Task { _ = try? await request.value }
+        await write(shown, before: before, error: \.autoApproveErrorMessage) { _ in
+            try await request.value
         }
     }
+
+    /// The last auto-approve PATCH: the next one waits for it.
+    private var lastAutoApproveSend: Task<Void, Never>?
 
     /// Shows `shown` at once, then sends it. A failure says why in `error`;
     /// once the last write in flight has finished, a batch with a failure

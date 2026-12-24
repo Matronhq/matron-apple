@@ -71,7 +71,13 @@ private final class FakeUserSettingsAPI: UserSettingsProviding, @unchecked Senda
     var autoApprovePatches: [Bool] { lock.withLock { _autoApprovePatches } }
 
     func updateUserSettings(autoApproveCoordinatorAsks: Bool) async throws -> UserSettings {
-        lock.withLock { _autoApprovePatches.append(autoApproveCoordinatorAsks) }
+        let gate = lock.withLock { () -> AsyncStream<Void>? in
+            _autoApprovePatches.append(autoApproveCoordinatorAsks)
+            let gate = _patchGate
+            _patchGate = nil
+            return gate
+        }
+        if let gate { for await _ in gate { break } }
         if let patchError { throw patchError }
         return lock.withLock {
             _stored.autoApproveCoordinatorAsks = autoApproveCoordinatorAsks
@@ -453,5 +459,27 @@ final class UserSettingsStoreTests: XCTestCase {
         XCTAssertTrue(store.coordinatorStartsQuiet)
         XCTAssertNotNil(store.displayModeErrorMessage)
         XCTAssertNil(store.errorMessage, "the For you switch's message stays clear")
+    }
+
+    /// Quick taps: the second PATCH waits for the first, so the journal
+    /// ends on the last tap whatever order the network would deliver them.
+    func testQuickAutoApproveTapsReachTheJournalInOrder() async {
+        let api = FakeUserSettingsAPI(stored: UserSettings(notices: true, autoApproveCoordinatorAsks: false))
+        let store = makeStore(api)
+        await store.refresh()
+        let gate = AsyncStream<Void>.makeStream()
+        api.patchGate = gate.stream
+        let on = Task { await store.setAutoApproveCoordinatorAsks(true) }
+        await eventually("the first PATCH is out") { api.autoApprovePatches == [true] }
+        let off = Task { await store.setAutoApproveCoordinatorAsks(false) }
+        await eventually("the switch moves at once") { store.settings?.autoApproveCoordinatorAsks == false }
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(api.autoApprovePatches, [true], "the second PATCH waits for the first")
+        gate.continuation.yield()
+        await on.value
+        await off.value
+        XCTAssertEqual(api.autoApprovePatches, [true, false])
+        XCTAssertEqual(api.stored.autoApproveCoordinatorAsks, false)
+        XCTAssertEqual(store.settings?.autoApproveCoordinatorAsks, false)
     }
 }

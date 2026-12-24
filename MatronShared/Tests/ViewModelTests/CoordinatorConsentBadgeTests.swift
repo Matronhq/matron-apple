@@ -313,4 +313,20 @@ final class CoordinatorConsentStoreTests: XCTestCase {
         XCTAssertEqual(store.isEnabled, false, "the tap wins over the read it overtook")
         XCTAssertEqual(store.transfersEnabled, true)
     }
+
+    /// A read that starts while a write is going out may carry the value
+    /// from before it: the write's answer stands.
+    func test_aReadOverlappingAWriteIsDropped() async {
+        let api = FakeConsentAPI()
+        api.slowOff = 50_000_000
+        let store = CoordinatorConsentStore(api: api)
+        await store.load()
+        let off = Task { await store.set(false) }
+        while store.isEnabled != false { await Task.yield() }
+        // The journal has not applied the write yet: this read says on.
+        await store.load()
+        await off.value
+        XCTAssertEqual(store.isEnabled, false)
+        XCTAssertEqual(api.value, false)
+    }
 }
