@@ -47,9 +47,12 @@ public final class CoordinatorConsentStore {
         let startEpoch = epoch
         do {
             let value = try await api.coordinatorConsent()
-            guard epoch == startEpoch else { return }
-            confirmed = value
-            isEnabled = value
+            // A tap since the `GET` started wins; the transfers read below
+            // still runs.
+            if epoch == startEpoch {
+                confirmed = value
+                isEnabled = value
+            }
         } catch {
             Self.logger.warning("GET /coordinator failed: \(error.localizedDescription, privacy: .public)")
         }

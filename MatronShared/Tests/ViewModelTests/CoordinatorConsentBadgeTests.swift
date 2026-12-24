@@ -185,9 +185,15 @@ private final class FakeConsentAPI: CoordinatorConsentProviding, @unchecked Send
     private let lock = NSLock()
 
     var transfers: Bool? = false
+    /// Runs while the consent `GET` is in flight, before it returns.
+    var duringConsentRead: (@Sendable () async -> Void)?
     private(set) var transferWrites: [Bool] = []
 
-    func coordinatorConsent() async throws -> Bool? { value }
+    func coordinatorConsent() async throws -> Bool? {
+        let read = value
+        await duringConsentRead?()
+        return read
+    }
     func coordinatorTransferConsent() async throws -> Bool? { transfers }
     func setCoordinatorTransferConsent(_ enabled: Bool) async throws -> Bool? {
         let error = lock.withLock { () -> Error? in
@@ -294,5 +300,17 @@ final class CoordinatorConsentStoreTests: XCTestCase {
         XCTAssertEqual(store.transfersEnabled, false)
         XCTAssertNotNil(store.transfersErrorMessage)
         XCTAssertNil(store.errorMessage)
+    }
+
+    /// A tap on the chats and spawns switch while the screen loads still
+    /// leaves the file-transfers switch read.
+    func test_aTapDuringLoadStillReadsTheFileTransfersSwitch() async {
+        let api = FakeConsentAPI()
+        api.transfers = true
+        let store = CoordinatorConsentStore(api: api)
+        api.duringConsentRead = { await store.set(false) }
+        await store.load()
+        XCTAssertEqual(store.isEnabled, false, "the tap wins over the read it overtook")
+        XCTAssertEqual(store.transfersEnabled, true)
     }
 }
