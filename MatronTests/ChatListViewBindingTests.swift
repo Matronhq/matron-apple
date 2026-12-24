@@ -57,10 +57,11 @@ final class ChatListViewBindingTests: XCTestCase {
         let view = ChatListView(viewModel: vm)
 
         vm.start()
-        // Drain both snapshots. The fake's stream finishes after yielding
-        // both, so a short bounded wait is enough to observe the second
-        // snapshot land on the @MainActor.
-        try await Task.sleep(nanoseconds: 100_000_000)
+        // Wait for the second snapshot to land on the @MainActor. A fixed
+        // short sleep was not always enough on a busy CI runner.
+        for _ in 0..<500 where view.currentSummary(for: "!1:s")?.unreadCount != 7 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
 
         XCTAssertFalse(vm.groups.isEmpty)
         let resolved = view.currentSummary(for: "!1:s")
