@@ -21,6 +21,13 @@ extension JournalStore {
     /// other change, so this is the only place they live until then.
     static let pendingUnreadMarksKey = "unread_marks_pending"
 
+    /// `meta` key of the unmarks `UnreadMarksSync` still owes the journal
+    /// (a JSON array of ids): ones that follow a read while a mark was
+    /// going out, kept until the journal takes them so a relaunch sends
+    /// them again. The feed's cursor may already be past the mark, so
+    /// nothing else would bring it back.
+    static let unmarkRetriesKey = "unread_marks_unmark_retry"
+
     // MARK: Cursor
 
     /// The marks feed's cursor, or nil when this device has not had marks
@@ -81,7 +88,11 @@ extension JournalStore {
     /// and this device cannot tell a real message there from the mark's 1.
     /// It goes once a marker reaches the newest seq, or with the journal's
     /// next count.
-    public func noteRead(_ convoIDs: [String], upTo: [String: Int64]) throws {
+    ///
+    /// `keepingMarkOn` names conversations the user marked unread again
+    /// while the marker was on its way: their counts are worked out the
+    /// same way, but the newer mark stays.
+    public func noteRead(_ convoIDs: [String], upTo: [String: Int64], keepingMarkOn: Set<String> = []) throws {
         guard !convoIDs.isEmpty else { return }
         try metrics.measureWrite("noteRead", on: db) { db in
             for id in convoIDs {
@@ -90,7 +101,7 @@ extension JournalStore {
                 let marker = upTo[id] ?? 0
                 let storedUnreadBefore = try Self.recountUnread(db, convoID: id, after: original.readUpToSeq,
                                                                 ownSender: ownSender)
-                record.markedUnread = false
+                record.markedUnread = keepingMarkOn.contains(id) && original.markedUnread
                 record.readUpToSeq = max(record.readUpToSeq, marker)
                 let recount = try Self.recountUnread(db, convoID: id, after: record.readUpToSeq, ownSender: ownSender)
                 let stored = try Int64.fetchOne(db, sql: "SELECT MAX(seq) FROM event WHERE convo_id = ?", arguments: [id]) ?? 0
@@ -106,7 +117,7 @@ extension JournalStore {
     }
 
     /// Changes from the journal's marks feed, in order, and the cursor
-    /// moved to `at` once they are saved (`nil` leaves it: a `POST` answer).
+    /// moved to `at` once they are saved (`nil` leaves it).
     /// A change for a conversation this device does not have yet is kept
     /// (`pendingUnreadMarksKey`) and given to the row when it arrives: the
     /// hello's marks land before the replay and the summary refresh that
@@ -143,6 +154,16 @@ extension JournalStore {
         try db.read { db in try Self.readPendingUnreadMarks(db) }
     }
 
+    /// The unmarks still owed to the journal (`unmarkRetriesKey`).
+    public func unmarkRetries() throws -> Set<String> {
+        try db.read { db in try Self.readIDSet(db, key: Self.unmarkRetriesKey) }
+    }
+
+    /// Replaces the unmarks still owed to the journal.
+    public func setUnmarkRetries(_ ids: Set<String>) throws {
+        try metrics.measureWrite("setUnmarkRetries", on: db) { db in try Self.writeIDSet(db, key: Self.unmarkRetriesKey, ids) }
+    }
+
     /// Gives a row being stored for the first time the mark the feed
     /// reported before it existed. Called wherever a conversation row is
     /// inserted. A sub-chat is never marked, but its pending entry goes.
@@ -154,17 +175,25 @@ extension JournalStore {
     }
 
     private static func readPendingUnreadMarks(_ db: Database) throws -> Set<String> {
-        guard let raw = try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key = ?", arguments: [pendingUnreadMarksKey]),
+        try readIDSet(db, key: pendingUnreadMarksKey)
+    }
+
+    private static func writePendingUnreadMarks(_ db: Database, _ ids: Set<String>) throws {
+        try writeIDSet(db, key: pendingUnreadMarksKey, ids)
+    }
+
+    private static func readIDSet(_ db: Database, key: String) throws -> Set<String> {
+        guard let raw = try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key = ?", arguments: [key]),
               let ids = try? JSONDecoder().decode([String].self, from: Data(raw.utf8)) else { return [] }
         return Set(ids)
     }
 
-    private static func writePendingUnreadMarks(_ db: Database, _ ids: Set<String>) throws {
+    private static func writeIDSet(_ db: Database, key: String, _ ids: Set<String>) throws {
         if ids.isEmpty {
-            try db.execute(sql: "DELETE FROM meta WHERE key = ?", arguments: [pendingUnreadMarksKey])
+            try db.execute(sql: "DELETE FROM meta WHERE key = ?", arguments: [key])
             return
         }
         let data = try JSONEncoder().encode(ids.sorted())
-        try setMeta(db, key: pendingUnreadMarksKey, value: String(decoding: data, as: UTF8.self))
+        try setMeta(db, key: key, value: String(decoding: data, as: UTF8.self))
     }
 }

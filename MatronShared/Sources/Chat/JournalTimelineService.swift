@@ -1005,9 +1005,11 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
             await engine.unreadMarks.clearWithoutMarker([convoID])
             return
         }
+        // A Mark as Unread chosen while the marker goes out stands.
+        let read = await engine.unreadMarks.readStarting()
         do {
             try await engine.sendOp(.readMarker(convoID: convoID, upToSeq: maxSeq))
-            await engine.unreadMarks.noteRead([convoID], upTo: [convoID: maxSeq])
+            await engine.unreadMarks.noteRead([convoID], upTo: [convoID: maxSeq], since: read)
         } catch JournalSyncError.offline {
             // Best-effort; the next markAsRead after reconnect converges devices.
         }

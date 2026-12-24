@@ -629,6 +629,8 @@ public actor JournalSyncEngine {
     /// no seq to send: its mark is taken off with `POST /unread-marks`
     /// instead. Throws `offline` with no socket.
     public func markRead(_ convoIDs: [String]) async throws {
+        // A Mark as Unread chosen while the markers go out stands.
+        let read = await unreadMarks.readStarting()
         var sent: [String: Int64] = [:]
         var empty: [String] = []
         var failure: Error?
@@ -647,7 +649,7 @@ public actor JournalSyncEngine {
                 break
             }
         }
-        await unreadMarks.noteRead(Array(sent.keys), upTo: sent)
+        await unreadMarks.noteRead(Array(sent.keys), upTo: sent, since: read)
         // No event to mark read up to: take the mark off directly.
         await unreadMarks.clearWithoutMarker(empty)
         if let failure { throw failure }

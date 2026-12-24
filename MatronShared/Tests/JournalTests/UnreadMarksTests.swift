@@ -258,8 +258,11 @@ final class UnreadMarksSyncTests: XCTestCase {
         var answer: [UnreadMarkChange] = []
         var gate: CheckedContinuation<Void, Never>?
         var holds = false
+        var failsOnce = false
 
         func setFailing(_ value: Bool) { failing = value }
+        /// The next call fails; the ones after it do as `failing` says.
+        func failOnce() { failsOnce = true }
         func setAnswer(_ changes: [UnreadMarkChange]) { answer = changes }
         func hold() { holds = true }
         func release() {
@@ -271,6 +274,10 @@ final class UnreadMarksSyncTests: XCTestCase {
         func setMarkedUnread(_ convoIDs: [String], unread: Bool) async throws -> [UnreadMarkChange] {
             calls.append((convoIDs, unread))
             if holds { await withCheckedContinuation { gate = $0 } }
+            if failsOnce {
+                failsOnce = false
+                throw JournalAPIError.transport("offline")
+            }
             if failing { throw JournalAPIError.transport("offline") }
             return answer
         }
@@ -288,8 +295,9 @@ final class UnreadMarksSyncTests: XCTestCase {
         Set(try store.conversations().filter(\.markedUnread).map(\.id))
     }
 
-    private func synced(_ store: JournalStore, _ writer: FakeWriter) async -> UnreadMarksSync {
-        let sync = UnreadMarksSync(store: store, writer: writer)
+    private func synced(_ store: JournalStore, _ writer: FakeWriter,
+                        retryDelay: Duration = .seconds(60)) async -> UnreadMarksSync {
+        let sync = UnreadMarksSync(store: store, writer: writer, retryDelay: retryDelay)
         await sync.applyHello(UnreadMarksDelta(changes: [], at: 10))
         return sync
     }
@@ -481,6 +489,187 @@ final class UnreadMarksSyncTests: XCTestCase {
         let calls = await writer.calls
         XCTAssertEqual(calls.map(\.unread), [true, false, true], "the user's newer mark wins; no stale unmark")
         XCTAssertEqual(try marked(store), ["a"])
+    }
+
+    private func waitForCalls(_ writer: FakeWriter, _ n: Int) async throws {
+        for _ in 0..<400 { if await writer.calls.count >= n { return }; try await Task.sleep(for: .milliseconds(5)) }
+    }
+
+    /// A mark is out, the user reads the conversation, and the unmark that
+    /// follows the read fails.
+    private func failedUnmarkAfterRead(_ store: JournalStore, _ writer: FakeWriter,
+                                       retryDelay: Duration = .seconds(60)) async throws -> UnreadMarksSync {
+        await writer.hold()
+        let sync = await synced(store, writer, retryDelay: retryDelay)
+        await sync.setMarkedUnread(["a"], unread: true)
+        try await waitForCalls(writer, 1)
+        await sync.noteRead(["a"], upTo: ["a": 0])
+        await writer.setFailing(true)
+        await writer.release()
+        await sync.waitUntilIdle()
+        await writer.setFailing(false)
+        return sync
+    }
+
+    func testAFailedUnmarkAfterAReadIsSentAgainAfterARestart() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        _ = try await failedUnmarkAfterRead(store, writer)
+        // The app quits. The mark's frame already moved the cursor, so the
+        // next hello does not bring it back.
+        let relaunched = UnreadMarksSync(store: store, writer: writer)
+        await relaunched.applyHello(UnreadMarksDelta(changes: [], at: 40))
+        await relaunched.waitUntilIdle()
+        let calls = await writer.calls
+        XCTAssertEqual(calls.map(\.unread), [true, false, false], "the unmark is sent again after a relaunch")
+        XCTAssertEqual(calls.last?.ids, ["a"])
+
+        // Sent: a further relaunch has nothing to send.
+        let again = UnreadMarksSync(store: store, writer: writer)
+        await again.applyHello(UnreadMarksDelta(changes: [], at: 50))
+        await again.waitUntilIdle()
+        let after = await writer.calls
+        XCTAssertEqual(after.count, 3)
+    }
+
+    func testAFailedUnmarkAfterAReadIsSentAgainSoonWhileConnected() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        let sync = try await failedUnmarkAfterRead(store, writer, retryDelay: .milliseconds(20))
+        // No reconnect: the retry comes on its own.
+        try await waitForCalls(writer, 3)
+        await sync.waitUntilIdle()
+        let calls = await writer.calls
+        XCTAssertEqual(calls.map(\.unread), [true, false, false])
+        XCTAssertEqual(calls.last?.ids, ["a"])
+    }
+
+    func testAMarkMadeWhileMarksAreNotSyncedCancelsAWaitingUnmark() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        let sync = try await failedUnmarkAfterRead(store, writer)
+        // A journal without marks for a while; the user marks it again.
+        await sync.applyHello(nil)
+        await sync.setMarkedUnread(["a"], unread: true)
+        await sync.applyHello(UnreadMarksDelta(changes: [], at: 40))
+        await sync.waitUntilIdle()
+        let calls = await writer.calls
+        XCTAssertEqual(calls.map(\.unread), [true, false], "the older unmark is not sent over the newer mark")
+        XCTAssertEqual(try marked(store), ["a"])
+    }
+
+    func testAnUnmarkTheJournalConfirmedIsNotSentAgain() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        let sync = await synced(store, writer)
+        await sync.apply(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)], at: 20))
+        await writer.hold()
+        await writer.setFailing(true)
+        await sync.setMarkedUnread(["a"], unread: false)
+        try await waitForCalls(writer, 1)
+        await sync.apply(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: false, unreadCount: 0)], at: 30))
+        await writer.release()
+        await sync.waitUntilIdle()
+        await writer.setFailing(false)
+        // Another device marks it afterwards.
+        await sync.applyHello(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)],
+                                               at: 40))
+        await sync.waitUntilIdle()
+        let calls = await writer.calls
+        XCTAssertEqual(calls.map(\.unread), [false], "nothing to retry: the journal had taken the unmark")
+        XCTAssertEqual(try marked(store), ["a"], "and the other device's mark shows")
+    }
+
+    func testAFailedWriteLeavesANewerSameChoiceAlone() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        await writer.hold()
+        await writer.failOnce()
+        let sync = await synced(store, writer)
+        await sync.setMarkedUnread(["a"], unread: true)
+        try await waitForCalls(writer, 1)
+        // Read, then marked again, while the first mark is still out.
+        await sync.noteRead(["a"], upTo: ["a": 0])
+        await sync.setMarkedUnread(["a"], unread: true)
+        await writer.release()
+        await sync.waitUntilIdle()
+        XCTAssertEqual(try marked(store), ["a"], "the first mark's failure does not roll back the newer one")
+        let calls = await writer.calls
+        XCTAssertEqual(calls.last?.unread, true, "and the newer mark is sent")
+        XCTAssertEqual(calls.count, 2)
+    }
+
+    func testAFeedChangeAfterTheFeedConfirmedAWriteWins() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        await writer.hold()
+        await writer.setAnswer([UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)])
+        let sync = await synced(store, writer)
+        await sync.setMarkedUnread(["a"], unread: true)
+        try await waitForCalls(writer, 1)
+        // The feed confirms the mark, then another device reads it, all
+        // before this POST's answer is back.
+        await sync.apply(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)], at: 20))
+        await sync.apply(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: false, unreadCount: 0)], at: 30))
+        XCTAssertEqual(try marked(store), [])
+        await writer.release()
+        await sync.waitUntilIdle()
+        XCTAssertEqual(try marked(store), [], "the older POST answer does not put the mark back")
+    }
+
+    func testAPostAnswerDoesNotLowerACountOfNewerMessages() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        await writer.hold()
+        // The journal answers with the count when it took the mark.
+        await writer.setAnswer([UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)])
+        let sync = await synced(store, writer)
+        await sync.setMarkedUnread(["a"], unread: true)
+        try await waitForCalls(writer, 1)
+        for seq in Int64(1)...2 {
+            try store.applyJournal(JournalEvent(seq: seq, convoID: "a", ts: Date(), sender: "agent:a",
+                                                type: JournalEventType.text, payloadData: Data(#"{"body":"m"}"#.utf8)))
+        }
+        XCTAssertEqual(try store.conversation(id: "a")?.unreadCount, 2)
+        await writer.release()
+        await sync.waitUntilIdle()
+        XCTAssertEqual(try store.conversation(id: "a")?.unreadCount, 2, "two messages arrived after the answer was formed")
+    }
+
+    func testAMarkChosenWhileTheReadMarkerIsSentIsKept() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        let sync = await synced(store, writer)
+        let read = await sync.readStarting()
+        // The user marks it while the read_marker is on its way.
+        await sync.setMarkedUnread(["a"], unread: true)
+        await sync.noteRead(["a"], upTo: ["a": 4], since: read)
+        XCTAssertEqual(try marked(store), ["a"], "the later choice stands")
+        await sync.waitUntilIdle()
+        let calls = await writer.calls
+        XCTAssertEqual(calls.last?.unread, true)
+    }
+
+    func testAMarkChosenWhileTheReadMarkerIsSentIsKeptWithoutJournalMarks() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        let sync = UnreadMarksSync(store: store, writer: writer)
+        await sync.applyHello(nil)
+        let read = await sync.readStarting()
+        await sync.setMarkedUnread(["a"], unread: true)
+        await sync.noteRead(["a"], upTo: ["a": 4], since: read)
+        XCTAssertEqual(try marked(store), ["a"])
+    }
+
+    func testAReadStartedAfterAMarkStillClearsIt() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        let sync = await synced(store, writer)
+        await sync.setMarkedUnread(["a"], unread: true)
+        await sync.waitUntilIdle()
+        let read = await sync.readStarting()
+        await sync.noteRead(["a"], upTo: ["a": 4], since: read)
+        XCTAssertEqual(try marked(store), [])
     }
 
     func testWithoutJournalMarksTheyStayLocal() async throws {
