@@ -617,5 +617,33 @@ final class UserSettingsStoreTests: XCTestCase {
         XCTAssertNotNil(store.autoApproveErrorMessage)
         store.stop()
     }
+
+    /// A notices save's answer is confirmed while a newer auto-approve tap
+    /// is on its way: the switch keeps showing that newer tap.
+    func testConfirmingAnotherSaveDoesNotMoveTheSwitchOffANewerTap() async {
+        let api = FakeUserSettingsAPI(stored: UserSettings(notices: true, autoApproveCoordinatorAsks: false))
+        let store = makeStore(api)
+        await store.refresh()
+        let firstGate = AsyncStream<Void>.makeStream()
+        api.patchGate = firstGate.stream
+        let noticesGate = AsyncStream<Void>.makeStream()
+        api.noticesGate = noticesGate.stream
+        let on = Task { await store.setAutoApproveCoordinatorAsks(true) }
+        await eventually("the first PATCH is out") { api.autoApprovePatches == [true] }
+        let notices = Task { await store.setNotices(false) }
+        await eventually("the notices PATCH is out") { api.patches == [false] }
+        firstGate.continuation.yield()
+        await on.value
+        let secondGate = AsyncStream<Void>.makeStream()
+        api.patchGate = secondGate.stream
+        let off = Task { await store.setAutoApproveCoordinatorAsks(false) }
+        await eventually("the second PATCH is out") { api.autoApprovePatches == [true, false] }
+        noticesGate.continuation.yield()
+        await notices.value
+        XCTAssertEqual(store.settings?.autoApproveCoordinatorAsks, false, "the newer tap stays shown")
+        secondGate.continuation.yield()
+        await off.value
+        XCTAssertEqual(store.settings?.autoApproveCoordinatorAsks, false)
+    }
 }
 

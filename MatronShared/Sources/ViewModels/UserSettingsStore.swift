@@ -295,10 +295,9 @@ public final class UserSettingsStore {
     /// the older value, so it does not replace this one.
     private var autoApproveSaved: (value: Bool?, epoch: Int)?
 
-    private func keepSavedAutoApprove(since writeEpoch: Int) {
-        guard let saved = autoApproveSaved, writeEpoch <= saved.epoch else { return }
-        settings?.autoApproveCoordinatorAsks = saved.value
-        confirmed?.autoApproveCoordinatorAsks = saved.value
+    private func savedAutoApprove(since writeEpoch: Int) -> Bool?? {
+        guard let saved = autoApproveSaved, writeEpoch <= saved.epoch else { return nil }
+        return .some(saved.value)
     }
 
     private func keepPendingAutoApprove() {
@@ -336,14 +335,14 @@ public final class UserSettingsStore {
             if journalWords == wordsAtStart, writeEpoch > lastConfirmedWrite {
                 confirmed = answer
                 lastConfirmedWrite = writeEpoch
-                keepSavedAutoApprove(since: writeEpoch)
+                if let saved = savedAutoApprove(since: writeEpoch) { confirmed?.autoApproveCoordinatorAsks = saved }
             }
             self[keyPath: errorKey] = nil
             // A newer write or frame landed meanwhile: it is the user's or
             // the journal's latest word, so this answer does not override it.
             guard epoch == writeEpoch else { return }
             settings = answer
-            keepSavedAutoApprove(since: writeEpoch)
+            if let saved = savedAutoApprove(since: writeEpoch) { settings?.autoApproveCoordinatorAsks = saved }
             keepPendingAutoApprove()
         } catch {
             self[keyPath: errorKey] = "Couldn't save the setting — \(error.localizedDescription)"
