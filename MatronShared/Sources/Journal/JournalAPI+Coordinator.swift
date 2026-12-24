@@ -44,9 +44,26 @@ public protocol CoordinatorConsentProviding: Sendable {
     func coordinatorTransferConsent() async throws -> Bool?
     /// Returns what the journal stored.
     func setCoordinatorTransferConsent(_ enabled: Bool) async throws -> Bool?
+    /// Both switches from one read: one `GET /coordinator` answer carries
+    /// `consent` and `transfer_consent`.
+    func coordinatorConsents() async throws -> CoordinatorConsents
+}
+
+/// The two Coordinator approval switches as one `GET /coordinator` gives
+/// them; each `nil` from a journal without that key.
+public struct CoordinatorConsents: Equatable, Sendable {
+    public var consent: Bool?
+    public var transfers: Bool?
+    public init(consent: Bool?, transfers: Bool?) {
+        self.consent = consent
+        self.transfers = transfers
+    }
 }
 
 public extension CoordinatorConsentProviding {
+    func coordinatorConsents() async throws -> CoordinatorConsents {
+        CoordinatorConsents(consent: try await coordinatorConsent(), transfers: try await coordinatorTransferConsent())
+    }
     func coordinatorTransferConsent() async throws -> Bool? { nil }
     func setCoordinatorTransferConsent(_ enabled: Bool) async throws -> Bool? { throw JournalAPIError.notFound }
 }
@@ -65,6 +82,12 @@ extension JournalAPI: CoordinatorConsentProviding {
 
     public func coordinatorTransferConsent() async throws -> Bool? {
         Self.decodeCoordinatorTransferConsent(try await request(path: "/coordinator"))
+    }
+
+    public func coordinatorConsents() async throws -> CoordinatorConsents {
+        let obj = try await request(path: "/coordinator")
+        return CoordinatorConsents(consent: Self.decodeCoordinatorConsent(obj),
+                                   transfers: Self.decodeCoordinatorTransferConsent(obj))
     }
 
     public func setCoordinatorTransferConsent(_ enabled: Bool) async throws -> Bool? {

@@ -52,25 +52,24 @@ public final class CoordinatorConsentStore {
         // the write: it is dropped, and the write's answer stands.
         let startEpoch = epoch
         let consentQuiet = writesInFlight == 0
-        do {
-            let value = try await api.coordinatorConsent()
-            // The transfers read below still runs.
-            if consentQuiet, epoch == startEpoch, writesInFlight == 0 {
-                confirmed = value
-                isEnabled = value
-            }
-        } catch {
-            Self.logger.warning("GET /coordinator failed: \(error.localizedDescription, privacy: .public)")
-        }
         let startTransfersEpoch = transfersEpoch
         let transfersQuiet = transfersWritesInFlight == 0
+        let values: CoordinatorConsents
         do {
-            let value = try await api.coordinatorTransferConsent()
-            guard transfersQuiet, transfersEpoch == startTransfersEpoch, transfersWritesInFlight == 0 else { return }
-            transfersConfirmed = value
-            transfersEnabled = value
+            values = try await api.coordinatorConsents()
         } catch {
-            Self.logger.warning("GET /coordinator (transfers) failed: \(error.localizedDescription, privacy: .public)")
+            Self.logger.warning("GET /coordinator failed: \(error.localizedDescription, privacy: .public)")
+            return
+        }
+        // Each switch takes its half of the answer on its own terms: a tap
+        // on one does not drop the other's value.
+        if consentQuiet, epoch == startEpoch, writesInFlight == 0 {
+            confirmed = values.consent
+            isEnabled = values.consent
+        }
+        if transfersQuiet, transfersEpoch == startTransfersEpoch, transfersWritesInFlight == 0 {
+            transfersConfirmed = values.transfers
+            transfersEnabled = values.transfers
         }
     }
 

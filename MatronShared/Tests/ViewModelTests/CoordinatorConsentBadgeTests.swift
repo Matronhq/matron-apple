@@ -195,6 +195,14 @@ private final class FakeConsentAPI: CoordinatorConsentProviding, @unchecked Send
         return read
     }
     func coordinatorTransferConsent() async throws -> Bool? { transfers }
+    /// `GET /coordinator` calls made.
+    private(set) var reads = 0
+    func coordinatorConsents() async throws -> CoordinatorConsents {
+        lock.withLock { reads += 1 }
+        let read = value
+        await duringConsentRead?()
+        return CoordinatorConsents(consent: read, transfers: transfers)
+    }
     func setCoordinatorTransferConsent(_ enabled: Bool) async throws -> Bool? {
         let error = lock.withLock { () -> Error? in
             transferWrites.append(enabled)
@@ -276,6 +284,7 @@ final class CoordinatorConsentStoreTests: XCTestCase {
         let store = CoordinatorConsentStore(api: api)
         await store.load()
         XCTAssertEqual(store.transfersEnabled, false)
+        XCTAssertEqual(api.reads, 1, "one GET /coordinator feeds both switches")
         await store.setTransfers(true)
         XCTAssertEqual(api.transferWrites, [true])
         XCTAssertEqual(api.writes, [], "the chats-and-spawns switch is left alone")

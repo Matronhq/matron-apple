@@ -24,6 +24,15 @@ final class ApprovalKeysAPITests: XCTestCase {
 
     // MARK: Reading keys
 
+    /// One `GET /coordinator` feeds both Coordinator approval switches.
+    func test_coordinatorConsents_readsBothSwitchesFromOneAnswer() async throws {
+        let consents = try await api(body: ["convo_id": "c1", "consent": false, "transfer_consent": true])
+            .coordinatorConsents()
+        XCTAssertEqual(consents, CoordinatorConsents(consent: false, transfers: true))
+        XCTAssertEqual(path(), "/coordinator")
+        XCTAssertEqual(ItemsStubURLProtocol.lastRequest?.httpMethod, "GET")
+    }
+
     func test_approvalKeys_decodesKeysAndRequests() async throws {
         let state = try await api(body: [
             "enabled": true, "journal": "journal.example",
