@@ -93,4 +93,20 @@ final class UnsentReplyStoreTests: XCTestCase {
         store.save(UnsentReply(), for: .item("it_1"), epoch: store.epoch)
         XCTAssertEqual(try FileManager.default.contentsOfDirectory(atPath: store.directory.path), [])
     }
+
+    /// A picked audio file saved with an unsent reply still goes as a file
+    /// after a relaunch; a recording still goes as a voice note.
+    func testSendsAsFileSurvivesSaveAndLoad() throws {
+        let store = UnsentReplyStore(directory: temporaryDirectory("unsent"))
+        var picked = try stage("interview.m4a")
+        picked.sendsAsFile = true
+        let recording = try stage("voice-note.m4a")
+        store.save(UnsentReply(attachments: [picked, recording]), for: .conversation("c1"), epoch: store.epoch)
+
+        let box = UnsentReplyStore(directory: store.directory).reply(for: .conversation("c1"))
+        XCTAssertEqual(box.attachments.map(\.filename), ["interview.m4a", "voice-note.m4a"])
+        XCTAssertEqual(box.attachments.map(\.sendsAsFile), [true, false])
+        picked.deleteStagedCopy()
+        recording.deleteStagedCopy()
+    }
 }

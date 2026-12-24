@@ -285,11 +285,14 @@ public final class UnsentReplyStore {
         var batchID: String?
         var batchIndex: Int?
         var batchTotal: Int?
+        /// Optional so a reply saved before the flag still loads (as false).
+        var sendsAsFile: Bool?
 
         init(_ a: StagedAttachment) {
             id = a.id; path = a.stagedPath; filename = a.filename
             mimeType = a.mimeType; sizeBytes = a.sizeBytes
             batchID = a.batchTag?.id; batchIndex = a.batchTag?.index; batchTotal = a.batchTag?.total
+            sendsAsFile = a.sendsAsFile ? true : nil
         }
 
         var attachment: StagedAttachment? {
@@ -300,7 +303,7 @@ public final class UnsentReplyStore {
                 tag = AttachmentBatchTag(id: batchID, index: batchIndex, total: batchTotal)
             }
             return StagedAttachment(id: id, url: url, filename: filename, mimeType: mimeType,
-                                    sizeBytes: sizeBytes, batchTag: tag)
+                                    sizeBytes: sizeBytes, batchTag: tag, sendsAsFile: sendsAsFile == true)
         }
     }
 }

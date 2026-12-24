@@ -212,7 +212,7 @@ public struct JournalShareTransport: ShareTransport {
 
         init?(_ op: ClientOp) {
             switch op {
-            case let .sendMedia(convoID, _, blobRef, _, _, _, _, _, _):
+            case let .sendMedia(convoID, _, blobRef, _, _, _, _, _, _, _):
                 self.convoID = convoID
                 self.blobRef = blobRef
                 self.body = nil

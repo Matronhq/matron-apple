@@ -12,7 +12,7 @@ final class ShareSenderTests: XCTestCase {
         try await sender.send(ShareRequest(convoID: "c1", message: " look at this ", files: [file])) { _ in }
 
         XCTAssertEqual(transport.uploads, ["archive.zip"])
-        guard case let .sendMedia(convoID, type, blobRef, name, contentType, size, caption, batch, _)?
+        guard case let .sendMedia(convoID, type, blobRef, name, contentType, size, caption, batch, _, _)?
                 = transport.delivered.first?.first else { return XCTFail("no media op") }
         XCTAssertEqual(convoID, "c1")
         XCTAssertEqual(type, "file")
@@ -33,8 +33,8 @@ final class ShareSenderTests: XCTestCase {
 
         let ops = try XCTUnwrap(transport.delivered.first)
         XCTAssertEqual(ops.count, 2)
-        guard case let .sendMedia(_, firstType, _, _, _, _, firstCaption, firstBatch, _) = ops[0],
-              case let .sendMedia(_, secondType, _, _, _, _, secondCaption, secondBatch, _) = ops[1]
+        guard case let .sendMedia(_, firstType, _, _, _, _, firstCaption, firstBatch, _, _) = ops[0],
+              case let .sendMedia(_, secondType, _, _, _, _, secondCaption, secondBatch, _, _) = ops[1]
         else { return XCTFail("expected two media ops") }
         XCTAssertEqual(firstType, "image")
         XCTAssertEqual(secondType, "file")
@@ -108,8 +108,8 @@ final class ShareSenderTests: XCTestCase {
         try await sender.send(ShareRequest(convoID: "c2", message: "second", files: files)) { _ in }
 
         XCTAssertEqual(transport.uploads, ["a.zip", "b.zip"], "nothing uploads twice")
-        guard case let .sendMedia(_, _, firstBlob, _, _, _, _, firstBatch, firstID) = transport.delivered[0][0],
-              case let .sendMedia(convoID, _, secondBlob, _, _, _, caption, secondBatch, secondID) = transport.delivered[1][0]
+        guard case let .sendMedia(_, _, firstBlob, _, _, _, _, firstBatch, _, firstID) = transport.delivered[0][0],
+              case let .sendMedia(convoID, _, secondBlob, _, _, _, caption, secondBatch, _, secondID) = transport.delivered[1][0]
         else { return XCTFail("expected media ops") }
         XCTAssertEqual(convoID, "c2")
         XCTAssertEqual(caption, "second")
@@ -147,7 +147,7 @@ final class ShareSenderTests: XCTestCase {
     private func convoIDs(_ ops: [ClientOp]) -> [String] {
         ops.compactMap {
             switch $0 {
-            case let .sendMedia(convoID, _, _, _, _, _, _, _, _): return convoID
+            case let .sendMedia(convoID, _, _, _, _, _, _, _, _, _): return convoID
             case let .send(convoID, _, _): return convoID
             default: return nil
             }
