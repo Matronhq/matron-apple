@@ -39,6 +39,16 @@ public protocol CoordinatorConsentProviding: Sendable {
     func coordinatorConsent() async throws -> Bool?
     /// Returns what the journal stored.
     func setCoordinatorConsent(_ enabled: Bool) async throws -> Bool?
+    /// "Let the Coordinator approve file transfers": `transfer_consent` on
+    /// `/coordinator`, off by default. `nil` from a journal without it.
+    func coordinatorTransferConsent() async throws -> Bool?
+    /// Returns what the journal stored.
+    func setCoordinatorTransferConsent(_ enabled: Bool) async throws -> Bool?
+}
+
+public extension CoordinatorConsentProviding {
+    func coordinatorTransferConsent() async throws -> Bool? { nil }
+    func setCoordinatorTransferConsent(_ enabled: Bool) async throws -> Bool? { throw JournalAPIError.notFound }
 }
 
 extension JournalAPI: CoordinatorConsentProviding {
@@ -53,7 +63,23 @@ extension JournalAPI: CoordinatorConsentProviding {
         return Self.decodeCoordinatorConsent(try await request(path: "/coordinator", method: "PUT", body: body))
     }
 
+    public func coordinatorTransferConsent() async throws -> Bool? {
+        Self.decodeCoordinatorTransferConsent(try await request(path: "/coordinator"))
+    }
+
+    public func setCoordinatorTransferConsent(_ enabled: Bool) async throws -> Bool? {
+        let body = try await approved(["transfer_consent": enabled], ApprovalRequest(
+            kind: .account, subject: ApprovalSubjects.setConsent(which: .transfers, on: enabled),
+            headline: enabled ? "Let the Coordinator approve file transfers"
+                : "Stop the Coordinator approving file transfers"))
+        return Self.decodeCoordinatorTransferConsent(try await request(path: "/coordinator", method: "PUT", body: body))
+    }
+
     static func decodeCoordinatorConsent(_ obj: [String: Any]) -> Bool? {
         obj["consent"] as? Bool
+    }
+
+    static func decodeCoordinatorTransferConsent(_ obj: [String: Any]) -> Bool? {
+        obj["transfer_consent"] as? Bool
     }
 }

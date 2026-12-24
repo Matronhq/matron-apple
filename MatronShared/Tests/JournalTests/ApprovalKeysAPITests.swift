@@ -298,6 +298,7 @@ final class ApprovalKeysAPITests: XCTestCase {
         try await signing(api(body: ["ok": true])).pairApprove(code: "ABCD-1234", agentName: "box-a", tagChar: "a")
         _ = try await signing(api(body: ["convo_id": NSNull()])).setCoordinator(nil)
         _ = try await signing(api(body: ["consent": false])).setCoordinatorConsent(false)
+        _ = try await signing(api(body: ["transfer_consent": true])).setCoordinatorTransferConsent(true)
         try await signing(api(body: ["ok": true])).revokeOtherDevice(id: 12, name: "alice's Mac")
         try await signing(api(body: ["ok": true, "device_id": 5, "protected": true])).setDeviceProtected(id: 5, name: "box-a", on: true)
         try await signing(api(body: ["ok": true])).disableTwoFactor(password: "pw", code: "123456")
@@ -306,6 +307,7 @@ final class ApprovalKeysAPITests: XCTestCase {
             ["op": "pair_bridge", "code": "ABCD-1234", "name": "box-a"],
             ["op": "set_coordinator", "convo": ""],
             ["op": "set_consent", "which": "spawns", "on": "false"],
+            ["op": "set_consent", "which": "transfers", "on": "true"],
             ["op": "revoke_device", "device": "12"],
             ["op": "protect_device", "device": "5", "on": "true"],
             ["op": "two_factor", "action": "disable"],

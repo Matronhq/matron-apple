@@ -22,7 +22,8 @@ final class MacCoordinatorApprovalRenderHarness: XCTestCase {
 
         for shot in CoordinatorApprovalFixtures.cases {
             let (consent, settings) = await CoordinatorApprovalFixtures.stores(consent: shot.consent,
-                                                                               autoApprove: shot.autoApprove)
+                                                                               autoApprove: shot.autoApprove,
+                transfers: shot.transfers)
             let page = Form {
                 Section("Coordinator") {
                     LabeledContent("Conversation", value: "Coordinator")

@@ -9,8 +9,11 @@ import MatronViewModels
 enum CoordinatorApprovalFixtures {
     struct Consent: CoordinatorConsentProviding {
         let enabled: Bool
+        let transfers: Bool?
         func coordinatorConsent() async throws -> Bool? { enabled }
         func setCoordinatorConsent(_ enabled: Bool) async throws -> Bool? { enabled }
+        func coordinatorTransferConsent() async throws -> Bool? { transfers }
+        func setCoordinatorTransferConsent(_ enabled: Bool) async throws -> Bool? { enabled }
     }
 
     struct Settings: UserSettingsProviding {
@@ -20,11 +23,13 @@ enum CoordinatorApprovalFixtures {
     }
 
     /// The two stores as the Settings screen holds them once the journal
-    /// has answered. `autoApprove: nil` is a journal without the setting:
-    /// the screen as it was before the switch.
+    /// has answered. `autoApprove: nil` and `transfers: nil` are a journal
+    /// the app did not read them from: the screen as it was before the
+    /// switches.
     @MainActor
-    static func stores(consent: Bool, autoApprove: Bool?) async -> (CoordinatorConsentStore, UserSettingsStore) {
-        let consentStore = CoordinatorConsentStore(api: Consent(enabled: consent))
+    static func stores(consent: Bool, autoApprove: Bool?,
+                       transfers: Bool?) async -> (CoordinatorConsentStore, UserSettingsStore) {
+        let consentStore = CoordinatorConsentStore(api: Consent(enabled: consent, transfers: transfers))
         await consentStore.load()
         let settings = UserSettingsStore(
             api: Settings(stored: UserSettings(notices: true, autoApproveCoordinatorAsks: autoApprove)),
@@ -34,12 +39,13 @@ enum CoordinatorApprovalFixtures {
         return (consentStore, settings)
     }
 
-    /// The renders: name, consent switch, auto-approve switch.
-    static let cases: [(name: String, consent: Bool, autoApprove: Bool?)] = [
-        ("coordinator-before", true, nil),
-        ("coordinator-after-off", true, false),
-        ("coordinator-after-on", true, true),
-        ("coordinator-after-consent-off", false, false),
+    /// The renders: name, consent switch, auto-approve switch, file
+    /// transfers switch.
+    static let cases: [(name: String, consent: Bool, autoApprove: Bool?, transfers: Bool?)] = [
+        ("coordinator-before", true, nil, nil),
+        ("coordinator-after-off", true, false, false),
+        ("coordinator-after-on", true, true, true),
+        ("coordinator-after-consent-off", false, false, false),
     ]
 }
 #endif

@@ -184,7 +184,20 @@ private final class FakeConsentAPI: CoordinatorConsentProviding, @unchecked Send
     private(set) var maxInFlight = 0
     private let lock = NSLock()
 
+    var transfers: Bool? = false
+    private(set) var transferWrites: [Bool] = []
+
     func coordinatorConsent() async throws -> Bool? { value }
+    func coordinatorTransferConsent() async throws -> Bool? { transfers }
+    func setCoordinatorTransferConsent(_ enabled: Bool) async throws -> Bool? {
+        let error = lock.withLock { () -> Error? in
+            transferWrites.append(enabled)
+            if self.error == nil { transfers = enabled }
+            return self.error
+        }
+        if let error { throw error }
+        return enabled
+    }
     func setCoordinatorConsent(_ enabled: Bool) async throws -> Bool? {
         lock.withLock {
             inFlight += 1
@@ -250,5 +263,36 @@ final class CoordinatorConsentStoreTests: XCTestCase {
         await store.set(false)
         XCTAssertEqual(store.isEnabled, true)
         XCTAssertNotNil(store.errorMessage)
+    }
+
+    func test_loadsAndWritesTheFileTransfersSwitch() async {
+        let api = FakeConsentAPI()
+        let store = CoordinatorConsentStore(api: api)
+        await store.load()
+        XCTAssertEqual(store.transfersEnabled, false)
+        await store.setTransfers(true)
+        XCTAssertEqual(api.transferWrites, [true])
+        XCTAssertEqual(api.writes, [], "the chats-and-spawns switch is left alone")
+        XCTAssertEqual(store.transfersEnabled, true)
+    }
+
+    func test_aJournalWithoutTheFileTransfersSwitchHidesIt() async {
+        let api = FakeConsentAPI()
+        api.transfers = nil
+        let store = CoordinatorConsentStore(api: api)
+        await store.load()
+        XCTAssertEqual(store.isEnabled, true)
+        XCTAssertNil(store.transfersEnabled)
+    }
+
+    func test_aFailedFileTransfersWritePutsItBack() async {
+        let api = FakeConsentAPI()
+        let store = CoordinatorConsentStore(api: api)
+        await store.load()
+        api.error = JournalAPIError.forbidden
+        await store.setTransfers(true)
+        XCTAssertEqual(store.transfersEnabled, false)
+        XCTAssertNotNil(store.transfersErrorMessage)
+        XCTAssertNil(store.errorMessage)
     }
 }

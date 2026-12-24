@@ -28,7 +28,8 @@ final class CoordinatorApprovalRenderHarness: XCTestCase {
 
         for shot in CoordinatorApprovalFixtures.cases {
             let (consent, settings) = await CoordinatorApprovalFixtures.stores(consent: shot.consent,
-                                                                               autoApprove: shot.autoApprove)
+                                                                               autoApprove: shot.autoApprove,
+                transfers: shot.transfers)
             let screen = NavigationStack {
                 Form {
                     Section("Coordinator") {
