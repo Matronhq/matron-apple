@@ -56,6 +56,16 @@ public final class UserSettingsStore {
 
     /// The last failed display mode write, shown under that choice.
     public private(set) var displayModeErrorMessage: String?
+    /// The last failed auto-approve write, shown under that switch.
+    public private(set) var autoApproveErrorMessage: String?
+
+    /// The auto-approve switch's words, shared by the iPhone and the Mac
+    /// (and the web app).
+    public static let autoApproveTitle = "Auto-approve spawns and chat invites I ask for"
+
+    /// Whether the Coordinator settings show the auto-approve switch: only
+    /// on a journal that reports it.
+    public var showsAutoApprove: Bool { isSupported != false && settings?.autoApproveCoordinatorAsks != nil }
 
     /// The display mode to act on: Quiet until the journal answers, and on
     /// a journal that sends none.
@@ -229,6 +239,18 @@ public final class UserSettingsStore {
         }
     }
 
+    /// The auto-approve switch. Same optimistic shape as the For you
+    /// switch.
+    public func setAutoApproveCoordinatorAsks(_ on: Bool) async {
+        let before = settings ?? .defaults
+        guard before.autoApproveCoordinatorAsks != on else { return }
+        var shown = before
+        shown.autoApproveCoordinatorAsks = on
+        await write(shown, before: before, error: \.autoApproveErrorMessage) {
+            try await $0.updateUserSettings(autoApproveCoordinatorAsks: on)
+        }
+    }
+
     /// Shows `shown` at once, then sends it. A failure says why in `error`;
     /// once the last write in flight has finished, a batch with a failure
     /// in it shows the journal's latest word (`confirmed`, else `before`),
@@ -295,5 +317,6 @@ public final class UserSettingsStore {
         errorMessage = nil
         autoArchiveErrorMessage = nil
         displayModeErrorMessage = nil
+        autoApproveErrorMessage = nil
     }
 }

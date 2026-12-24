@@ -67,6 +67,18 @@ private final class FakeUserSettingsAPI: UserSettingsProviding, @unchecked Senda
         }
     }
 
+    private var _autoApprovePatches: [Bool] = []
+    var autoApprovePatches: [Bool] { lock.withLock { _autoApprovePatches } }
+
+    func updateUserSettings(autoApproveCoordinatorAsks: Bool) async throws -> UserSettings {
+        lock.withLock { _autoApprovePatches.append(autoApproveCoordinatorAsks) }
+        if let patchError { throw patchError }
+        return lock.withLock {
+            _stored.autoApproveCoordinatorAsks = autoApproveCoordinatorAsks
+            return _stored
+        }
+    }
+
     func updateUserSettings(displayMode: DisplayMode) async throws -> UserSettings {
         let gate = lock.withLock { () -> AsyncStream<Void>? in
             _displayModePatches.append(displayMode)
@@ -155,6 +167,42 @@ final class UserSettingsStoreTests: XCTestCase {
         await store.setAutoArchiveDays(90)
         XCTAssertEqual(store.settings?.autoArchiveDays, 30)
         XCTAssertNotNil(store.autoArchiveErrorMessage)
+        XCTAssertNil(store.errorMessage, "the For you switch's message stays clear")
+    }
+
+    func testTheAutoApproveSwitchDecodesFromTheJournalsKey() {
+        XCTAssertEqual(UserSettings.decode(["auto_approve_coordinator_spawns": true])?.autoApproveCoordinatorAsks, true)
+        XCTAssertEqual(UserSettings.decode(["auto_approve_coordinator_spawns": false])?.autoApproveCoordinatorAsks, false)
+        XCTAssertNil(UserSettings.decode(["notices": true])?.autoApproveCoordinatorAsks,
+                     "a journal predating the setting sends no key")
+    }
+
+    func testAJournalWithoutAutoApproveHidesTheSwitch() async {
+        let store = makeStore(FakeUserSettingsAPI(stored: UserSettings(notices: true)))
+        await store.refresh()
+        XCTAssertFalse(store.showsAutoApprove)
+    }
+
+    func testSetAutoApprovePatchesAndKeepsTheAnswer() async {
+        let api = FakeUserSettingsAPI(stored: UserSettings(notices: true, autoApproveCoordinatorAsks: false))
+        let store = makeStore(api)
+        await store.refresh()
+        XCTAssertTrue(store.showsAutoApprove)
+        await store.setAutoApproveCoordinatorAsks(true)
+        XCTAssertEqual(api.autoApprovePatches, [true])
+        XCTAssertEqual(store.settings?.autoApproveCoordinatorAsks, true)
+        await store.setAutoApproveCoordinatorAsks(true)
+        XCTAssertEqual(api.autoApprovePatches, [true], "no write for the value already shown")
+    }
+
+    func testAFailedAutoApproveWritePutsTheSwitchBackAndSaysWhyUnderIt() async {
+        let api = FakeUserSettingsAPI(stored: UserSettings(notices: true, autoApproveCoordinatorAsks: false))
+        let store = makeStore(api)
+        await store.refresh()
+        api.patchError = JournalAPIError.transport("offline")
+        await store.setAutoApproveCoordinatorAsks(true)
+        XCTAssertEqual(store.settings?.autoApproveCoordinatorAsks, false)
+        XCTAssertNotNil(store.autoApproveErrorMessage)
         XCTAssertNil(store.errorMessage, "the For you switch's message stays clear")
     }
 

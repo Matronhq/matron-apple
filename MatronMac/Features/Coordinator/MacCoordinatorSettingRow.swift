@@ -49,7 +49,11 @@ struct MacCoordinatorSettingRow: View {
                     .accessibilityIdentifier("settings.routines")
             }
         }
-        .task { await consent.load() }
+        .task {
+            async let settings: Void = userSettings.refresh()
+            await consent.load()
+            await settings
+        }
         .sheet(isPresented: $showingRoutines) {
             MacRoutinesSheet(viewModel: deps.makeRoutinesViewModel(for: session)) { showingRoutines = false }
         }
@@ -66,19 +70,10 @@ struct MacCoordinatorSettingRow: View {
         }
     }
 
-    /// The journal's consent-approval switch, under the picker: on, the
-    /// Coordinator may answer chat and spawn cards for the user (each card
-    /// then says so, with its reason). Hidden until the journal answers,
-    /// and for a journal without the switch.
-    @ViewBuilder
+    /// The approval switches under the picker (`CoordinatorApprovalSwitches`).
     private var consentToggle: some View {
-        if let enabled = consent.isEnabled {
-            Toggle("Let the Coordinator approve chats and spawns", isOn: Binding(
-                get: { enabled },
-                set: { value in Task { await consent.set(value) } }))
-            if let message = consent.errorMessage {
-                Text(message).font(.caption).foregroundStyle(.red)
-            }
-        }
+        CoordinatorApprovalSwitches(consent: consent, userSettings: userSettings)
     }
+
+    private var userSettings: UserSettingsStore { deps.userSettings(for: session) }
 }
