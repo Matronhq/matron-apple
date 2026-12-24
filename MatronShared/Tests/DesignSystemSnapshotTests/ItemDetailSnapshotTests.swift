@@ -20,7 +20,8 @@ final class ItemDetailSnapshotTests: XCTestCase {
         let model = ItemDetailView.Model(item: item, comments: comments,
                                          pending: [.init(id: "L1", body: "Also rename the module", attachmentCount: 0, attempts: 2, lastError: "offline"),
                                                    .init(id: "L2", body: "Fix the tests too", attachmentCount: 0, attempts: 0, lastError: nil)],
-                                         context: .init(owner: .init(id: "c1", label: "auth refactor")), availableResolutions: [.answered, .cancelled], isBusy: false)
+                                         context: .init(owner: .init(id: "c1", label: "lab-mac \u{00B7} [ab] auth refactor", title: "auth refactor",
+                                                                     tag: SessionTagInputs(boxLetter: "L", boxName: "lab-mac", sessionShort: "ab"))), availableResolutions: [.answered, .cancelled], isBusy: false)
         let view = ItemDetailView(model: model, draft: .constant(""),
                                   image: { _ in
                                       Image(size: CGSize(width: 320, height: 200), label: Text("shot")) { ctx in
@@ -129,7 +130,9 @@ final class ItemDetailSnapshotTests: XCTestCase {
                                missionID: "m1", missionNum: 57)
         let context = ItemContext(
             mission: .init(num: 57, label: "#57 Item detail shows its mission and conversations"),
-            owner: .init(id: "c-origin", label: "lab-mac \u{00B7} [cq] Coordinator: the conversation that filed this task and still owns it"))
+            owner: .init(id: "c-origin", label: "lab-mac \u{00B7} [cq] Coordinator: the conversation that filed this task and still owns it",
+                         title: "Coordinator: the conversation that filed this task and still owns it",
+                         tag: SessionTagInputs(boxLetter: "L", boxName: "lab-mac", sessionShort: "cq")))
         let model = ItemDetailView.Model(item: item, comments: [], pending: [], context: context,
                                          availableResolutions: [.done], isBusy: false)
         let view = ItemDetailView(model: model, draft: .constant(""), image: { _ in nil },

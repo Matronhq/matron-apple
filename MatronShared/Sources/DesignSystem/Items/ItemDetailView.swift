@@ -312,6 +312,8 @@ public struct ItemDetailView: View {
     /// narrows (`titleBarMenuReserve`).
     @State private var titleBarReserve: CGFloat = 0
     #endif
+    /// The owner pill's session tag takes its box hue from the scheme.
+    @Environment(\.colorScheme) private var colorScheme
 
     /// For previews and tests: a `Binding` made in the caller's body
     /// subscribes that body to the draft, so hosts pass an `ItemReplyDraft`.
@@ -880,24 +882,27 @@ public struct ItemDetailView: View {
                     Text(verbatim: " · \(ItemGlyph.label(item.kind))")
                 }
                 .font(.caption).foregroundStyle(.matronSecondary)
-                Spacer()
+                .fixedSize()
+                if let owner = model.context.owner { ownerPill(owner) }
+                Spacer(minLength: 8)
                 statusPill
             }
             .padding(.trailing, fillsTitleBar ? titleBarReserve : 0)
-            if !model.context.isEmpty || showsIntegrationContext { contextBlock(model.context) }
+            if hasContextRows(model.context) { contextBlock(model.context) }
             Text(item.title).font(ItemTypography.titleFont).textSelection(.enabled)
         }
     }
     #else
-    /// The phone's header: the title first, right under the navigation
-    /// bar, which carries the kind, number, status and mission
-    /// (`navigationSummary`). Then the owner conversation and the links,
-    /// side by side wherever they fit. Labels are left out here: they sort
+    /// The phone's header: the session that filed the item as a pill
+    /// (`ownerPill`), then the title, right under the navigation bar, which
+    /// carries the kind, number, status and mission (`navigationSummary`).
+    /// Then the links, side by side wherever they fit. Labels are left out here: they sort
     /// items for agents and say little to someone reading the thread.
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
+            if let owner = model.context.owner { ownerPill(owner) }
             Text(item.title).font(ItemTypography.titleFont).textSelection(.enabled)
-            if model.context.owner != nil || !item.links.isEmpty || showsIntegrationContext {
+            if !item.links.isEmpty || showsIntegrationContext {
                 ItemHeaderFlow(spacing: 14, lineSpacing: 4) {
                     contextRows(model.context, includesMission: false)
                     linkList
@@ -1003,12 +1008,54 @@ public struct ItemDetailView: View {
             }
             .accessibilityElement(children: .combine)
         }
-        if let owner = context.owner {
-            contextRow(owner.label, systemImage: "bubble.left.and.bubble.right",
-                       accessibility: "Conversation: \(owner.label)"
-                           + (owner.isOpenable ? "" : ", not on this device yet"),
-                       hint: "Opens the conversation",
-                       action: owner.isOpenable ? { onOpenConversation(owner.id) } : nil)
+    }
+
+    /// Whether the context block has a row to draw: the owner is the
+    /// header's pill, not a row.
+    private func hasContextRows(_ context: ItemContext) -> Bool {
+        context.mission != nil || context.handover != nil || showsIntegrationContext
+    }
+
+    /// The session that filed the item, as a pill: its coloured session
+    /// tag (box letter and session short, as in the chat list) and its
+    /// title, in a tinted capsule. It sits with the kind and number on the
+    /// Mac and over the title on the phone, so the reader sees who is
+    /// asking before the body. A tap opens the conversation, when this
+    /// device has it.
+    @ViewBuilder
+    private func ownerPill(_ owner: ItemContext.OwnerRow) -> some View {
+        let tagRun = owner.tag.flatMap { tag in
+            SessionTagText.room(letters: tag.roomBoxShorts, names: tag.roomBoxNames,
+                                sessionShort: tag.sessionShort, colorScheme: colorScheme)
+                ?? SessionTagText.run(boxLetter: tag.boxLetter, boxName: tag.boxName,
+                                      sessionShort: tag.sessionShort, colorScheme: colorScheme)
+        }
+        // One `Text`, so the title truncates and the tag keeps its colours
+        // (a `.foregroundStyle` over the whole run would flatten them).
+        let text = tagRun.map { $0 + Text(verbatim: " ") + Text(verbatim: owner.title).foregroundStyle(.primary) }
+            ?? Text(verbatim: owner.title).foregroundStyle(.primary)
+        let pill = HStack(spacing: 5) {
+            Image(systemName: "bubble.left.and.bubble.right").imageScale(.small).foregroundStyle(.matronSecondary)
+            text.lineLimit(1).truncationMode(.tail)
+        }
+        .font(.caption.weight(.medium))
+        .padding(.horizontal, 8).padding(.vertical, 3)
+        .background(Color.secondary.opacity(0.14), in: Capsule())
+        .contentShape(Capsule())
+        let spoken = "Asked from \(owner.label)"
+            + (owner.tag.flatMap {
+                SessionTagText.plainLabel(boxName: $0.boxName, sessionShort: $0.sessionShort, roomBoxNames: $0.roomBoxNames)
+            }.map { ", \($0)" } ?? "")
+        if owner.isOpenable {
+            Button { onOpenConversation(owner.id) } label: { pill }
+                .buttonStyle(.plain)
+                .accessibilityLabel(spoken)
+                .accessibilityHint("Opens the conversation")
+                .accessibilityIdentifier("item.owner")
+        } else {
+            pill.accessibilityElement(children: .ignore)
+                .accessibilityLabel(spoken + ", not on this device yet")
+                .accessibilityIdentifier("item.owner")
         }
     }
 
