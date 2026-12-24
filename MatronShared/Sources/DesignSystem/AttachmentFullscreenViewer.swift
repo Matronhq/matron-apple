@@ -957,14 +957,14 @@ private struct FullscreenImageBody: View {
         .overlay(alignment: .bottom) {
             // Previous / Next, for anyone who doesn't know the sideways
             // swipe. Greyed out at the ends, which are hard stops. Hidden
-            // while zoomed, where a drag pans the image instead.
+            // while zoomed, where a drag pans the image instead. Side by
+            // side in the middle, clear of the corners: an animated image
+            // keeps its play/pause badge in the bottom-leading one.
             if canPage, !isZoomed {
-                HStack {
+                HStack(spacing: 24) {
                     stepButton(-1, systemImage: "chevron.left", label: "Previous image", enabled: canGoPrevious)
-                    Spacer()
                     stepButton(1, systemImage: "chevron.right", label: "Next image", enabled: canGoNext)
                 }
-                .padding(.horizontal)
                 .padding(.bottom, 8)
             }
         }
