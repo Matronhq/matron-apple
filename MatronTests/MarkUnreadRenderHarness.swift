@@ -100,6 +100,16 @@ final class MarkUnreadRenderHarness: XCTestCase {
             try write(ListScreen(rows: rows, swiped: "c2"), "swipe-mark-as-read", to: directory, dark: dark)
             try write(MenuScreen(rows: rows, target: rows[1]), "menu-mark-as-read", to: directory, dark: dark)
             try write(MenuScreen(rows: rows, target: rows[2]), "menu-mark-as-unread", to: directory, dark: dark)
+            // Pinned desk chats: the marked one offers Mark as Read, a read
+            // one Mark as Unread.
+            let pins = [ConvoPin(convoID: "c2", label: "Login fix", emoji: "🧪"),
+                        ConvoPin(convoID: "c3", label: "Releases", emoji: "🚀", position: 1)]
+            let pinned = [rows[1], rows[2]]
+            let rest = [rows[0], rows[3], rows[4]]
+            try write(PinMenuScreen(pins: pins, pinned: pinned, rows: rest, target: 0), "pin-menu-mark-as-read",
+                      to: directory, dark: dark)
+            try write(PinMenuScreen(pins: pins, pinned: pinned, rows: rest, target: 1), "pin-menu-mark-as-unread",
+                      to: directory, dark: dark)
         }
     }
 }
@@ -198,6 +208,77 @@ private struct MenuScreen: View {
                     Image(systemName: item.1)
                 }
                 .font(.body)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 11)
+                if index < items.count - 1 { Divider() }
+            }
+        }
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
+    }
+}
+
+/// The list with its Pinned section, dimmed behind a long-pressed pinned
+/// row and its context menu, with the items `ChatListView` offers a pin.
+private struct PinMenuScreen: View {
+    let pins: [ConvoPin]
+    let pinned: [ChatSummary]
+    let rows: [ChatSummary]
+    let target: Int
+
+    var body: some View {
+        ZStack {
+            list.blur(radius: 12)
+            Color.black.opacity(0.15).ignoresSafeArea()
+            VStack(alignment: .leading, spacing: 10) {
+                PinnedDeskRow(pin: pins[target], summary: pinned[target])
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 10)
+                    .background(Color.matronPlainRow, in: RoundedRectangle(cornerRadius: 14))
+                menu.frame(width: 250)
+            }
+            .padding(.horizontal, 16)
+            .padding(.top, 160)
+            .frame(maxHeight: .infinity, alignment: .top)
+        }
+    }
+
+    private var list: some View {
+        NavigationStack {
+            List {
+                Section("Pinned") {
+                    ForEach(Array(pins.enumerated()), id: \.offset) { index, pin in
+                        PinnedDeskRow(pin: pin, summary: pinned[index]).listRowBackground(Color.matronPlainRow)
+                    }
+                }
+                Section("Today") {
+                    ForEach(rows) { ChatRow(summary: $0).listRowBackground(Color.matronPlainRow) }
+                }
+            }
+            .listStyle(.plain)
+            .navigationTitle("Conversations")
+        }
+    }
+
+    private var items: [(String, String)] {
+        var items: [(String, String)] = []
+        if let toggle = ChatReadToggle.forPin(pins[target], summary: pinned[target]) {
+            items.append((toggle.title, toggle.systemImage))
+        }
+        items += [("Edit pin…", "pencil"), ("Notifications", "bell"), ("Move pin…", "arrow.left.arrow.right"),
+                  ("Unpin", "pin.slash")]
+        return items
+    }
+
+    private var menu: some View {
+        VStack(spacing: 0) {
+            ForEach(Array(items.enumerated()), id: \.offset) { index, item in
+                HStack {
+                    Text(item.0)
+                    Spacer()
+                    Image(systemName: item.1)
+                }
+                .font(.body)
+                .foregroundStyle(item.0 == "Unpin" ? Color.red : Color.primary)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 11)
                 if index < items.count - 1 { Divider() }

@@ -65,6 +65,10 @@ final class MacMarkUnreadRenderHarness: XCTestCase {
             try render(fixtures, selected: "c3", menuFor: "c3",
                        menuTitles: rowsModel.menuItems(forRows: [read]).map(\.title), appearance: appearance)
                 .write(to: directory.appendingPathComponent("mac-menu-mark-as-unread-\(suffix).png"))
+            try renderPinMenu(fixtures, target: 0, appearance: appearance)
+                .write(to: directory.appendingPathComponent("mac-pin-menu-mark-as-read-\(suffix).png"))
+            try renderPinMenu(fixtures, target: 1, appearance: appearance)
+                .write(to: directory.appendingPathComponent("mac-pin-menu-mark-as-unread-\(suffix).png"))
         }
     }
 
@@ -102,6 +106,55 @@ final class MacMarkUnreadRenderHarness: XCTestCase {
             }
         }
         let host = NSHostingView(rootView: list)
+        let window = MacSidebarRender.window(size: size, appearance: appearance, content: host)
+        defer { window.close() }
+        RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
+        let table = try XCTUnwrap(MacSidebarRender.findTable(in: host))
+        return try XCTUnwrap(MacSidebarRender.capture(window, table: table, pixelScale: 2).png())
+    }
+}
+
+extension MacMarkUnreadRenderHarness {
+    /// The nav column with two pinned desk chats (the marked one first)
+    /// beside the sidebar, and the menu of the `target` pin's entry, with
+    /// the items `MacPinMenu` gives it.
+    func renderPinMenu(_ fixtures: [MacSidebarFixtures.Fixture], target: Int,
+                       appearance: NSAppearance.Name) throws -> Data {
+        let pins = [ConvoPin(convoID: "c2", label: "Login fix", emoji: "🧪"),
+                    ConvoPin(convoID: "c3", label: "Releases", emoji: "🚀", position: 1)]
+        let summaries = [fixtures[1].summary, fixtures[2].summary]
+        let toggles = Dictionary(uniqueKeysWithValues: zip(pins, summaries).compactMap { pin, summary in
+            ChatReadToggle.forPin(pin, summary: summary).map { (pin.convoID, $0) }
+        })
+        let pin = pins[target]
+        var titles = toggles[pin.convoID].map { [$0.title] } ?? []
+        titles += ["Edit Pin…", "Move Pin…", "Unpin"]
+        let rest = fixtures.filter { !pins.map(\.convoID).contains($0.summary.id) }
+        let groups = MacSidebarFixtures.grouped(rest, now: now)
+        let size = NSSize(width: 620, height: 580)
+        let view = HStack(spacing: 0) {
+            MacNavColumn(selection: .constant(.conversations), badges: [.desk("c2"): 1], pins: pins,
+                         onPinAction: { _ in }, readToggles: toggles)
+            Divider()
+            List(selection: .constant(String?.none)) {
+                ForEach(groups, id: \.group) { group in
+                    Section(group.group.rawValue) {
+                        ForEach(group.rows, id: \.summary.id) { fixture in
+                            MacChatRow(summary: fixture.summary, isNotifySilenced: fixture.isSilenced, isNew: fixture.isNew)
+                                .tag(fixture.summary.id)
+                        }
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+        }
+        .overlay(alignment: .topLeading) {
+            // Entries are 56 high, 4 apart, under 8 of padding; the pins
+            // follow the Coordinator.
+            MenuStandIn(titles: titles).fixedSize()
+                .offset(x: MacNavColumn.width - 14, y: 8 + CGFloat(target + 1) * 60 + 18)
+        }
+        let host = NSHostingView(rootView: view)
         let window = MacSidebarRender.window(size: size, appearance: appearance, content: host)
         defer { window.close() }
         RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.3))
