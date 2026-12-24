@@ -81,8 +81,19 @@ public struct ItemContext: Equatable, Sendable {
         if !origin.isEmpty, origin != currentConvoID {
             let label = ownerLabel ?? item.originConvoTitle ?? unnamedConversation
             let split = (ownerTitle ?? item.originConvoTitle).map(SessionTitle.split)
-            let title = split.map(\.title).flatMap { $0.isEmpty ? nil : $0 } ?? unnamedConversation
-            let tag = ownerTag ?? split?.sessionShort.map { SessionTagInputs(boxLetter: nil, boxName: nil, sessionShort: $0) }
+            // The store's tag wins, but a title it was not read from (the
+            // journal's, while the local row is untitled) may still carry
+            // the session short it lacks.
+            var tag = ownerTag ?? split?.sessionShort.map { SessionTagInputs(boxLetter: nil, boxName: nil, sessionShort: $0) }
+            if tag?.sessionShort == nil, let short = split?.sessionShort { tag?.sessionShort = short }
+            var title = split?.title ?? ""
+            // A room tag (two or more boxes) already says "room": the
+            // bridge's room marker would repeat it, as chat rows drop it.
+            if (tag?.roomBoxNames.count ?? 0) >= 2,
+               let marker = SessionTitle.roomMarkers.first(where: { title.hasPrefix($0) }) {
+                title = String(title.dropFirst(marker.count))
+            }
+            if title.isEmpty { title = unnamedConversation }
             context.owner = OwnerRow(id: origin, label: label, isOpenable: ownerIsOpenable, title: title, tag: tag)
         }
         context.handover = item.handover

@@ -279,6 +279,7 @@ public final class ItemDetailViewModel {
     private var contextOriginID: String?
     private var contextTask: Task<Void, Never>?
     private var ownerTask: Task<Void, Never>?
+    private var ownerRosterTask: Task<Void, Never>?
 
     /// Follows the item's mission, and kicks one detail fetch for it when
     /// this device lacks the mission row. Keyed on the mission, like
@@ -344,6 +345,7 @@ public final class ItemDetailViewModel {
     /// owner is "": nothing to follow.
     private func subscribeOwner(_ convoID: String) {
         ownerTask?.cancel(); ownerTask = nil
+        ownerRosterTask?.cancel(); ownerRosterTask = nil
         ownerSessionTask?.cancel(); ownerSessionTask = nil
         ownerLivenessTask?.cancel(); ownerLivenessTask = nil
         ownerSessionState = nil
@@ -377,11 +379,24 @@ public final class ItemDetailViewModel {
                 if self.ownerConvoID != convoID { self.ownerConvoID = convoID }
                 if self.ownerState != state { self.ownerState = state }
                 // The tag follows the title (its session short) and the
-                // box registry; a title change re-emits the origin.
-                let tag = state.exists ? contextStore.sessionTag(convoID: convoID) : nil
-                if self.ownerTag != tag { self.ownerTag = tag }
+                // room's participants, both of which re-emit the origin;
+                // the box roster is watched below.
+                self.refreshOwnerTag(convoID)
             }
         }
+        ownerRosterTask = Task { [weak self] in
+            for await _ in contextStore.agentRosterStream() {
+                guard let self, !Task.isCancelled else { return }
+                self.refreshOwnerTag(convoID)
+            }
+        }
+    }
+
+    /// Re-derives the owner pill's tag from the store: box letter, room
+    /// tag and session short. Nil while this device has no row for it.
+    private func refreshOwnerTag(_ convoID: String) {
+        let tag = ownerState.exists ? contextStore?.sessionTag(convoID: convoID) : nil
+        if ownerTag != tag { ownerTag = tag }
     }
 
     /// Asks whether `convoID`'s stored session state is live. Asked again
@@ -1052,6 +1067,7 @@ public final class ItemDetailViewModel {
         // the next item delivery resubscribes to the mission and owner.
         contextTask?.cancel(); contextTask = nil
         ownerTask?.cancel(); ownerTask = nil
+        ownerRosterTask?.cancel(); ownerRosterTask = nil
         ownerSessionTask?.cancel(); ownerSessionTask = nil; ownerSessionState = nil
         ownerLivenessTask?.cancel(); ownerLivenessTask = nil
         workingLapseTask?.cancel(); workingLapseTask = nil; workingLapseDate = nil

@@ -116,6 +116,33 @@ final class ItemDetailContextTests: XCTestCase {
         XCTAssertNil(untagged.owner?.tag)
     }
 
+    /// A room's pill draws its `A↔B` tag, which already says "room", so
+    /// the bridge's room marker leaves the title; without a room tag the
+    /// marker stays, as in the chat list.
+    func testARoomTagDropsTheRoomMarkerFromThePillTitle() {
+        let room = SessionTagInputs(boxLetter: "D", boxName: "dev-mac", sessionShort: "cd",
+                                    roomBoxNames: ["dev-mac", "lab-mac"], roomBoxShorts: ["D", "L"])
+        let context = ItemContext.make(item: Self.item(), currentConvoID: nil, mission: nil,
+                                       ownerLabel: "dev-mac · ↔️ [cd] Review", ownerIsOpenable: true,
+                                       ownerTitle: "↔️ [cd] Review", ownerTag: room)
+        XCTAssertEqual(context.owner?.title, "Review")
+        XCTAssertEqual(context.owner?.tag, room)
+        let single = ItemContext.make(item: Self.item(), currentConvoID: nil, mission: nil,
+                                      ownerLabel: "↔️ [cd] Review", ownerIsOpenable: true,
+                                      ownerTitle: "↔️ [cd] Review", ownerTag: nil)
+        XCTAssertEqual(single.owner?.title, "↔️ Review")
+    }
+
+    /// The local row is still untitled, so the title comes from the
+    /// journal: its session short joins the store's box-only tag.
+    func testAnUntitledLocalRowKeepsTheJournalTitlesShort() {
+        let letterOnly = SessionTagInputs(boxLetter: "D", boxName: "dev-mac", sessionShort: nil)
+        let context = ItemContext.make(item: Self.item(originTitle: "[ab] Server"), currentConvoID: nil, mission: nil,
+                                       ownerLabel: nil, ownerIsOpenable: true, ownerTitle: nil, ownerTag: letterOnly)
+        XCTAssertEqual(context.owner?.title, "Server")
+        XCTAssertEqual(context.owner?.tag, SessionTagInputs(boxLetter: "D", boxName: "dev-mac", sessionShort: "ab"))
+    }
+
     // MARK: - ItemDetailViewModel
 
     func testTheViewModelFollowsTheMissionAndLabelsTheOwner() async throws {
@@ -185,6 +212,25 @@ final class ItemDetailContextTests: XCTestCase {
         vm.stop()
     }
 
+    /// A box renamed or re-lettered while the item is open: the roster
+    /// stream fires and the pill's tag is read again.
+    func testARosterChangeRereadsTheOwnersTag() async throws {
+        let store = Store(); let contextStore = ContextStore()
+        contextStore.labels = ["c-origin": "dev-mac · [ab] Server"]
+        contextStore.titles = ["c-origin": "[ab] Server"]
+        contextStore.tags = ["c-origin": SessionTagInputs(boxLetter: "D", boxName: "dev-mac", sessionShort: "ab")]
+        let vm = ItemDetailViewModel(itemID: "it_1", store: store, api: API(), sync: Sync(), contextStore: contextStore)
+        vm.start()
+        try await waitUntil { store.itemCont != nil }
+        store.itemCont?.yield(Self.item(missionID: nil, missionNum: nil))
+        try await waitUntil { vm.context(currentConvoID: nil).owner?.tag?.boxLetter == "D" && contextStore.rosterCont != nil }
+        let relettered = SessionTagInputs(boxLetter: "M", boxName: "dev-mac", sessionShort: "ab")
+        contextStore.tags = ["c-origin": relettered]
+        contextStore.rosterCont?.yield((names: [7: "dev-mac", 9: "lab-mac"], tagChars: [7: "M"]))
+        try await waitUntil { vm.context(currentConvoID: nil).owner?.tag == relettered }
+        vm.stop()
+    }
+
     func testWithoutAMissionNothingIsFetched() async throws {
         let store = Store(); let contextStore = ContextStore(); let fetched = Fetched()
         let vm = ItemDetailViewModel(itemID: "it_1", store: store, api: API(), sync: Sync(),
@@ -235,6 +281,10 @@ final class ItemDetailContextTests: XCTestCase {
         var titles: [String: String] = [:]
         var tags: [String: SessionTagInputs] = [:]
         func sessionTag(convoID: String) -> SessionTagInputs? { tags[convoID] }
+        var rosterCont: AsyncStream<(names: [Int64: String], tagChars: [Int64: String])>.Continuation?
+        func agentRosterStream() -> AsyncStream<(names: [Int64: String], tagChars: [Int64: String])> {
+            AsyncStream { self.rosterCont = $0 }
+        }
         /// What the mission stream yields first: `nil` is "not on this
         /// device".
         var initialMission: Mission?
