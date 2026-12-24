@@ -78,6 +78,54 @@ final class JournalTimelineServiceTests: XCTestCase {
 
     // MARK: (a) store events surface as mapped items
 
+    // A device that adopts the journal's counts holds a marked
+    // conversation's synthetic 1. Opening it must clear that 1 when there
+    // is no event to send a marker for…
+    func testOpeningAMarkedConversationWithNoEventClearsTheMarksCount() async throws {
+        let store = try makeStore()
+        try store.refreshSummaries([ConvoSummaryDTO(id: "c1", title: "", sessionState: "running", lastSeq: 0,
+                                                    snippet: "", createdAt: 0, unreadCount: 1)], adoptUnread: true)
+        let socket = FakeJournalSocket()
+        socket.serve(helloOK(0))
+        let api = JournalAPI(serverURL: URL(string: "https://x")!)
+        let engine = makeEngine(store: store, connector: FakeJournalConnector([socket]), api: api)
+        let service = JournalTimelineService(convoID: "c1", store: store, engine: engine, api: api, session: makeSession())
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        await engine.unreadMarks.setMarkedUnread(["c1"], unread: true)
+        XCTAssertEqual(try store.conversation(id: "c1")?.displayUnreadCount, 1)
+
+        try await service.markAsRead()
+        XCTAssertEqual(try store.conversation(id: "c1")?.displayUnreadCount, 0)
+        await engine.endSync()
+    }
+
+    // …and must not clear messages past the marker it sent: with only part
+    // of the history stored, the marker stops short of the row's newest seq.
+    func testOpeningAMarkedConversationKeepsMessagesPastAShortMarker() async throws {
+        let store = try makeStore()
+        for seq: Int64 in 1...2 {
+            try store.applyJournal(JournalEvent(seq: seq, convoID: "c1", ts: Date(), sender: "agent:a", type: "text",
+                                                payloadData: Data(#"{"body":"m"}"#.utf8)))
+        }
+        try store.refreshSummaries([ConvoSummaryDTO(id: "c1", title: "", sessionState: "running", lastSeq: 5,
+                                                    snippet: "", createdAt: 0, unreadCount: 3)], adoptUnread: true)
+        let socket = FakeJournalSocket()
+        socket.serve(helloOK(2))
+        let api = JournalAPI(serverURL: URL(string: "https://x")!)
+        let engine = makeEngine(store: store, connector: FakeJournalConnector([socket]), api: api)
+        let service = JournalTimelineService(convoID: "c1", store: store, engine: engine, api: api, session: makeSession())
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        await engine.unreadMarks.setMarkedUnread(["c1"], unread: true)
+
+        try await service.markAsRead()
+        let row = try XCTUnwrap(store.conversation(id: "c1"))
+        XCTAssertFalse(row.markedUnread)
+        XCTAssertEqual(row.displayUnreadCount, 3, "messages 3 to 5 are past the marker")
+        await engine.endSync()
+    }
+
     func testStoreEventsSurfaceAsMappedItems() async throws {
         let store = try makeStore()
         try store.applyJournal(JournalEvent(

@@ -109,9 +109,11 @@ public actor UnreadMarksSync {
     private var wanted: [String: Bool] = [:]
     /// The batch whose `POST` is out now, and the state it asks for.
     private var inFlight: (ids: Set<String>, state: Bool)?
-    /// Unmarks queued by `noteRead`, not by the user: a refused one is not
-    /// rolled back, since the conversation has been read here either way.
-    private var unmarksAfterRead: Set<String> = []
+    /// Writes a refused `POST` must not roll back: an unmark of a
+    /// conversation whose `read_marker` has gone out (the journal clears
+    /// the mark on that anyway), and any write the journal's own feed has
+    /// already confirmed.
+    private var noRollback: Set<String> = []
     /// The one task that sends, so no two `POST`s for a conversation race.
     private var worker: Task<Void, Never>?
     private static let logger = Logger(subsystem: "chat.matron", category: "unread-marks-sync")
@@ -142,37 +144,64 @@ public actor UnreadMarksSync {
         }
         guard syncsWithJournal, !changed.isEmpty else { return }
         for id in changed { wanted[id] = unread }
-        unmarksAfterRead.subtract(changed)
+        noRollback.subtract(changed)
         startWorker()
     }
 
-    /// The conversations' `read_marker` was sent up to their newest
-    /// event: the journal clears their marks, so the rows stop showing as
-    /// unread now (count included) rather than when its frame arrives.
+    /// The conversations' `read_marker` was sent, up to `upTo[id]`: the
+    /// journal clears their marks, so the rows stop showing as unread now
+    /// rather than when its frame arrives, and their counts are worked out
+    /// again from that seq (`JournalStore.noteRead`).
     ///
     /// A mark not sent yet is dropped. A mark whose `POST` is already out
     /// is followed by `unread: false`: the `read_marker` travels on the
     /// socket and the `POST` over HTTP, so the journal may take the read
     /// first and the older mark after it, and the mark's answer must not
-    /// put it back here either.
-    public func noteRead(_ convoIDs: [String]) {
+    /// put it back here either. An unmark still going out is no longer
+    /// rolled back if it is refused.
+    public func noteRead(_ convoIDs: [String], upTo: [String: Int64]) {
         guard !convoIDs.isEmpty else { return }
         var unmark = false
         for id in convoIDs {
             if let inFlight, inFlight.state, inFlight.ids.contains(id) {
                 wanted[id] = false
-                unmarksAfterRead.insert(id)
+                noRollback.insert(id)
                 unmark = true
             } else if wanted[id] == true {
                 wanted[id] = nil
+            } else if wanted[id] == false {
+                noRollback.insert(id)
             }
         }
         do {
-            try store.noteRead(convoIDs)
+            try store.noteRead(convoIDs, upTo: upTo)
         } catch {
             Self.logger.error("unread mark clear failed: \(error.localizedDescription, privacy: .public)")
         }
         if unmark { startWorker() }
+    }
+
+    /// Mark as Read, or opening the chat, for conversations with no event
+    /// yet: there is no seq for a `read_marker`, so a mark comes off with
+    /// `POST /unread-marks` instead, and the count goes with it (it can
+    /// only be the mark's: there is no message).
+    public func clearWithoutMarker(_ convoIDs: [String]) {
+        guard !convoIDs.isEmpty else { return }
+        let marked = convoIDs.filter { id in
+            (try? store.conversation(id: id))?.markedUnread == true
+                || wanted[id] == true || (inFlight?.state == true && inFlight?.ids.contains(id) == true)
+        }
+        do {
+            try store.noteRead(convoIDs, upTo: Dictionary(uniqueKeysWithValues: convoIDs.map { ($0, 0) }))
+        } catch {
+            Self.logger.error("unread mark clear failed: \(error.localizedDescription, privacy: .public)")
+        }
+        guard syncsWithJournal, !marked.isEmpty else { return }
+        for id in marked {
+            wanted[id] = false
+            noRollback.remove(id)
+        }
+        startWorker()
     }
 
     /// `hello_ok`'s `unread_marks`, or `nil` when the journal sent none (it
@@ -187,11 +216,16 @@ public actor UnreadMarksSync {
 
     /// An `unread_marks` frame, or `hello_ok`'s changes since the cursor.
     /// A conversation with a write of the user's still going out keeps the
-    /// user's choice: that write is what the journal will end on.
+    /// user's choice: that write is what the journal will end on. A change
+    /// that agrees with that write is applied, and the write is then not
+    /// rolled back if its `POST` fails: the journal is already there.
     public func apply(_ delta: UnreadMarksDelta) {
         syncsWithJournal = true
+        for change in delta.changes where wanted[change.convoID] == change.markedUnread {
+            noRollback.insert(change.convoID)
+        }
         do {
-            try store.applyUnreadMarkChanges(delta.changes.filter { wanted[$0.convoID] == nil },
+            try store.applyUnreadMarkChanges(delta.changes.filter { (wanted[$0.convoID] ?? $0.markedUnread) == $0.markedUnread },
                                              advancingSinceTo: delta.at)
         } catch {
             Self.logger.error("unread marks not applied: \(error.localizedDescription, privacy: .public)")
@@ -225,10 +259,10 @@ public actor UnreadMarksSync {
             Self.logger.warning("POST /unread-marks failed: \(error.localizedDescription, privacy: .public)")
             let refused = batch.filter { wanted[$0] == state }
             for id in refused { wanted[id] = nil }
-            _ = try? store.setMarkedUnread(refused.filter { !(state == false && unmarksAfterRead.contains($0)) },
-                                           unread: !state)
+            _ = try? store.setMarkedUnread(refused.filter { !noRollback.contains($0) }, unread: !state)
         }
-        if !state { unmarksAfterRead.subtract(batch) }
+        // Settled, unless a newer choice for it is queued.
+        noRollback.subtract(batch.filter { wanted[$0] == nil })
     }
 
     /// Returns once every write already chosen has been sent or refused.

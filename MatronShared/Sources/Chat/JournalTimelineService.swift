@@ -1002,12 +1002,12 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
               maxSeq > 0 else {
             // Nothing to read up to (a conversation with no event yet): a
             // mark comes off with `POST /unread-marks` instead.
-            await engine.unreadMarks.setMarkedUnread([convoID], unread: false)
+            await engine.unreadMarks.clearWithoutMarker([convoID])
             return
         }
         do {
             try await engine.sendOp(.readMarker(convoID: convoID, upToSeq: maxSeq))
-            await engine.unreadMarks.noteRead([convoID])
+            await engine.unreadMarks.noteRead([convoID], upTo: [convoID: maxSeq])
         } catch JournalSyncError.offline {
             // Best-effort; the next markAsRead after reconnect converges devices.
         }

@@ -1835,7 +1835,7 @@ public final class JournalStore: @unchecked Sendable {
     /// the silent ones (`JournalEventType.isSilent`). The payload column is
     /// a blob, which SQLite's JSON functions cannot read as text, so the
     /// few rows that mention the flag at all are decoded and checked here.
-    private static func recountUnread(_ db: Database, convoID: String, after seq: Int64, ownSender: String) throws -> Int {
+    static func recountUnread(_ db: Database, convoID: String, after seq: Int64, ownSender: String) throws -> Int {
         let placeholders = JournalEventType.messageTypes.map { _ in "?" }.joined(separator: ",")
         var arguments: [DatabaseValueConvertible] = [convoID, seq]
         arguments.append(contentsOf: Array(JournalEventType.messageTypes))
