@@ -21,6 +21,10 @@ public protocol ItemContextReading: Sendable {
     /// the journal when the item is read, so the item detail re-reads the
     /// item each time its owner conversation's state changes here.
     func sessionStateStream(convoID: String) -> AsyncStream<String>
+    /// One conversation's coloured session tag (box letter and session
+    /// short), for the owner pill — the same tag the chat list draws.
+    /// Read again each time the owner's origin changes.
+    func sessionTag(convoID: String) -> SessionTagInputs?
 }
 
 public extension ItemContextReading {
@@ -33,6 +37,10 @@ public extension ItemContextReading {
     func sessionStateStream(convoID: String) -> AsyncStream<String> {
         AsyncStream { $0.finish() }
     }
+
+    /// A store that cannot say has no tag: the pill falls back to the
+    /// short in the journal's title, if any.
+    func sessionTag(convoID: String) -> SessionTagInputs? { nil }
 }
 
 extension JournalStore: ItemContextReading {}

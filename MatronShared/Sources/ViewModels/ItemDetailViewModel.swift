@@ -250,7 +250,9 @@ public final class ItemDetailViewModel {
         let mission = contextMission?.id == item.missionID ? contextMission : nil
         let owner = ownerConvoID == item.originConvoID ? ownerState : .unknown
         return ItemContext.make(item: item, currentConvoID: currentConvoID, mission: mission,
-                                ownerLabel: owner.label, ownerIsOpenable: owner.exists)
+                                ownerLabel: owner.label, ownerIsOpenable: owner.exists,
+                                ownerTitle: owner.title,
+                                ownerTag: ownerConvoID == item.originConvoID ? ownerTag : nil)
     }
 
     /// Reads for the context block. Optional so existing call sites
@@ -266,6 +268,8 @@ public final class ItemDetailViewModel {
     /// label, for `ownerConvoID` — checked against the item's origin like
     /// `contextMission` against its mission.
     private var ownerState: JournalStore.ConversationOrigin = .unknown
+    /// The owner conversation's session tag, read with each `ownerState`.
+    private var ownerTag: SessionTagInputs?
     private var ownerConvoID: String?
     /// The mission and owner the streams below follow, and whether the
     /// mission stream has started — so an item update that leaves both
@@ -372,6 +376,10 @@ public final class ItemDetailViewModel {
                 guard let self, !Task.isCancelled else { return }
                 if self.ownerConvoID != convoID { self.ownerConvoID = convoID }
                 if self.ownerState != state { self.ownerState = state }
+                // The tag follows the title (its session short) and the
+                // box registry; a title change re-emits the origin.
+                let tag = state.exists ? contextStore.sessionTag(convoID: convoID) : nil
+                if self.ownerTag != tag { self.ownerTag = tag }
             }
         }
     }

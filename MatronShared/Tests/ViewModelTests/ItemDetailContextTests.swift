@@ -18,6 +18,9 @@ final class ItemDetailContextTests: XCTestCase {
 
     private static let mission = Mission(id: "m1", num: 61, title: "Launch the docs site", originConvoID: "c-origin")
 
+    /// The tag a `[ab]` title makes on its own, with no box letter.
+    private static let shortOnly = SessionTagInputs(boxLetter: nil, boxName: nil, sessionShort: "ab")
+
     func testTheMissionRowNamesTheMissionByNameThenTitle() {
         let byTitle = ItemContext.make(item: Self.item(), currentConvoID: nil, mission: Self.mission,
                                        ownerLabel: nil, ownerIsOpenable: true)
@@ -43,10 +46,10 @@ final class ItemDetailContextTests: XCTestCase {
     func testTheOwnerRowIsAlwaysThereFallingBackToTheJournalTitleThenAGenericLabel() {
         let local = ItemContext.make(item: Self.item(originTitle: "[ab] Server"), currentConvoID: nil, mission: nil,
                                      ownerLabel: "dev-mac · [ab] Server", ownerIsOpenable: true)
-        XCTAssertEqual(local.owner, .init(id: "c-origin", label: "dev-mac · [ab] Server"))
+        XCTAssertEqual(local.owner, .init(id: "c-origin", label: "dev-mac · [ab] Server", title: "Server", tag: Self.shortOnly))
         let server = ItemContext.make(item: Self.item(originTitle: "[ab] Server"), currentConvoID: nil, mission: nil,
                                       ownerLabel: nil, ownerIsOpenable: true)
-        XCTAssertEqual(server.owner, .init(id: "c-origin", label: "[ab] Server"))
+        XCTAssertEqual(server.owner, .init(id: "c-origin", label: "[ab] Server", title: "Server", tag: Self.shortOnly))
         let unnamed = ItemContext.make(item: Self.item(), currentConvoID: nil, mission: nil,
                                        ownerLabel: nil, ownerIsOpenable: true)
         XCTAssertEqual(unnamed.owner, .init(id: "c-origin", label: "Conversation"))
@@ -94,7 +97,23 @@ final class ItemDetailContextTests: XCTestCase {
     func testAnOwnerThisDeviceHasNoRowForIsNamedButNotOpenable() {
         let context = ItemContext.make(item: Self.item(originTitle: "[ab] Server"), currentConvoID: nil, mission: Self.mission,
                                        ownerLabel: nil, ownerIsOpenable: false)
-        XCTAssertEqual(context.owner, .init(id: "c-origin", label: "[ab] Server", isOpenable: false))
+        XCTAssertEqual(context.owner, .init(id: "c-origin", label: "[ab] Server", isOpenable: false,
+                                            title: "Server", tag: Self.shortOnly))
+    }
+
+    /// The pill shows the local title, its `[bc]` short peeled off into
+    /// the tag; the store's tag (with the box letter) wins over a tag made
+    /// from the title alone.
+    func testTheOwnerPillTakesTheLocalTitleAndTheStoresTag() {
+        let boxed = SessionTagInputs(boxLetter: "D", boxName: "dev-mac", sessionShort: "cd")
+        let context = ItemContext.make(item: Self.item(originTitle: "[ab] Old name"), currentConvoID: nil, mission: nil,
+                                       ownerLabel: "dev-mac · [cd] New name", ownerIsOpenable: true,
+                                       ownerTitle: "[cd] New name", ownerTag: boxed)
+        XCTAssertEqual(context.owner, .init(id: "c-origin", label: "dev-mac · [cd] New name", title: "New name", tag: boxed))
+        let untagged = ItemContext.make(item: Self.item(originTitle: "Plain chat"), currentConvoID: nil, mission: nil,
+                                        ownerLabel: nil, ownerIsOpenable: true)
+        XCTAssertEqual(untagged.owner?.title, "Plain chat")
+        XCTAssertNil(untagged.owner?.tag)
     }
 
     // MARK: - ItemDetailViewModel
@@ -102,6 +121,9 @@ final class ItemDetailContextTests: XCTestCase {
     func testTheViewModelFollowsTheMissionAndLabelsTheOwner() async throws {
         let store = Store(); let contextStore = ContextStore(); let fetched = Fetched()
         contextStore.labels = ["c-origin": "dev-mac · [ab] Server"]
+        contextStore.titles = ["c-origin": "[ab] Server"]
+        let boxed = SessionTagInputs(boxLetter: "D", boxName: "dev-mac", sessionShort: "ab")
+        contextStore.tags = ["c-origin": boxed]
         let vm = ItemDetailViewModel(itemID: "it_1", store: store, api: API(), sync: Sync(),
                                      contextStore: contextStore, refreshMission: { id in fetched.add(id) })
         vm.start()
@@ -110,7 +132,7 @@ final class ItemDetailContextTests: XCTestCase {
         try await waitUntil { vm.item != nil && contextStore.missionCont != nil && fetched.all == ["m1"] }
         XCTAssertEqual(vm.context(currentConvoID: nil),
                        ItemContext(mission: .init(num: 61, label: "Mission #61"),
-                                   owner: .init(id: "c-origin", label: "dev-mac · [ab] Server")),
+                                   owner: .init(id: "c-origin", label: "dev-mac · [ab] Server", title: "Server", tag: boxed)),
                        "named by number until the mission lands")
         XCTAssertEqual(fetched.all, ["m1"], "one detail fetch for a mission this device lacks")
 
@@ -151,10 +173,15 @@ final class ItemDetailContextTests: XCTestCase {
         try await waitUntil { store.itemCont != nil }
         store.itemCont?.yield(Self.item(missionID: nil, missionNum: nil, originTitle: "[ab] Server"))
         try await waitUntil { vm.item != nil && contextStore.ownerCont != nil }
-        XCTAssertEqual(vm.context(currentConvoID: nil).owner, .init(id: "c-origin", label: "[ab] Server", isOpenable: false))
-        contextStore.ownerCont?.yield(.init(exists: true, label: "dev-mac · [ab] Server"))
+        XCTAssertEqual(vm.context(currentConvoID: nil).owner, .init(id: "c-origin", label: "[ab] Server", isOpenable: false,
+                                                                    title: "Server", tag: Self.shortOnly))
+        // The row lands with its box: the store's tag now has the letter.
+        let boxed = SessionTagInputs(boxLetter: "D", boxName: "dev-mac", sessionShort: "ab")
+        contextStore.tags = ["c-origin": boxed]
+        contextStore.ownerCont?.yield(.init(exists: true, label: "dev-mac · [ab] Server", title: "[ab] Server"))
         try await waitUntil { vm.context(currentConvoID: nil).owner?.isOpenable == true }
-        XCTAssertEqual(vm.context(currentConvoID: nil).owner, .init(id: "c-origin", label: "dev-mac · [ab] Server"))
+        XCTAssertEqual(vm.context(currentConvoID: nil).owner, .init(id: "c-origin", label: "dev-mac · [ab] Server",
+                                                                    title: "Server", tag: boxed))
         vm.stop()
     }
 
@@ -167,7 +194,8 @@ final class ItemDetailContextTests: XCTestCase {
         store.itemCont?.yield(Self.item(missionID: nil, missionNum: nil, originTitle: "[ab] Server"))
         try await waitUntil { vm.item != nil }
         XCTAssertEqual(vm.context(currentConvoID: nil),
-                       ItemContext(owner: .init(id: "c-origin", label: "[ab] Server", isOpenable: false)),
+                       ItemContext(owner: .init(id: "c-origin", label: "[ab] Server", isOpenable: false,
+                                                title: "Server", tag: Self.shortOnly)),
                        "named from the journal's title; no row here, so nothing to open")
         XCTAssertNil(contextStore.missionCont)
         XCTAssertEqual(fetched.all, [])
@@ -203,6 +231,10 @@ final class ItemDetailContextTests: XCTestCase {
     private final class ContextStore: ItemContextReading, @unchecked Sendable {
         /// Conversations this device has, by id, with their labels.
         var labels: [String: String] = [:]
+        /// Their stored titles, and their session tags.
+        var titles: [String: String] = [:]
+        var tags: [String: SessionTagInputs] = [:]
+        func sessionTag(convoID: String) -> SessionTagInputs? { tags[convoID] }
         /// What the mission stream yields first: `nil` is "not on this
         /// device".
         var initialMission: Mission?
@@ -218,7 +250,7 @@ final class ItemDetailContextTests: XCTestCase {
         func conversationOriginStream(id: String) -> AsyncStream<JournalStore.ConversationOrigin> {
             AsyncStream {
                 self.ownerCont = $0
-                $0.yield(self.labels[id].map { .init(exists: true, label: $0) } ?? .unknown)
+                $0.yield(self.labels[id].map { .init(exists: true, label: $0, title: self.titles[id]) } ?? .unknown)
             }
         }
     }

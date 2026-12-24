@@ -410,13 +410,19 @@ extension JournalStore {
     }
 
     /// One conversation as the item detail's owner row reads it: whether
-    /// this device has its row, and its origin label.
+    /// this device has its row, its origin label, and its stored title.
     public struct ConversationOrigin: Equatable, Sendable {
         public let exists: Bool
         /// Same label as `conversationOriginLabels()`: `nil` when unknown or
         /// untitled.
         public let label: String?
-        public init(exists: Bool, label: String?) { self.exists = exists; self.label = label }
+        /// The conversation's title as stored, session short and all
+        /// (`[bc] Title`): the owner pill restyles the short as a tag and
+        /// shows the rest. `nil` when unknown or untitled.
+        public let title: String?
+        public init(exists: Bool, label: String?, title: String? = nil) {
+            self.exists = exists; self.label = label; self.title = title
+        }
         public static let unknown = ConversationOrigin(exists: false, label: nil)
     }
 
@@ -452,7 +458,8 @@ extension JournalStore {
             """, arguments: [id]) else { return .unknown }
         let title: String = row["title"]
         return ConversationOrigin(exists: true,
-                                  label: title.isEmpty ? nil : originLabel(title: title, agentName: row["agent_name"]))
+                                  label: title.isEmpty ? nil : originLabel(title: title, agentName: row["agent_name"]),
+                                  title: title.isEmpty ? nil : title)
     }
 
     /// A conversation's own title, for the conversation-link pills under a
