@@ -9,11 +9,23 @@ import MatronViewModels
 /// reuses the same shape without cross-target imports.
 private final class FakeChatActionsForList: ChatService, @unchecked Sendable {
     private let snapshots: [[ChatSummary]]
+    private let lock = NSLock()
+    private var _delivered = 0
+    private var _drained = false
     init(snapshots: [[ChatSummary]]) { self.snapshots = snapshots }
+    /// True once the list has asked for the element after the last
+    /// snapshot: it has finished handling every snapshot by then.
+    var drained: Bool { lock.withLock { _drained } }
     func chatSummaries() -> AsyncThrowingStream<[ChatSummary], Error> {
-        AsyncThrowingStream { continuation in
-            for s in snapshots { continuation.yield(s) }
-            continuation.finish()
+        AsyncThrowingStream { [self] in
+            lock.withLock { () -> [ChatSummary]? in
+                guard _delivered < snapshots.count else {
+                    _drained = true
+                    return nil
+                }
+                defer { _delivered += 1 }
+                return snapshots[_delivered]
+            }
         }
     }
     func children(of parentConvoID: String) -> AsyncStream<[SubChatSummary]> {
@@ -57,10 +69,12 @@ final class ChatListViewBindingTests: XCTestCase {
         let view = ChatListView(viewModel: vm)
 
         vm.start()
-        // Drain both snapshots. The fake's stream finishes after yielding
-        // both, so a short bounded wait is enough to observe the second
-        // snapshot land on the @MainActor.
-        try await Task.sleep(nanoseconds: 100_000_000)
+        // Wait for the second snapshot to land on the @MainActor. A fixed
+        // short sleep was not always enough on a busy CI runner.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while view.currentSummary(for: "!1:s")?.unreadCount != 7, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
 
         XCTAssertFalse(vm.groups.isEmpty)
         let resolved = view.currentSummary(for: "!1:s")
@@ -85,7 +99,13 @@ final class ChatListViewBindingTests: XCTestCase {
         let view = ChatListView(viewModel: vm)
 
         vm.start()
-        try await Task.sleep(nanoseconds: 100_000_000)
+        // The lookup is nil before any snapshot lands too, so wait until
+        // the list has handled both, not for nil.
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !fake.drained, ContinuousClock.now < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertTrue(fake.drained, "the list handled both snapshots")
 
         XCTAssertNil(view.currentSummary(for: "!1:s"),
                      "lookup must return nil for a room removed from the latest snapshot")
