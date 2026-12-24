@@ -71,11 +71,14 @@ extension JournalStore {
     /// `upTo[id]` (0: none, the conversation has no event). Their marks
     /// come off, and their counts are worked out again as the marker's echo
     /// will: messages stored after the marker, so one that landed since it
-    /// went out stays unread. Where the row's newest seq is past both the
-    /// marker and what is stored (a device that does not mirror
-    /// everything), the stored count is kept, since messages this device
-    /// has not got are still unread; else a count adopted from the journal
-    /// (`refreshSummaries`), which may be the mark's own 1, is dropped.
+    /// went out stays unread.
+    ///
+    /// Where the row's newest seq is past both the marker and what is
+    /// stored (a device that does not mirror everything), the count also
+    /// keeps the unread messages this device has not got: the stored count
+    /// less the unread messages it has, at most one per seq it is missing.
+    /// A marked row's count of 1 with no unread message stored is taken to
+    /// be the mark's own and dropped, as the journal drops it on the read.
     public func noteRead(_ convoIDs: [String], upTo: [String: Int64]) throws {
         guard !convoIDs.isEmpty else { return }
         try metrics.measureWrite("noteRead", on: db) { db in
@@ -83,11 +86,20 @@ extension JournalStore {
                 guard let original = try ConversationRecord.fetchOne(db, key: id) else { continue }
                 var record = original
                 let marker = upTo[id] ?? 0
+                let storedUnreadBefore = try Self.recountUnread(db, convoID: id, after: original.readUpToSeq,
+                                                                ownSender: ownSender)
                 record.markedUnread = false
                 record.readUpToSeq = max(record.readUpToSeq, marker)
                 let recount = try Self.recountUnread(db, convoID: id, after: record.readUpToSeq, ownSender: ownSender)
                 let stored = try Int64.fetchOne(db, sql: "SELECT MAX(seq) FROM event WHERE convo_id = ?", arguments: [id]) ?? 0
-                record.unreadCount = record.lastSeq <= max(marker, stored) ? recount : max(recount, record.unreadCount)
+                let covered = max(marker, stored)
+                var notStored = 0
+                if record.lastSeq > covered {
+                    let markOnly = original.markedUnread && original.unreadCount == 1 && storedUnreadBefore == 0
+                    let adopted = markOnly ? 0 : original.unreadCount
+                    notStored = min(Int(record.lastSeq - covered), max(0, adopted - storedUnreadBefore))
+                }
+                record.unreadCount = recount + notStored
                 try record.updateChanges(db, from: original)
             }
         }

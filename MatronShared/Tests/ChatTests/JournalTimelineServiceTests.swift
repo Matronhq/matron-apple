@@ -109,7 +109,7 @@ final class JournalTimelineServiceTests: XCTestCase {
                                                 payloadData: Data(#"{"body":"m"}"#.utf8)))
         }
         try store.refreshSummaries([ConvoSummaryDTO(id: "c1", title: "", sessionState: "running", lastSeq: 5,
-                                                    snippet: "", createdAt: 0, unreadCount: 3)], adoptUnread: true)
+                                                    snippet: "", createdAt: 0, unreadCount: 5)], adoptUnread: true)
         let socket = FakeJournalSocket()
         socket.serve(helloOK(2))
         let api = JournalAPI(serverURL: URL(string: "https://x")!)
@@ -122,7 +122,7 @@ final class JournalTimelineServiceTests: XCTestCase {
         try await service.markAsRead()
         let row = try XCTUnwrap(store.conversation(id: "c1"))
         XCTAssertFalse(row.markedUnread)
-        XCTAssertEqual(row.displayUnreadCount, 3, "messages 3 to 5 are past the marker")
+        XCTAssertEqual(row.displayUnreadCount, 3, "messages 3 to 5 are past the marker; 1 and 2 are read")
         await engine.endSync()
     }
 

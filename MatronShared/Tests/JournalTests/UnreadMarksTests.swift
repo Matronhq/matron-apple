@@ -197,6 +197,34 @@ final class JournalStoreUnreadMarksPendingTests: XCTestCase {
         XCTAssertEqual(try store.conversation(id: "a")?.displayUnreadCount, 1, "message 2 is still unread")
     }
 
+    private func agentMessage(_ seq: Int64) -> JournalEvent {
+        JournalEvent(seq: seq, convoID: "a", ts: Date(), sender: "agent:a", type: JournalEventType.text,
+                     payloadData: Data(#"{"body":"m"}"#.utf8))
+    }
+
+    func testAShortMarkerTakesTheMessagesItReadOffAnAdoptedCount() throws {
+        let store = try makeTestStore(.queue)
+        try store.applyJournal(agentMessage(1))
+        try store.applyJournal(agentMessage(2))
+        // The journal counts 5: messages 1 to 5, of which 1 and 2 are here.
+        try store.refreshSummaries([dto("a", lastSeq: 5, unread: 5)], adoptUnread: true)
+        try store.noteRead(["a"], upTo: ["a": 2])
+        XCTAssertEqual(try store.conversation(id: "a")?.displayUnreadCount, 3, "3 to 5 are past the marker; 1 and 2 are read")
+    }
+
+    func testAShortMarkerDropsAnAdoptedCountThatWasOnlyTheMark() throws {
+        let store = try makeTestStore(.queue)
+        try store.applyJournal(agentMessage(1))
+        try store.applyJournal(JournalEvent(seq: 2, convoID: "a", ts: Date(), sender: "user:alice",
+                                            type: JournalEventType.readMarker,
+                                            payloadData: Data(#"{"convo_id":"a","up_to_seq":1}"#.utf8)))
+        // Read here, then marked: the journal's 1 is the mark's.
+        try store.refreshSummaries([dto("a", lastSeq: 4, unread: 1)], adoptUnread: true)
+        try store.setMarkedUnread(["a"], unread: true)
+        try store.noteRead(["a"], upTo: ["a": 2])
+        XCTAssertEqual(try store.conversation(id: "a")?.displayUnreadCount, 0)
+    }
+
     func testReadingClearsACountTheJournalGaveForTheMark() throws {
         let store = try makeTestStore(.queue)
         try store.applyColdSnapshot([dto("a", lastSeq: 3)], headSeq: 3)
