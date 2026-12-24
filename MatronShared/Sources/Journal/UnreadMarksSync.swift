@@ -130,6 +130,8 @@ public actor UnreadMarksSync {
         /// refused one is sent again, after a short wait and on each
         /// `hello_ok`, also after a relaunch (`JournalStore.unmarkRetries`).
         var retries = false
+        /// Out now as a mark, and the feed has reported it marked since.
+        var echoed = false
     }
 
     private let store: JournalStore
@@ -151,6 +153,13 @@ public actor UnreadMarksSync {
     /// Refused unmarks waiting to be sent again, by their generation. Any
     /// newer choice for the conversation drops its entry.
     private var retries: [String: UInt64] = [:]
+    /// Conversations owing an unmark after a read whose mark from this
+    /// device landed (its `POST` succeeded) and has not come back on the
+    /// feed yet: the next marked change for them is that mark's. Any
+    /// other marked change for a conversation owing an unmark is another
+    /// device's, and its choice stands. Not kept across a relaunch: then
+    /// every marked change counts as another device's.
+    private var ownMarkEchoDue: Set<String> = []
     /// What the store holds of `retries` and the retrying unmarks still
     /// going out.
     private var storedRetries: Set<String>
@@ -334,10 +343,28 @@ public actor UnreadMarksSync {
         var applied: [UnreadMarkChange] = []
         for change in delta.changes {
             let id = change.convoID
-            if retries[id] != nil {
-                if change.markedUnread { continue }
-                retries[id] = nil
+            if change.markedUnread, retries[id] != nil || wanted[id]?.retries == true {
+                if inFlight[id]?.state == true {
+                    // This device's own mark, out now.
+                    inFlight[id]?.echoed = true
+                    continue
+                }
+                if ownMarkEchoDue.remove(id) != nil { continue }
+                // Another device marked it: its choice stands.
+                if inFlight[id] == nil {
+                    retries[id] = nil
+                    wanted[id] = nil
+                    applied.append(change)
+                } else {
+                    // The unmark is out: the journal ends on it. Refused,
+                    // the row goes back to the other device's mark.
+                    wanted[id]?.retries = false
+                    wanted[id]?.rollsBack = true
+                }
+                continue
             }
+            // The journal's unmark settles one waiting to be sent again.
+            retries[id] = nil
             guard var want = wanted[id] else {
                 applied.append(change)
                 continue
@@ -366,6 +393,7 @@ public actor UnreadMarksSync {
             lastChoice[id] = clock
             retries[id] = nil
             wanted[id]?.retries = false
+            ownMarkEchoDue.remove(id)
         }
         return clock
     }
@@ -403,6 +431,7 @@ public actor UnreadMarksSync {
     /// waiting, and retrying ones still going out.
     private func persistRetries() {
         let owed = Set(retries.keys).union(wanted.filter { $0.value.retries }.keys)
+        ownMarkEchoDue.formIntersection(owed)
         guard owed != storedRetries else { return }
         do {
             try store.setUnmarkRetries(owed)
@@ -439,6 +468,14 @@ public actor UnreadMarksSync {
         do {
             _ = try await writer.setMarkedUnread(batch.keys.sorted(), unread: state)
             for (id, sent) in batch where wanted[id]?.generation == sent.generation { wanted[id] = nil }
+            if state {
+                // A mark that landed with an unmark after a read waiting
+                // behind it: its change on the feed is still to come.
+                for id in batch.keys where inFlight[id]?.echoed != true
+                    && (retries[id] != nil || wanted[id]?.retries == true) {
+                    ownMarkEchoDue.insert(id)
+                }
+            }
             if batch.values.contains(where: \.retries) { nextRetryDelay = retryDelay }
         } catch {
             Self.logger.warning("POST /unread-marks failed: \(error.localizedDescription, privacy: .public)")
