@@ -194,9 +194,7 @@ public actor ShareSender {
     /// The message rides as the first file's caption, and several files
     /// share a batch tag, so the agent receives the lot as one prompt: the
     /// same shape the composer sends. With no files the message is a plain
-    /// text send. An audio file goes with `as_file`, as a picked one does
-    /// from the composer: without it the bridge would take a shared song
-    /// or recording for a voice note and transcribe it.
+    /// text send.
     func operations(for request: ShareRequest, in convoID: String) -> [ClientOp] {
         guard !request.files.isEmpty else {
             return [.send(convoID: convoID, body: request.message, localID: localID(for: "text"))]
@@ -210,7 +208,6 @@ public actor ShareSender {
                 name: file.filename, contentType: file.mimeType, size: file.sizeBytes,
                 caption: index == 0 && !request.message.isEmpty ? request.message : nil,
                 batch: batch.map { AttachmentBatchTag(id: $0, index: index + 1, total: request.files.count) },
-                asFile: file.mimeType.hasPrefix("audio/"),
                 localID: localID(for: file.id.uuidString))
         }
     }

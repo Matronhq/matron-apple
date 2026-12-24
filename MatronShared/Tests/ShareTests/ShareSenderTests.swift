@@ -45,23 +45,6 @@ final class ShareSenderTests: XCTestCase {
         XCTAssertEqual([firstBatch?.total, secondBatch?.total], [2, 2])
     }
 
-    /// A song or recording shared in from another app is a file, not a
-    /// voice note: it goes with `as_file`, so the bridge doesn't transcribe it.
-    func test_sharedAudioGoesAsAFile_otherFilesDoNot() async throws {
-        let transport = RecordingTransport()
-        let sender = ShareSender(transport: transport)
-        let files = [makeSharedFile("track.m4a", mimeType: "audio/mp4"), makeSharedFile("b.pdf", mimeType: "application/pdf")]
-
-        try await sender.send(ShareRequest(convoID: "c1", message: "", files: files)) { _ in }
-
-        let ops = try XCTUnwrap(transport.delivered.first)
-        guard case let .sendMedia(_, _, _, _, _, _, _, _, audioAsFile, _) = ops[0],
-              case let .sendMedia(_, _, _, _, _, _, _, _, pdfAsFile, _) = ops[1]
-        else { return XCTFail("expected two media ops") }
-        XCTAssertTrue(audioAsFile)
-        XCTAssertFalse(pdfAsFile)
-    }
-
     func test_messageWithNoFiles_isAPlainTextSend() async throws {
         let transport = RecordingTransport()
         let sender = ShareSender(transport: transport)
