@@ -42,7 +42,11 @@ final class LockScreenRenderHarness: XCTestCase {
         defaults.set(false, forKey: AppLockController.enabledKey)
         let shield = AppLockController(auth: FaceID(), defaults: defaults)
 
-        for (name, controller) in [("lock-locked", locked), ("lock-shield", shield)] {
+        // The largest accessibility text size, where the title wraps.
+        let variants: [(String, AppLockController, DynamicTypeSize?)] = [
+            ("lock-locked", locked, nil), ("lock-shield", shield, nil), ("lock-locked-axxxl", locked, .accessibility5),
+        ]
+        for (name, controller, size) in variants {
             for dark in [false, true] {
                 // A window outside a scene renders black, whatever it holds.
                 let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.first)
@@ -51,7 +55,9 @@ final class LockScreenRenderHarness: XCTestCase {
                 self.window = window
                 window.frame = scene.screen.bounds
                 window.overrideUserInterfaceStyle = dark ? .dark : .light
-                window.rootViewController = UIHostingController(rootView: LockScreenView(controller: controller))
+                let screen = LockScreenView(controller: controller)
+                window.rootViewController = UIHostingController(
+                    rootView: size.map { AnyView(screen.dynamicTypeSize($0)) } ?? AnyView(screen))
                 window.makeKeyAndVisible()
                 RunLoop.main.run(until: Date().addingTimeInterval(1.0))
                 window.layoutIfNeeded()

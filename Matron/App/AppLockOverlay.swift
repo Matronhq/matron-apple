@@ -58,6 +58,8 @@ struct LockScreenView: View {
                 // app switcher's snapshot (not locked) shows just the name.
                 Text(controller.isLocked ? "Matron is locked" : "Matron")
                     .font(.title2.weight(.semibold))
+                    // At the largest text sizes it wraps: keep both lines centred.
+                    .multilineTextAlignment(.center)
                 if controller.isLocked {
                     Button {
                         Task { await controller.unlock() }
