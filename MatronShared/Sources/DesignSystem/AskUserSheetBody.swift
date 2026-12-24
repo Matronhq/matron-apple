@@ -235,7 +235,9 @@ private struct AccentChip: ViewModifier {
             .foregroundStyle(Color.matronAccent)
             .background(
                 RoundedRectangle(cornerRadius: 8)
-                    .fill(Color.matronAccent.opacity(highlighted ? 0.22 : 0.10))
+                    // 18% at most: the accent text keeps 4.5:1 on the dark
+                    // card under the stronger hover wash.
+                    .fill(Color.matronAccent.opacity(highlighted ? 0.18 : 0.10))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: 8)

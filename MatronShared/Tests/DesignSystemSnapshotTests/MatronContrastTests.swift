@@ -27,6 +27,15 @@ final class MatronContrastTests: XCTestCase {
         XCTAssertGreaterThanOrEqual(MatronContrast.ratio(RGB(176, 174, 179), RGB(41, 66, 82)), 4.5)
     }
 
+    /// An answer chip's accent text on its hover wash (18% accent) over
+    /// the card, light and dark.
+    func test_answerChipText_reads_onItsHoverWash() {
+        for (accent, card) in [(RGB(11, 110, 125), RGB(255, 255, 255)), (RGB(134, 189, 226), RGB(46, 47, 54))] {
+            let wash = card.mixed(with: accent, 0.18)
+            XCTAssertGreaterThanOrEqual(MatronContrast.ratio(accent, wash), 4.5, "\(accent) on \(wash)")
+        }
+    }
+
     /// Every accent macOS offers, on its own tint over either sidebar
     /// surface, light and dark.
     func test_accentOnTint_reads_forEverySystemAccent() {

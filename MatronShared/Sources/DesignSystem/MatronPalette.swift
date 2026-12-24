@@ -149,6 +149,10 @@ public extension NSColor {
     /// Named, so its description is the same in every process (the
     /// markdown fingerprint test prints it).
     static let matronTextSecondary = named("matronTextSecondary", light: (107, 101, 92), dark: (165, 163, 168))
+    /// `Color.matronTextSecondaryOnOwnBubble` for AppKit: a time or size
+    /// on the user's own bubble.
+    static let matronTextSecondaryOnOwnBubble = named("matronTextSecondaryOnOwnBubble",
+                                                      light: (107, 101, 92), dark: (176, 174, 179))
     static let matronTextSecondaryOnSelected = named("matronTextSecondaryOnSelected",
                                                      light: (96, 91, 83), dark: (165, 163, 168))
     /// A chip's label, on the chip's own fill: that fill darkens (light)
