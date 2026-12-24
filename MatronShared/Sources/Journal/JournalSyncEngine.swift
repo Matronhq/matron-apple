@@ -170,11 +170,11 @@ public actor JournalSyncEngine {
     static let conversationMaxPages = 3
     /// Per-day counts of sync work, shown in Settings.
     public nonisolated let stats: SyncStatsRecorder?
-    /// When the current catch-up began, for `stats`. `SuspendingClock`, so
-    /// time the device spends asleep is not counted. A catch-up that spans
-    /// an app suspension with the device awake shows on no clock:
-    /// `verifyConnection` drops that one.
-    private var catchUpStartedAt: SuspendingClock.Instant?
+    /// Times the current catch-up for `stats`, leaving out one the process
+    /// was frozen in.
+    private var catchUpTimer: CatchUpTimer?
+    private var catchUpTick: Duration = .seconds(1)
+    private var catchUpFreezeLimit: Duration = .seconds(3)
     private var liveConnection: JournalConnection?
     /// Every timeline currently on screen, in registration order (a Mac
     /// window's main chat + its Coordinator panel, an iOS sheet over a
@@ -511,12 +511,6 @@ public actor JournalSyncEngine {
     public func verifyConnection(timeout: Duration = .seconds(3), frameProofWindow: Duration = .seconds(5)) async {
         guard let connection = liveConnection else { return }
         if let last = lastFrameAt, ContinuousClock.now - last < frameProofWindow { return }
-        // No recent frame: the process was most likely frozen, and a
-        // catch-up still in progress has the freeze in its time (the Sync
-        // screen showed 12 s averages against a usual 0.5 s). Leave it out
-        // of the stats. A catch-up that began just now, as on a cold launch,
-        // has a recent frame (the hello) and returned above.
-        catchUpStartedAt = nil
         do {
             try await connection.ping(timeout: timeout)
         } catch {
@@ -530,6 +524,13 @@ public actor JournalSyncEngine {
             setState(.connecting)
             current.close()
         }
+    }
+
+    /// Test hook: how often the catch-up timer ticks, and the gap between
+    /// ticks it takes for a freeze.
+    func setCatchUpTimer(tick: Duration, freezeLimit: Duration) {
+        catchUpTick = tick
+        catchUpFreezeLimit = freezeLimit
     }
 
     /// Host hook: the databases were resumed. Wakes a reconnect loop parked
@@ -1905,14 +1906,19 @@ public actor JournalSyncEngine {
     private func setState(_ new: SyncConnectionState) {
         guard new != state else { return }
         if case .catchingUp = new {
-            catchUpStartedAt = .now
-        } else if case .running = new, let started = catchUpStartedAt {
-            let elapsed = SuspendingClock.now - started
-            stats?.noteCatchUp(seconds: Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18)
-            catchUpStartedAt = nil
+            catchUpTimer?.cancel()
+            catchUpTimer = stats == nil ? nil : CatchUpTimer(tick: catchUpTick, freezeLimit: catchUpFreezeLimit)
+        } else if case .running = new, let timer = catchUpTimer {
+            catchUpTimer = nil
+            if let seconds = timer.finish() {
+                stats?.noteCatchUp(seconds: seconds)
+            } else {
+                Self.logger.info("catch-up spanned a freeze; left out of the sync stats")
+            }
         } else if case .catchingUp = state {
             // Dropped before reaching the head: not a finished catch-up.
-            catchUpStartedAt = nil
+            catchUpTimer?.cancel()
+            catchUpTimer = nil
         }
         state = new
         for continuation in stateContinuations.values { continuation.yield(new) }
