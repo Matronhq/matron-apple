@@ -1,5 +1,6 @@
 import Foundation
 import MatronChat
+import MatronModels
 
 /// Drives the parent chat's running-subagent strip and the sub-chat
 /// switcher menu. Subscribes to `ChatService.children(of:)` for one parent
@@ -110,24 +111,86 @@ public final class SubChatStripViewModel {
     }
 
     /// The child conversation a subtask indicator most plausibly refers to.
-    /// Exact title matches are considered first; only when there is none
-    /// does prefix matching apply — the bridge truncates the indicator's
-    /// description to 80 chars while the child title is the full label, so
-    /// a prefix match covers truncation without letting a longer title
-    /// ("linting tool") steal an exact referent ("lint"). Duplicate titles
-    /// (the same agent re-run) tie-break by preferring a still-running
-    /// child, then the newest — `children` arrives in creation order, so
-    /// `last` is the most recent spawn, which is the likeliest referent
-    /// when the user taps a fresh indicator.
+    /// Exact title matches are considered first, against the title as
+    /// published and without its `[ab] ` session short and marker (which
+    /// the description never carries). Only when there is none does a title
+    /// cut short by the bridge count (`isCutMatch`): the indicator carries
+    /// the description's first 80 UTF-16 units, and the subagent watcher
+    /// titles the child with its first 37 and "…" once it is longer than
+    /// 40. Duplicate titles (the same agent re-run) tie-break by preferring
+    /// a still-running child, then the newest — `children` arrives in
+    /// creation order, so `last` is the most recent spawn, which is the
+    /// likeliest referent when the user taps a fresh indicator.
     nonisolated public static func resolveSubtaskTarget(
         description: String,
         among children: [SubChatSummary]
     ) -> SubChatSummary? {
-        let exact = children.filter { $0.title == description }
-        let matches = exact.isEmpty
-            ? children.filter { $0.title.hasPrefix(description) }
-            : exact
-        return matches.last(where: \.isRunning) ?? matches.last
+        let candidates = children.map { (child: $0, titles: titleForms($0.title)) }
+        var matches = candidates.filter { $0.titles.contains(description) }
+        if matches.isEmpty {
+            let units = Array(description.utf16)
+            matches = candidates.filter { candidate in
+                candidate.titles.contains { isCutMatch(description: units, title: Array($0.utf16)) }
+            }
+        }
+        return (matches.last(where: \.child.isRunning) ?? matches.last)?.child
+    }
+
+    /// The bridge cuts an indicator's description at this many UTF-16 units.
+    nonisolated private static let subtaskDescriptionLimit = 80
+    /// The subagent watcher cuts a title only from a description longer
+    /// than this many UTF-16 units.
+    nonisolated private static let watcherTitleLimit = 40
+    /// "…", which ends a title the subagent watcher cut short.
+    nonisolated private static let titleEllipsis: UInt16 = 0x2026
+    /// A cut title whose stem is shorter than this says too little to link
+    /// an indicator to it.
+    nonisolated private static let minCutTitleLength = 12
+
+    /// A child's title as published, and without its session short and
+    /// marker (`🐣 [7a] lint` → `lint`).
+    nonisolated private static func titleForms(_ raw: String) -> [String] {
+        var bare = SessionTitle.split(raw).title
+        if let marker = SessionTitle.markers.first(where: { bare.hasPrefix($0) }) {
+            bare = String(bare.dropFirst(marker.count))
+        }
+        return bare != raw && !bare.isEmpty ? [raw, bare] : [raw]
+    }
+
+    /// Whether `title` and `description` are the same label cut short by
+    /// the bridge on either side: a watcher title "<first 37>…" that a
+    /// description long enough for the watcher to cut starts with, or a
+    /// description cut at the limit that the longer title starts with.
+    /// Compared in UTF-16 units, as the bridge cuts. A short description
+    /// that merely starts a longer title is not a match: its own child may
+    /// simply not have arrived yet.
+    nonisolated private static func isCutMatch(description: [UInt16], title: [UInt16]) -> Bool {
+        if title.last == titleEllipsis {
+            let stem = title.dropLast()
+            if stem.count >= minCutTitleLength, description.count > watcherTitleLimit,
+               starts(description, withCut: stem) {
+                return true
+            }
+        }
+        // Trimming can take a space off the end of a cut description, so
+        // allow one unit less.
+        if description.count >= subtaskDescriptionLimit - 1,
+           starts(title, withCut: description[...]) {
+            return true
+        }
+        return false
+    }
+
+    /// Whether `full` is longer than `cut` and starts with it, where `cut`
+    /// is a prefix the bridge took at a UTF-16 unit. A cut through an emoji
+    /// leaves its first half, which reaches the app as U+FFFD; that unit
+    /// matches only where `full` has the first half of a surrogate pair.
+    nonisolated private static func starts(_ full: [UInt16], withCut cut: ArraySlice<UInt16>) -> Bool {
+        guard full.count > cut.count else { return false }
+        if full.starts(with: cut) { return true }
+        guard cut.last == 0xFFFD else { return false }
+        let stem = cut.dropLast()
+        return full.starts(with: stem) && UTF16.isLeadSurrogate(full[stem.count])
     }
 
     /// The navigation path after switching the OPEN sub-chat viewer from
