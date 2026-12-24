@@ -808,10 +808,49 @@ final class JournalSyncEngineUnreadMarksTests: XCTestCase {
         return store
     }
 
-    private func makeEngine(_ store: JournalStore, _ socket: FakeWebSocketConnection) -> JournalSyncEngine {
+    private func makeEngine(_ store: JournalStore, _ socket: FakeWebSocketConnection,
+                            writer: (any UnreadMarksWriting)? = nil) -> JournalSyncEngine {
         JournalSyncEngine(api: JournalAPI(serverURL: URL(string: "https://example.com")!), store: store,
                           connector: FakeConnector([socket]), token: "t", ownSender: "user:alice",
-                          search: nil, backoffBaseSeconds: 0.01)
+                          search: nil, backoffBaseSeconds: 0.01, unreadMarksWriter: writer)
+    }
+
+    /// Records `POST /unread-marks` instead of making it.
+    private actor RecordingWriter: UnreadMarksWriting {
+        var calls: [(ids: [String], unread: Bool)] = []
+        func setMarkedUnread(_ convoIDs: [String], unread: Bool) async throws -> [UnreadMarkChange] {
+            calls.append((convoIDs, unread))
+            return []
+        }
+    }
+
+    func testAMarkChosenAfterMarkReadReturnsWaitsForTheJournalToHaveTheMarker() async throws {
+        let socket = FakeWebSocketConnection()
+        socket.serve(#"{"kind":"control","op":"hello_ok","seq":4,"unread_marks":{"changes":[],"at":150}}"#)
+        let store = try seededStore()
+        let writer = RecordingWriter()
+        let engine = makeEngine(store, socket, writer: writer)
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        // The journal has not answered the ping that follows the marker.
+        socket.holdPings()
+
+        try await engine.markRead(["c1"])
+        XCTAssertNotNil(sent(socket).last { $0["op"] as? String == "read_marker" })
+        // Mark as Unread straight after: the marker may not be stored yet.
+        await engine.unreadMarks.setMarkedUnread(["c1"], unread: true)
+        for _ in 0..<100 where socket.pingCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        await engine.unreadMarks.waitUntilIdle()
+        var calls = await writer.calls
+        XCTAssertTrue(calls.isEmpty, "the mark waits for the journal to have the marker")
+        XCTAssertEqual(try store.conversation(id: "c1")?.markedUnread, true)
+
+        socket.releasePings()
+        for _ in 0..<200 where await writer.calls.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        calls = await writer.calls
+        XCTAssertEqual(calls.map(\.unread), [true], "and goes once it has")
+        XCTAssertEqual(calls.first?.ids, ["c1"])
+        await engine.endSync()
     }
 
     private func sent(_ socket: FakeWebSocketConnection) -> [[String: Any]] {

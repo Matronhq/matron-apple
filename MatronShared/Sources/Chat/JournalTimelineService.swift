@@ -1019,13 +1019,21 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         do {
             try await engine.sendOp(.readMarker(convoID: convoID, upToSeq: maxSeq))
             await marks.noteRead([convoID], upTo: [convoID: maxSeq], since: read)
-            if await marks.holdsWrites(read) { await engine.awaitSentOps() }
         } catch JournalSyncError.offline {
             // Best-effort; the next markAsRead after reconnect converges devices.
+            await marks.readSettled(read)
+            return
         } catch {
             await marks.readSettled(read)
             throw error
         }
-        await marks.readSettled(read)
+        // Settled once the journal has the marker, in the background so
+        // opening the chat is not held up: a choice made until then, also
+        // after this returns, waits for it.
+        let engine = engine
+        Task {
+            await engine.awaitSentOps()
+            await marks.readSettled(read)
+        }
     }
 }

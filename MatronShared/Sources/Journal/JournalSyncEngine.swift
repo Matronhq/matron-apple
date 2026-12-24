@@ -301,6 +301,7 @@ public actor JournalSyncEngine {
         backoffBaseSeconds: Double = 1.0, pingInterval: Duration = .seconds(60),
         startIntentWindow: Duration = .seconds(60),
         sendConfirmationTimeout: Duration = .seconds(60),
+        unreadMarksWriter: (any UnreadMarksWriting)? = nil,
         databasesSuspended: @escaping @Sendable () -> Bool = { false },
         credentialSignals: (@Sendable (CredentialSignal) -> Void)? = nil,
         syncScope: SyncScope = .everything,
@@ -317,7 +318,7 @@ public actor JournalSyncEngine {
         self.databasesSuspended = databasesSuspended
         self.api = api
         self.archive = ArchiveSync(store: store, writer: api)
-        self.unreadMarks = UnreadMarksSync(store: store, writer: api)
+        self.unreadMarks = UnreadMarksSync(store: store, writer: unreadMarksWriter ?? api)
         self.store = store
         self.connector = connector
         self.token = token
@@ -653,8 +654,18 @@ public actor JournalSyncEngine {
         await unreadMarks.noteRead(Array(sent.keys), upTo: sent, since: read)
         // No event to mark read up to: take the mark off directly.
         await unreadMarks.clearWithoutMarker(empty, since: read)
-        if !sent.isEmpty, await unreadMarks.holdsWrites(read) { await awaitSentOps() }
-        await unreadMarks.readSettled(read)
+        let marks = unreadMarks
+        if sent.isEmpty {
+            await marks.readSettled(read)
+        } else {
+            // In the background, so the caller is not held up: anything
+            // chosen for these conversations until the journal has the
+            // markers waits for them, also a choice made after this returns.
+            Task {
+                await self.awaitSentOps()
+                await marks.readSettled(read)
+            }
+        }
         if let failure { throw failure }
     }
 

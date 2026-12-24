@@ -17,10 +17,11 @@ final class JournalTimelineServiceTests: XCTestCase {
         return store
     }
 
-    private func makeEngine(store: JournalStore, connector: any WebSocketConnecting, api: JournalAPI) -> JournalSyncEngine {
+    private func makeEngine(store: JournalStore, connector: any WebSocketConnecting, api: JournalAPI,
+                            unreadMarksWriter: (any UnreadMarksWriting)? = nil) -> JournalSyncEngine {
         JournalSyncEngine(api: api, store: store, connector: connector,
                           token: "t", ownSender: "user:alice", search: nil,
-                          backoffBaseSeconds: 0.01)
+                          backoffBaseSeconds: 0.01, unreadMarksWriter: unreadMarksWriter)
     }
 
     private func makeSession() -> UserSession {
@@ -97,6 +98,48 @@ final class JournalTimelineServiceTests: XCTestCase {
 
         try await service.markAsRead()
         XCTAssertEqual(try store.conversation(id: "c1")?.displayUnreadCount, 0)
+        await engine.endSync()
+    }
+
+    /// Records `POST /unread-marks` instead of making it.
+    private actor RecordingMarksWriter: UnreadMarksWriting {
+        var calls: [(ids: [String], unread: Bool)] = []
+        func setMarkedUnread(_ convoIDs: [String], unread: Bool) async throws -> [UnreadMarkChange] {
+            calls.append((convoIDs, unread))
+            return []
+        }
+    }
+
+    // Opening a chat sends its read_marker over the socket; a Mark as
+    // Unread right after goes over HTTP, so it must wait until the journal
+    // has the marker, or the marker clears it there.
+    func testAMarkChosenRightAfterOpeningAChatWaitsForTheJournalToHaveTheMarker() async throws {
+        let store = try makeStore()
+        try store.applyJournal(JournalEvent(seq: 1, convoID: "c1", ts: Date(), sender: "agent:a", type: "text",
+                                            payloadData: Data(#"{"body":"m"}"#.utf8)))
+        let socket = FakeJournalSocket()
+        socket.serve(#"{"kind":"control","op":"hello_ok","seq":1,"unread_marks":{"changes":[],"at":10}}"#)
+        let api = JournalAPI(serverURL: URL(string: "https://x")!)
+        let writer = RecordingMarksWriter()
+        let engine = makeEngine(store: store, connector: FakeJournalConnector([socket]), api: api,
+                                unreadMarksWriter: writer)
+        let service = JournalTimelineService(convoID: "c1", store: store, engine: engine, api: api, session: makeSession())
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        socket.holdPings()
+
+        try await service.markAsRead()
+        await engine.unreadMarks.setMarkedUnread(["c1"], unread: true)
+        for _ in 0..<100 where socket.pingCount == 0 { try await Task.sleep(for: .milliseconds(10)) }
+        try await Task.sleep(for: .milliseconds(100))
+        var calls = await writer.calls
+        XCTAssertTrue(calls.isEmpty, "held until the journal answers the ping after the marker")
+
+        socket.releasePings()
+        for _ in 0..<200 where await writer.calls.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        calls = await writer.calls
+        XCTAssertEqual(calls.map(\.unread), [true])
+        XCTAssertEqual(try store.conversation(id: "c1")?.markedUnread, true)
         await engine.endSync()
     }
 
@@ -1628,8 +1671,46 @@ private final class FakeJournalSocket: WebSocketConnection, @unchecked Sendable 
         closed = true
         let pending = waiters
         waiters = []
+        let pings = heldPings
+        heldPings = []
         lock.unlock()
         pending.forEach { $0.resume(throwing: JournalConnectionError.socketClosed) }
+        pings.forEach { $0.resume(throwing: JournalConnectionError.socketClosed) }
+    }
+
+    private var pingsHeld = false
+    private var heldPings: [CheckedContinuation<Void, Error>] = []
+    private var _pingCount = 0
+    /// Pings asked for so far.
+    var pingCount: Int { lock.withLock { _pingCount } }
+
+    /// From now on a ping waits for `releasePings()` (or the socket
+    /// closing) before its pong: the journal still busy with what came
+    /// before it.
+    func holdPings() { lock.withLock { pingsHeld = true } }
+
+    func releasePings() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Error>] in
+            pingsHeld = false
+            defer { heldPings = [] }
+            return heldPings
+        }
+        waiting.forEach { $0.resume() }
+    }
+
+    private func heldPing() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            lock.lock()
+            _pingCount += 1
+            if pingsHeld, !closed {
+                heldPings.append(continuation)
+                lock.unlock()
+            } else {
+                let closed = closed && pingsHeld
+                lock.unlock()
+                if closed { continuation.resume(throwing: JournalConnectionError.socketClosed) } else { continuation.resume() }
+            }
+        }
     }
 
     func sendText(_ text: String) async throws {
@@ -1659,7 +1740,7 @@ private final class FakeJournalSocket: WebSocketConnection, @unchecked Sendable 
         }
     }
 
-    func ping() async throws {}
+    func ping() async throws { try await heldPing() }
     func close() { closeFromServer() }
 
     /// Convenience: last sent frame decoded as a JSON object.

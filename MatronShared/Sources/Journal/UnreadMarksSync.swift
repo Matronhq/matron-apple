@@ -217,12 +217,6 @@ public actor UnreadMarksSync {
         return ReadToken(generation: clock)
     }
 
-    /// Whether a write for the read's conversations is waiting for it to
-    /// be settled: only then is it worth waiting for the journal.
-    public func holdsWrites(_ read: ReadToken) -> Bool {
-        reads[read.generation]?.contains { wanted[$0] != nil } ?? false
-    }
-
     /// The journal has the read's markers (or the read was given up): the
     /// writes held for it go out.
     public func readSettled(_ read: ReadToken) {
