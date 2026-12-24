@@ -114,6 +114,10 @@ public actor UnreadMarksSync {
     /// the mark on that anyway), and any write the journal's own feed has
     /// already confirmed.
     private var noRollback: Set<String> = []
+    /// Unmarks that follow a read (`noRollback`) whose `POST` failed. Only
+    /// they can take off a mark the journal accepted after the read, so
+    /// they are not dropped: each `hello_ok` queues them again.
+    private var unmarksToRetry: Set<String> = []
     /// The one task that sends, so no two `POST`s for a conversation race.
     private var worker: Task<Void, Never>?
     private static let logger = Logger(subsystem: "chat.matron", category: "unread-marks-sync")
@@ -145,6 +149,7 @@ public actor UnreadMarksSync {
         guard syncsWithJournal, !changed.isEmpty else { return }
         for id in changed { wanted[id] = unread }
         noRollback.subtract(changed)
+        unmarksToRetry.subtract(changed)
         startWorker()
     }
 
@@ -200,6 +205,7 @@ public actor UnreadMarksSync {
         for id in marked {
             wanted[id] = false
             noRollback.remove(id)
+            unmarksToRetry.remove(id)
         }
         startWorker()
     }
@@ -211,7 +217,15 @@ public actor UnreadMarksSync {
             syncsWithJournal = false
             return
         }
+        // Before the hello's changes, so a mark the journal still holds
+        // does not come back here while its unmark is sent again.
+        for id in unmarksToRetry where wanted[id] == nil {
+            wanted[id] = false
+            noRollback.insert(id)
+        }
+        unmarksToRetry.removeAll()
         apply(delta)
+        if !wanted.isEmpty { startWorker() }
     }
 
     /// An `unread_marks` frame, or `hello_ok`'s changes since the cursor.
@@ -260,6 +274,7 @@ public actor UnreadMarksSync {
             let refused = batch.filter { wanted[$0] == state }
             for id in refused { wanted[id] = nil }
             _ = try? store.setMarkedUnread(refused.filter { !noRollback.contains($0) }, unread: !state)
+            if !state { unmarksToRetry.formUnion(refused.filter { noRollback.contains($0) }) }
         }
         // Settled, unless a newer choice for it is queued.
         noRollback.subtract(batch.filter { wanted[$0] == nil })
