@@ -999,7 +999,12 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         // No stored events (a history not paged in yet): the row's own
         // newest seq, so a marked conversation still gets its marker.
         guard let maxSeq = try store.maxSeq(convoID: convoID) ?? store.conversation(id: convoID)?.lastSeq,
-              maxSeq > 0 else { return }
+              maxSeq > 0 else {
+            // Nothing to read up to (a conversation with no event yet): a
+            // mark comes off with `POST /unread-marks` instead.
+            await engine.unreadMarks.setMarkedUnread([convoID], unread: false)
+            return
+        }
         do {
             try await engine.sendOp(.readMarker(convoID: convoID, upToSeq: maxSeq))
             await engine.unreadMarks.noteRead([convoID])

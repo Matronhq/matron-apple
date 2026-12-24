@@ -143,6 +143,57 @@ final class JournalStoreUnreadMarksTests: XCTestCase {
     }
 }
 
+/// Marks for conversations not stored yet, and reading a row whose count
+/// was adopted from the journal.
+final class JournalStoreUnreadMarksPendingTests: XCTestCase {
+    private func dto(_ id: String, lastSeq: Int64 = 0, unread: Int? = nil, parent: String? = nil) -> ConvoSummaryDTO {
+        ConvoSummaryDTO(id: id, title: id, sessionState: "done", lastSeq: lastSeq, snippet: "", createdAt: 0,
+                        parentConvoID: parent, unreadCount: unread)
+    }
+
+    func testAMarkForAConversationNotStoredYetWaitsForItsRow() throws {
+        let store = try makeTestStore(.queue)
+        try store.applyColdSnapshot([dto("a")], headSeq: 0)
+        try store.applyUnreadMarkChanges([
+            UnreadMarkChange(convoID: "new", markedUnread: true, unreadCount: 1),
+            UnreadMarkChange(convoID: "sub", markedUnread: true, unreadCount: 0),
+            UnreadMarkChange(convoID: "later-cleared", markedUnread: true, unreadCount: 1),
+        ], advancingSinceTo: 100)
+        try store.applyUnreadMarkChanges([UnreadMarkChange(convoID: "later-cleared", markedUnread: false, unreadCount: 0)],
+                                         advancingSinceTo: 110)
+        XCTAssertEqual(try store.unreadMarksSince(), 110, "the cursor moves on")
+        XCTAssertEqual(try store.pendingUnreadMarks(), ["new", "sub"])
+
+        // The summary refresh after the replay stores the new rows.
+        try store.refreshSummaries([dto("new"), dto("sub", parent: "a"), dto("later-cleared")])
+        XCTAssertEqual(try store.conversation(id: "new")?.displayUnreadCount, 1, "the row arrives marked")
+        XCTAssertFalse(try XCTUnwrap(store.conversation(id: "sub")).markedUnread, "a sub-chat is never marked")
+        XCTAssertFalse(try XCTUnwrap(store.conversation(id: "later-cleared")).markedUnread)
+        XCTAssertEqual(try store.pendingUnreadMarks(), [])
+    }
+
+    func testAMarkWaitingForItsRowIsGivenToARowAFrameCreates() throws {
+        let store = try makeTestStore(.queue)
+        try store.applyUnreadMarkChanges([UnreadMarkChange(convoID: "b", markedUnread: true, unreadCount: 1)],
+                                         advancingSinceTo: 5)
+        try store.applyJournal(JournalEvent(seq: 1, convoID: "b", ts: Date(), sender: "user:alice",
+                                            type: JournalEventType.text, payloadData: Data(#"{"body":"hi"}"#.utf8)))
+        XCTAssertEqual(try store.conversation(id: "b")?.displayUnreadCount, 1)
+    }
+
+    func testReadingClearsACountTheJournalGaveForTheMark() throws {
+        let store = try makeTestStore(.queue)
+        try store.applyColdSnapshot([dto("a", lastSeq: 3)], headSeq: 3)
+        // A device that does not mirror everything adopts the journal's
+        // count, which for a marked conversation is the mark's 1.
+        try store.refreshSummaries([dto("a", lastSeq: 3, unread: 1)], adoptUnread: true)
+        try store.setMarkedUnread(["a"], unread: true)
+        XCTAssertEqual(try store.conversation(id: "a")?.unreadCount, 1)
+        try store.noteRead(["a"])
+        XCTAssertEqual(try store.conversation(id: "a")?.displayUnreadCount, 0)
+    }
+}
+
 /// `UnreadMarksSync` against a real store and a fake journal.
 final class UnreadMarksSyncTests: XCTestCase {
     private actor FakeWriter: UnreadMarksWriting {
@@ -262,6 +313,40 @@ final class UnreadMarksSyncTests: XCTestCase {
         XCTAssertEqual(try marked(store), [], "a refused mark the user has read since is not put back")
     }
 
+    func testReadingWhileAMarkIsGoingOutTakesTheMarkOffAgain() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        await writer.hold()
+        // The journal takes the mark (after the read_marker, in the worst
+        // case) and says so.
+        await writer.setAnswer([UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)])
+        let sync = await synced(store, writer)
+        await sync.setMarkedUnread(["a"], unread: true)
+        for _ in 0..<200 { if await writer.calls.count == 1 { break }; try await Task.sleep(for: .milliseconds(5)) }
+        await sync.noteRead(["a"])
+        XCTAssertEqual(try marked(store), [])
+        await writer.setAnswer([])
+        await writer.release()
+        await sync.waitUntilIdle()
+        XCTAssertEqual(try marked(store), [], "the mark's answer does not put it back")
+        let calls = await writer.calls
+        XCTAssertEqual(calls.map(\.unread), [true, false], "and the journal is told to take it off")
+        XCTAssertEqual(calls.last?.ids, ["a"])
+    }
+
+    func testReadingAMarkNotSentYetSendsNothing() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        let sync = UnreadMarksSync(store: store, writer: writer)
+        await sync.applyHello(nil)
+        await sync.setMarkedUnread(["a"], unread: true)
+        await sync.noteRead(["a"])
+        await sync.waitUntilIdle()
+        let calls = await writer.calls
+        XCTAssertTrue(calls.isEmpty)
+        XCTAssertEqual(try marked(store), [])
+    }
+
     func testWithoutJournalMarksTheyStayLocal() async throws {
         let store = try seeded(["a"])
         let writer = FakeWriter()
@@ -346,6 +431,25 @@ final class JournalSyncEngineUnreadMarksTests: XCTestCase {
         XCTAssertEqual(marker["convo_id"] as? String, "c1")
         XCTAssertEqual(marker["up_to_seq"] as? Int64, 4, "the row's newest seq: no events stored")
         XCTAssertEqual(try store.conversation(id: "c1")?.displayUnreadCount, 0, "the mark is dropped at once")
+        await engine.endSync()
+    }
+
+    func testMarkReadOnAConversationWithNoEventTakesTheMarkOffWithoutAMarker() async throws {
+        let socket = FakeWebSocketConnection()
+        // A journal without marks, so the unmark stays local and no POST
+        // leaves the test; `UnreadMarksSyncTests` covers the POST itself.
+        socket.serve(#"{"kind":"control","op":"hello_ok","seq":4}"#)
+        let store = try seededStore()
+        let engine = makeEngine(store, socket)
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        await engine.unreadMarks.setMarkedUnread(["c2"], unread: true)
+        XCTAssertEqual(try store.conversation(id: "c2")?.displayUnreadCount, 1)
+        XCTAssertEqual(try store.conversation(id: "c2")?.lastSeq, 0)
+
+        try await engine.markRead(["c2"])
+        XCTAssertNil(sent(socket).last { $0["op"] as? String == "read_marker" }, "no seq to send")
+        XCTAssertEqual(try store.conversation(id: "c2")?.displayUnreadCount, 0, "the mark is taken off directly")
         await engine.endSync()
     }
 }

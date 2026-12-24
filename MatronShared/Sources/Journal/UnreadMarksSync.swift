@@ -107,6 +107,11 @@ public actor UnreadMarksSync {
     /// The state the user last chose for each conversation whose write has
     /// not landed yet.
     private var wanted: [String: Bool] = [:]
+    /// The batch whose `POST` is out now, and the state it asks for.
+    private var inFlight: (ids: Set<String>, state: Bool)?
+    /// Unmarks queued by `noteRead`, not by the user: a refused one is not
+    /// rolled back, since the conversation has been read here either way.
+    private var unmarksAfterRead: Set<String> = []
     /// The one task that sends, so no two `POST`s for a conversation race.
     private var worker: Task<Void, Never>?
     private static let logger = Logger(subsystem: "chat.matron", category: "unread-marks-sync")
@@ -137,20 +142,37 @@ public actor UnreadMarksSync {
         }
         guard syncsWithJournal, !changed.isEmpty else { return }
         for id in changed { wanted[id] = unread }
+        unmarksAfterRead.subtract(changed)
         startWorker()
     }
 
-    /// The conversations' `read_marker` was sent: the journal clears their
-    /// marks, so the rows stop showing as unread now rather than when its
-    /// frame arrives. A mark still going out is dropped with them.
+    /// The conversations' `read_marker` was sent up to their newest
+    /// event: the journal clears their marks, so the rows stop showing as
+    /// unread now (count included) rather than when its frame arrives.
+    ///
+    /// A mark not sent yet is dropped. A mark whose `POST` is already out
+    /// is followed by `unread: false`: the `read_marker` travels on the
+    /// socket and the `POST` over HTTP, so the journal may take the read
+    /// first and the older mark after it, and the mark's answer must not
+    /// put it back here either.
     public func noteRead(_ convoIDs: [String]) {
         guard !convoIDs.isEmpty else { return }
-        for id in convoIDs where wanted[id] == true { wanted[id] = nil }
+        var unmark = false
+        for id in convoIDs {
+            if let inFlight, inFlight.state, inFlight.ids.contains(id) {
+                wanted[id] = false
+                unmarksAfterRead.insert(id)
+                unmark = true
+            } else if wanted[id] == true {
+                wanted[id] = nil
+            }
+        }
         do {
-            _ = try store.setMarkedUnread(convoIDs, unread: false)
+            try store.noteRead(convoIDs)
         } catch {
             Self.logger.error("unread mark clear failed: \(error.localizedDescription, privacy: .public)")
         }
+        if unmark { startWorker() }
     }
 
     /// `hello_ok`'s `unread_marks`, or `nil` when the journal sent none (it
@@ -191,6 +213,8 @@ public actor UnreadMarksSync {
 
     private func send(state: Bool) async {
         let batch = Array(wanted.filter { $0.value == state }.keys.sorted().prefix(Self.batchLimit))
+        inFlight = (Set(batch), state)
+        defer { inFlight = nil }
         do {
             let changes = try await writer.setMarkedUnread(batch, unread: state)
             for id in batch where wanted[id] == state { wanted[id] = nil }
@@ -201,8 +225,10 @@ public actor UnreadMarksSync {
             Self.logger.warning("POST /unread-marks failed: \(error.localizedDescription, privacy: .public)")
             let refused = batch.filter { wanted[$0] == state }
             for id in refused { wanted[id] = nil }
-            _ = try? store.setMarkedUnread(refused, unread: !state)
+            _ = try? store.setMarkedUnread(refused.filter { !(state == false && unmarksAfterRead.contains($0)) },
+                                           unread: !state)
         }
+        if !state { unmarksAfterRead.subtract(batch) }
     }
 
     /// Returns once every write already chosen has been sent or refused.

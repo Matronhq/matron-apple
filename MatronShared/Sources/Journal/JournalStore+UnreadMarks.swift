@@ -15,6 +15,12 @@ extension JournalStore {
     /// the rest of `meta`, so a re-bootstrapped mirror asks for every mark.
     static let unreadMarksSinceKey = "unread_marks_since"
 
+    /// `meta` key of the marks the feed reported for conversations this
+    /// device has no row for yet (a JSON array of ids), given to each row
+    /// when it is first stored. The feed's cursor moves past them like any
+    /// other change, so this is the only place they live until then.
+    static let pendingUnreadMarksKey = "unread_marks_pending"
+
     // MARK: Cursor
 
     /// The marks feed's cursor, or nil when this device has not had marks
@@ -61,9 +67,30 @@ extension JournalStore {
         }
     }
 
+    /// This device sent the conversations' `read_marker` up to their
+    /// newest event: the journal clears their marks and their count is 0.
+    /// The count is cleared too, not just the mark, because a count adopted
+    /// from the journal (`refreshSummaries`) may be the mark's own 1.
+    public func noteRead(_ convoIDs: [String]) throws {
+        guard !convoIDs.isEmpty else { return }
+        try metrics.measureWrite("noteRead", on: db) { db in
+            for id in convoIDs {
+                guard let original = try ConversationRecord.fetchOne(db, key: id) else { continue }
+                var record = original
+                record.markedUnread = false
+                record.unreadCount = 0
+                try record.updateChanges(db, from: original)
+            }
+        }
+    }
+
     /// Changes from the journal's marks feed, in order, and the cursor
     /// moved to `at` once they are saved (`nil` leaves it: a `POST` answer).
-    /// Conversations this device does not have are skipped.
+    /// A change for a conversation this device does not have yet is kept
+    /// (`pendingUnreadMarksKey`) and given to the row when it arrives: the
+    /// hello's marks land before the replay and the summary refresh that
+    /// create rows for conversations started while this device was away,
+    /// and the cursor will not ask for them again.
     ///
     /// The change's `unread_count` is the journal's count after it, the
     /// mark's synthetic 1 included. It only ever lowers the stored message
@@ -73,14 +100,50 @@ extension JournalStore {
     /// count left over from a snapshot that included the mark.
     public func applyUnreadMarkChanges(_ changes: [UnreadMarkChange], advancingSinceTo at: Int64?) throws {
         try metrics.measureWrite("applyUnreadMarkChanges", on: db) { db in
+            var pending = try Self.readPendingUnreadMarks(db)
+            let pendingBefore = pending
             for change in changes {
-                guard let original = try ConversationRecord.fetchOne(db, key: change.convoID) else { continue }
+                guard let original = try ConversationRecord.fetchOne(db, key: change.convoID) else {
+                    if change.markedUnread { pending.insert(change.convoID) } else { pending.remove(change.convoID) }
+                    continue
+                }
                 var record = original
                 record.markedUnread = change.markedUnread && original.parentConvoID == nil
                 record.unreadCount = min(record.unreadCount, change.unreadCount)
                 try record.updateChanges(db, from: original)
             }
+            if pending != pendingBefore { try Self.writePendingUnreadMarks(db, pending) }
             if let at { try Self.advanceUnreadMarksSince(db, to: at) }
         }
+    }
+
+    /// Ids marked unread on the journal that had no row here yet.
+    public func pendingUnreadMarks() throws -> Set<String> {
+        try db.read { db in try Self.readPendingUnreadMarks(db) }
+    }
+
+    /// Gives a row being stored for the first time the mark the feed
+    /// reported before it existed. Called wherever a conversation row is
+    /// inserted. A sub-chat is never marked, but its pending entry goes.
+    static func takePendingUnreadMark(_ db: Database, into record: inout ConversationRecord) throws {
+        var pending = try readPendingUnreadMarks(db)
+        guard pending.remove(record.id) != nil else { return }
+        if record.parentConvoID == nil { record.markedUnread = true }
+        try writePendingUnreadMarks(db, pending)
+    }
+
+    private static func readPendingUnreadMarks(_ db: Database) throws -> Set<String> {
+        guard let raw = try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key = ?", arguments: [pendingUnreadMarksKey]),
+              let ids = try? JSONDecoder().decode([String].self, from: Data(raw.utf8)) else { return [] }
+        return Set(ids)
+    }
+
+    private static func writePendingUnreadMarks(_ db: Database, _ ids: Set<String>) throws {
+        if ids.isEmpty {
+            try db.execute(sql: "DELETE FROM meta WHERE key = ?", arguments: [pendingUnreadMarksKey])
+            return
+        }
+        let data = try JSONEncoder().encode(ids.sorted())
+        try setMeta(db, key: pendingUnreadMarksKey, value: String(decoding: data, as: UTF8.self))
     }
 }

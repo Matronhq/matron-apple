@@ -1616,8 +1616,10 @@ public final class JournalStore: @unchecked Sendable {
                 archivedAt: c.archivedAt,
                 system: c.system
             )
-            try record.insert(db)
-            return record
+            var marked = record
+            try Self.takePendingUnreadMark(db, into: &marked)
+            try marked.insert(db)
+            return marked
         }
     }
 
@@ -1801,7 +1803,12 @@ public final class JournalStore: @unchecked Sendable {
                     convo.historyPurgedAt = nil
                 }
             }
-            if let original { try convo.updateChanges(db, from: original) } else { try convo.insert(db) }
+            if let original {
+                try convo.updateChanges(db, from: original)
+            } else {
+                try Self.takePendingUnreadMark(db, into: &convo)
+                try convo.insert(db)
+            }
             try Self.setCursor(db, event.seq)
             // Delivery confirmation for the offline outbox, in the SAME
             // transaction as the row insert: an own-text frame is a queued
@@ -2251,12 +2258,14 @@ public final class JournalStore: @unchecked Sendable {
         try metrics.measureWrite("ensureConversation", on: db) { db in
             guard try ConversationRecord.fetchOne(db, key: id) == nil else { return }
             let ms = Int64(now.timeIntervalSince1970 * 1000)
-            try ConversationRecord(
+            var record = ConversationRecord(
                 id: id, title: title, sessionState: "running",
                 lastSeq: 0, snippet: "", createdAt: ms,
                 lastActivityTS: ms, muted: false, hidden: false,
                 readUpToSeq: 0, unreadCount: 0, parentConvoID: nil
-            ).insert(db)
+            )
+            try Self.takePendingUnreadMark(db, into: &record)
+            try record.insert(db)
         }
     }
 

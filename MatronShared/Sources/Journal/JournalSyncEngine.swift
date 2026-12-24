@@ -625,15 +625,21 @@ public actor JournalSyncEngine {
     /// journal also clears any unread mark. Sent even when the newest event
     /// is already read, since a marked conversation's count comes only from
     /// its mark. Each conversation sent drops its local mark at once
-    /// (`UnreadMarksSync.noteRead`). Throws `offline` with no socket.
+    /// (`UnreadMarksSync.noteRead`). A conversation with no event yet has
+    /// no seq to send: its mark is taken off with `POST /unread-marks`
+    /// instead. Throws `offline` with no socket.
     public func markRead(_ convoIDs: [String]) async throws {
         var sent: [String] = []
+        var empty: [String] = []
         var failure: Error?
         for id in convoIDs {
             do {
                 let lastSeq = try store.conversation(id: id)?.lastSeq ?? 0
                 let upTo = max(try store.maxSeq(convoID: id) ?? 0, lastSeq)
-                guard upTo > 0 else { continue }
+                guard upTo > 0 else {
+                    empty.append(id)
+                    continue
+                }
                 try await sendOp(.readMarker(convoID: id, upToSeq: upTo))
                 sent.append(id)
             } catch {
@@ -642,6 +648,8 @@ public actor JournalSyncEngine {
             }
         }
         await unreadMarks.noteRead(sent)
+        // No event to mark read up to: take the mark off directly.
+        await unreadMarks.setMarkedUnread(empty, unread: false)
         if let failure { throw failure }
     }
 
