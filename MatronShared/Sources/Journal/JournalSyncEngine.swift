@@ -170,8 +170,11 @@ public actor JournalSyncEngine {
     static let conversationMaxPages = 3
     /// Per-day counts of sync work, shown in Settings.
     public nonisolated let stats: SyncStatsRecorder?
-    /// When the current catch-up began, for `stats`.
-    private var catchUpStartedAt: ContinuousClock.Instant?
+    /// When the current catch-up began, for `stats`. `SuspendingClock`, so
+    /// time the device spends asleep is not counted. A catch-up that spans
+    /// an app suspension with the device awake shows on no clock:
+    /// `verifyConnection` drops that one.
+    private var catchUpStartedAt: SuspendingClock.Instant?
     private var liveConnection: JournalConnection?
     /// Every timeline currently on screen, in registration order (a Mac
     /// window's main chat + its Coordinator panel, an iOS sheet over a
@@ -508,6 +511,12 @@ public actor JournalSyncEngine {
     public func verifyConnection(timeout: Duration = .seconds(3), frameProofWindow: Duration = .seconds(5)) async {
         guard let connection = liveConnection else { return }
         if let last = lastFrameAt, ContinuousClock.now - last < frameProofWindow { return }
+        // No recent frame: the process was most likely frozen, and a
+        // catch-up still in progress has the freeze in its time (the Sync
+        // screen showed 12 s averages against a usual 0.5 s). Leave it out
+        // of the stats. A catch-up that began just now, as on a cold launch,
+        // has a recent frame (the hello) and returned above.
+        catchUpStartedAt = nil
         do {
             try await connection.ping(timeout: timeout)
         } catch {
@@ -1898,7 +1907,7 @@ public actor JournalSyncEngine {
         if case .catchingUp = new {
             catchUpStartedAt = .now
         } else if case .running = new, let started = catchUpStartedAt {
-            let elapsed = ContinuousClock.now - started
+            let elapsed = SuspendingClock.now - started
             stats?.noteCatchUp(seconds: Double(elapsed.components.seconds) + Double(elapsed.components.attoseconds) / 1e18)
             catchUpStartedAt = nil
         } else if case .catchingUp = state {

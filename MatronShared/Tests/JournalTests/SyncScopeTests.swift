@@ -288,6 +288,44 @@ final class SyncScopeEngineTests: XCTestCase {
         await engine.endSync()
     }
 
+    /// A catch-up the app is frozen in the middle of: on resume the host
+    /// calls `verifyConnection`, which finds no recent frame. Counting it
+    /// would add the whole freeze to the Sync screen's catch-up time.
+    func testACatchUpThatSpansASuspensionIsNotCounted() async throws {
+        let stats = try await catchUpStats(resumeProofWindow: .zero)
+        XCTAssertEqual(stats.catchUps, 0)
+        XCTAssertEqual(stats.catchUpSeconds, 0)
+    }
+
+    /// A cold launch: the foreground hook runs while the first catch-up is
+    /// still going, with frames arriving. That catch-up still counts.
+    func testACatchUpWithRecentFramesStillCountsAfterAResumeCheck() async throws {
+        let stats = try await catchUpStats(resumeProofWindow: .seconds(60))
+        XCTAssertEqual(stats.catchUps, 1)
+    }
+
+    /// Starts a catch-up, runs the resume check mid-way, then ends it.
+    private func catchUpStats(resumeProofWindow: Duration) async throws -> SyncDayStats {
+        let socket = FakeWebSocketConnection()
+        let stats = SyncStatsRecorder(defaults: UserDefaults(suiteName: "stats-\(UUID().uuidString)")!)
+        let engine = JournalSyncEngine(api: stubbedAPI(), store: try seededStore(cursor: 10),
+                                       connector: FakeConnector([socket]), token: "t", ownSender: "user:alice",
+                                       search: nil, backoffBaseSeconds: 0.01, syncScope: .forYou, stats: stats)
+        socket.serve(#"{"kind":"control","op":"hello_ok","seq":100,"sync":"for_you"}"#)
+        try serve(socket, frame(42, "c1"))
+        await engine.beginSync()
+        let states = engine.stateStream()
+        for await state in states {
+            if case .catchingUp = state { break }
+        }
+
+        await engine.verifyConnection(timeout: .seconds(5), frameProofWindow: resumeProofWindow)
+        socket.serve(#"{"kind":"control","op":"cursor","seq":100}"#)
+        try await engine.waitUntilReady()
+        await engine.endSync()
+        return stats.snapshot().today
+    }
+
     func testABackgroundWakeIsOnDiskAtOnce() throws {
         let defaults = try XCTUnwrap(UserDefaults(suiteName: "stats-\(UUID().uuidString)"))
         let stats = SyncStatsRecorder(defaults: defaults)
