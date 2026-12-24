@@ -1,0 +1,351 @@
+import XCTest
+import Foundation
+@testable import MatronJournal
+
+/// The wire side of marked-unread conversations: the change decode, the
+/// hello's `unread_marks_since`, `hello_ok.unread_marks` and the live frame.
+final class UnreadMarksWireTests: XCTestCase {
+    func testAChangeDecodesAndBadOnesAreDropped() throws {
+        let delta = try XCTUnwrap(UnreadMarksDelta.decode([
+            "changes": [
+                ["convo_id": "c1", "marked_unread": true, "unread_count": 1],
+                ["convo_id": "c2", "marked_unread": false, "unread_count": 0],
+                ["convo_id": "c3", "marked_unread": true],
+                ["convo_id": "", "marked_unread": true, "unread_count": 1],
+                ["convo_id": "c4", "marked_unread": 1, "unread_count": 1],
+                ["marked_unread": true, "unread_count": 1],
+            ] as [Any],
+            "at": 1234,
+        ] as [String: Any]))
+        XCTAssertEqual(delta.at, 1234)
+        XCTAssertEqual(delta.changes, [
+            UnreadMarkChange(convoID: "c1", markedUnread: true, unreadCount: 1),
+            UnreadMarkChange(convoID: "c2", markedUnread: false, unreadCount: 0),
+            UnreadMarkChange(convoID: "c3", markedUnread: true, unreadCount: 0),
+        ], "no id, an empty id or a non-boolean mark is dropped; a missing count reads as 0")
+        XCTAssertNil(UnreadMarksDelta.decode(nil), "a journal without marks sends no key")
+        XCTAssertNil(UnreadMarksDelta.decode(["at": 5]))
+        XCTAssertEqual(UnreadMarksDelta.decode(["changes": [Any]()])?.at, 0, "a missing at reads as 0")
+    }
+
+    func testTheHelloAsksOnlyWhenTold() throws {
+        func obj(_ op: ClientOp) throws -> [String: Any] {
+            try XCTUnwrap(JSONSerialization.jsonObject(with: Data(op.encoded().utf8)) as? [String: Any])
+        }
+        XCTAssertNil(try obj(.hello(token: "t", cursor: 5))["unread_marks_since"])
+        XCTAssertEqual(try obj(.hello(token: "t", cursor: 5, unreadMarksSince: 0))["unread_marks_since"] as? Int64, 0)
+        XCTAssertEqual(try obj(.hello(token: "t", cursor: 5, unreadMarksSince: 77))["unread_marks_since"] as? Int64, 77)
+    }
+
+    func testHelloOKCarriesTheMarks() throws {
+        let text = #"{"kind":"control","op":"hello_ok","seq":3,"unread_marks":{"changes":[{"convo_id":"c1","marked_unread":true,"unread_count":1}],"at":90}}"#
+        guard case let .helloOK(_, _, _, _, marks)? = ServerFrame.decode(text) else { return XCTFail("expected hello_ok") }
+        XCTAssertEqual(marks, UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "c1", markedUnread: true, unreadCount: 1)], at: 90))
+        guard case let .helloOK(_, _, _, _, none)? = ServerFrame.decode(#"{"kind":"control","op":"hello_ok","seq":3}"#) else {
+            return XCTFail("expected hello_ok")
+        }
+        XCTAssertNil(none, "an older journal")
+    }
+
+    func testTheLiveFrameDecodes() {
+        XCTAssertEqual(ServerFrame.decode(#"{"kind":"unread_marks","changes":[{"convo_id":"c1","marked_unread":false,"unread_count":0}],"at":120}"#),
+                       .unreadMarks(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "c1", markedUnread: false, unreadCount: 0)], at: 120)))
+        XCTAssertNil(ServerFrame.decode(#"{"kind":"unread_marks","at":120}"#))
+    }
+}
+
+/// The store's side: the column, the count the apps show, and the cursor.
+final class JournalStoreUnreadMarksTests: XCTestCase {
+    private let t0 = Date(timeIntervalSince1970: 1_900_000_000)
+
+    private func message(_ seq: Int64, convo: String = "a", sender: String = "agent:a") -> JournalEvent {
+        JournalEvent(seq: seq, convoID: convo, ts: t0.addingTimeInterval(Double(seq)), sender: sender,
+                     type: JournalEventType.text, payloadData: Data(#"{"body":"m\#(seq)"}"#.utf8))
+    }
+
+    private func readMarker(_ seq: Int64, convo: String = "a", upTo: Int64) -> JournalEvent {
+        JournalEvent(seq: seq, convoID: convo, ts: t0.addingTimeInterval(Double(seq)), sender: "user:alice",
+                     type: JournalEventType.readMarker,
+                     payloadData: Data(#"{"convo_id":"\#(convo)","up_to_seq":\#(upTo)}"#.utf8))
+    }
+
+    private func subChat(_ seq: Int64, convo: String, parent: String) -> JournalEvent {
+        JournalEvent(seq: seq, convoID: convo, ts: t0, sender: "agent:a", type: JournalEventType.convoMeta,
+                     payloadData: Data(#"{"title":"Sub","parent_convo_id":"\#(parent)"}"#.utf8))
+    }
+
+    private func row(_ store: JournalStore, _ id: String = "a") throws -> ConversationRecord {
+        try XCTUnwrap(store.conversation(id: id))
+    }
+
+    func testAMarkedReadConversationCountsAsOneAndMessagesCountOnce() throws {
+        let store = try makeTestStore(.queue)
+        try store.applyJournal(message(1))
+        try store.applyJournal(readMarker(2, upTo: 1))
+        XCTAssertEqual(try row(store).displayUnreadCount, 0)
+
+        XCTAssertEqual(try store.setMarkedUnread(["a"], unread: true), ["a"])
+        XCTAssertEqual(try row(store).displayUnreadCount, 1, "no unread messages: the mark counts as 1")
+        XCTAssertEqual(try store.conversations().first?.displayUnreadCount, 1, "the chat list sees it")
+
+        try store.applyJournal(message(3))
+        XCTAssertEqual(try row(store).displayUnreadCount, 1, "the first message replaces the mark's 1")
+        try store.applyJournal(message(4))
+        XCTAssertEqual(try row(store).displayUnreadCount, 2)
+        XCTAssertTrue(try row(store).markedUnread, "the mark stays until the user reads")
+
+        XCTAssertEqual(try store.setMarkedUnread(["a"], unread: true), [], "already marked: nothing changes")
+        XCTAssertEqual(try store.setMarkedUnread(["a"], unread: false), ["a"])
+        XCTAssertEqual(try row(store).displayUnreadCount, 2)
+    }
+
+    func testASubChatIsNeverMarkedButItsMarkCanBeCleared() throws {
+        let store = try makeTestStore(.queue)
+        try store.applyJournal(message(1, convo: "p"))
+        try store.applyJournal(subChat(2, convo: "p:sub:x", parent: "p"))
+        XCTAssertEqual(try store.setMarkedUnread(["p:sub:x"], unread: true), [])
+        XCTAssertFalse(try row(store, "p:sub:x").markedUnread)
+
+        // A journal change naming a sub-chat does not mark it either.
+        try store.applyUnreadMarkChanges([UnreadMarkChange(convoID: "p:sub:x", markedUnread: true, unreadCount: 0)],
+                                         advancingSinceTo: nil)
+        XCTAssertFalse(try row(store, "p:sub:x").markedUnread)
+        XCTAssertEqual(try row(store, "p:sub:x").displayUnreadCount, 0)
+    }
+
+    func testJournalChangesSetTheMarkLowerTheCountAndMoveTheCursor() throws {
+        let store = try makeTestStore(.queue)
+        try store.applyJournal(message(1))
+        try store.applyJournal(message(2))
+        XCTAssertNil(try store.unreadMarksSince())
+
+        try store.applyUnreadMarkChanges([
+            UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 2),
+            UnreadMarkChange(convoID: "missing", markedUnread: true, unreadCount: 1),
+        ], advancingSinceTo: 100)
+        XCTAssertTrue(try row(store).markedUnread)
+        XCTAssertEqual(try row(store).unreadCount, 2)
+        XCTAssertEqual(try store.unreadMarksSince(), 100, "the first change creates the cursor")
+
+        // A higher count (the journal ahead of a replay still to come)
+        // never raises the stored one; those messages count as they land.
+        try store.applyUnreadMarkChanges([UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 5)],
+                                         advancingSinceTo: 90)
+        XCTAssertEqual(try row(store).unreadCount, 2)
+        XCTAssertEqual(try store.unreadMarksSince(), 100, "the cursor only moves forward")
+
+        // Read on another device: cleared, and the count with it.
+        try store.applyUnreadMarkChanges([UnreadMarkChange(convoID: "a", markedUnread: false, unreadCount: 0)],
+                                         advancingSinceTo: nil)
+        XCTAssertFalse(try row(store).markedUnread)
+        XCTAssertEqual(try row(store).displayUnreadCount, 0)
+        XCTAssertEqual(try store.unreadMarksSince(), 100, "no at (a POST answer): the cursor stays")
+    }
+}
+
+/// `UnreadMarksSync` against a real store and a fake journal.
+final class UnreadMarksSyncTests: XCTestCase {
+    private actor FakeWriter: UnreadMarksWriting {
+        var calls: [(ids: [String], unread: Bool)] = []
+        var failing = false
+        var answer: [UnreadMarkChange] = []
+        var gate: CheckedContinuation<Void, Never>?
+        var holds = false
+
+        func setFailing(_ value: Bool) { failing = value }
+        func setAnswer(_ changes: [UnreadMarkChange]) { answer = changes }
+        func hold() { holds = true }
+        func release() {
+            holds = false
+            gate?.resume()
+            gate = nil
+        }
+
+        func setMarkedUnread(_ convoIDs: [String], unread: Bool) async throws -> [UnreadMarkChange] {
+            calls.append((convoIDs, unread))
+            if holds { await withCheckedContinuation { gate = $0 } }
+            if failing { throw JournalAPIError.transport("offline") }
+            return answer
+        }
+    }
+
+    private func seeded(_ ids: [String]) throws -> JournalStore {
+        let store = try makeTestStore(.queue)
+        try store.applyColdSnapshot(ids.map {
+            ConvoSummaryDTO(id: $0, title: $0, sessionState: "done", lastSeq: 0, snippet: "", createdAt: 0)
+        }, headSeq: 0)
+        return store
+    }
+
+    private func marked(_ store: JournalStore) throws -> Set<String> {
+        Set(try store.conversations().filter(\.markedUnread).map(\.id))
+    }
+
+    private func synced(_ store: JournalStore, _ writer: FakeWriter) async -> UnreadMarksSync {
+        let sync = UnreadMarksSync(store: store, writer: writer)
+        await sync.applyHello(UnreadMarksDelta(changes: [], at: 10))
+        return sync
+    }
+
+    func testAMarkShowsAtOnceAndIsSent() async throws {
+        let store = try seeded(["a", "b"])
+        let writer = FakeWriter()
+        await writer.hold()
+        let sync = await synced(store, writer)
+        await sync.setMarkedUnread(["a"], unread: true)
+        XCTAssertEqual(try marked(store), ["a"], "optimistic: before the POST lands")
+        XCTAssertEqual(try store.conversation(id: "a")?.displayUnreadCount, 1)
+        await writer.release()
+        await sync.waitUntilIdle()
+        let calls = await writer.calls
+        XCTAssertEqual(calls.map(\.ids), [["a"]])
+        XCTAssertEqual(calls.map(\.unread), [true])
+        XCTAssertEqual(try marked(store), ["a"])
+        XCTAssertEqual(try store.unreadMarksSince(), 10, "a POST never moves the cursor")
+    }
+
+    func testARefusedMarkIsPutBack() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        await writer.setFailing(true)
+        let sync = await synced(store, writer)
+        await sync.setMarkedUnread(["a"], unread: true)
+        await sync.waitUntilIdle()
+        XCTAssertEqual(try marked(store), [], "rolled back")
+        XCTAssertEqual(try store.conversation(id: "a")?.displayUnreadCount, 0)
+    }
+
+    func testANewerChoiceIsSentAfterTheOneGoingOut() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        await writer.hold()
+        await writer.setFailing(true)
+        let sync = await synced(store, writer)
+        await sync.setMarkedUnread(["a"], unread: true)
+        // The user unmarks while the mark is still going out.
+        await sync.setMarkedUnread(["a"], unread: false)
+        await writer.setFailing(false)
+        await writer.release()
+        await sync.waitUntilIdle()
+        XCTAssertEqual(try marked(store), [], "the user's latest choice stands")
+        let calls = await writer.calls
+        XCTAssertEqual(calls.last?.unread, false)
+    }
+
+    func testAFrameLeavesAConversationWithAWriteGoingOutAlone() async throws {
+        let store = try seeded(["a", "b"])
+        let writer = FakeWriter()
+        await writer.hold()
+        let sync = await synced(store, writer)
+        await sync.setMarkedUnread(["a"], unread: true)
+        await sync.apply(UnreadMarksDelta(changes: [
+            UnreadMarkChange(convoID: "a", markedUnread: false, unreadCount: 0),
+            UnreadMarkChange(convoID: "b", markedUnread: true, unreadCount: 1),
+        ], at: 20))
+        XCTAssertEqual(try marked(store), ["a", "b"])
+        XCTAssertEqual(try store.unreadMarksSince(), 20)
+        await writer.release()
+        await sync.waitUntilIdle()
+    }
+
+    func testReadingDropsTheMarkAndAPendingOne() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        await writer.hold()
+        let sync = await synced(store, writer)
+        await sync.setMarkedUnread(["a"], unread: true)
+        await sync.noteRead(["a"])
+        XCTAssertEqual(try marked(store), [])
+        await writer.setFailing(true)
+        await writer.release()
+        await sync.waitUntilIdle()
+        XCTAssertEqual(try marked(store), [], "a refused mark the user has read since is not put back")
+    }
+
+    func testWithoutJournalMarksTheyStayLocal() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        let sync = UnreadMarksSync(store: store, writer: writer)
+        await sync.applyHello(nil)
+        await sync.setMarkedUnread(["a"], unread: true)
+        await sync.waitUntilIdle()
+        XCTAssertEqual(try marked(store), ["a"])
+        let calls = await writer.calls
+        XCTAssertTrue(calls.isEmpty)
+        XCTAssertEqual(sync.helloUnreadMarksSince(), 0)
+    }
+}
+
+/// The engine's wiring: `unread_marks_since` in the hello, the hello's
+/// marks applied, live frames, and Mark as Read's `read_marker`.
+final class JournalSyncEngineUnreadMarksTests: XCTestCase {
+    private func seededStore() throws -> JournalStore {
+        let store = try makeTestStore(.queue)
+        try store.applyColdSnapshot([
+            ConvoSummaryDTO(id: "c1", title: "c1", sessionState: "done", lastSeq: 4, snippet: "", createdAt: 0),
+            ConvoSummaryDTO(id: "c2", title: "c2", sessionState: "done", lastSeq: 0, snippet: "", createdAt: 0),
+        ], headSeq: 4)
+        return store
+    }
+
+    private func makeEngine(_ store: JournalStore, _ socket: FakeWebSocketConnection) -> JournalSyncEngine {
+        JournalSyncEngine(api: JournalAPI(serverURL: URL(string: "https://example.com")!), store: store,
+                          connector: FakeConnector([socket]), token: "t", ownSender: "user:alice",
+                          search: nil, backoffBaseSeconds: 0.01)
+    }
+
+    private func sent(_ socket: FakeWebSocketConnection) -> [[String: Any]] {
+        socket.sent.compactMap { (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any] }
+    }
+
+    func testHelloAsksForMarksAndAppliesTheAnswerAndFrames() async throws {
+        let socket = FakeWebSocketConnection()
+        socket.serve(#"{"kind":"control","op":"hello_ok","seq":4,"unread_marks":{"changes":[{"convo_id":"c1","marked_unread":true,"unread_count":1}],"at":150}}"#)
+        let store = try seededStore()
+        let engine = makeEngine(store, socket)
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        XCTAssertEqual(sent(socket).first?["unread_marks_since"] as? Int64, 0, "no cursor yet: every mark")
+        XCTAssertEqual(try store.conversation(id: "c1")?.displayUnreadCount, 1)
+        XCTAssertEqual(try store.unreadMarksSince(), 150)
+
+        socket.serve(#"{"kind":"unread_marks","changes":[{"convo_id":"c1","marked_unread":false,"unread_count":0},{"convo_id":"c2","marked_unread":true,"unread_count":1}],"at":250}"#)
+        for _ in 0..<200 where (try? store.unreadMarksSince()) != 250 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(try store.conversation(id: "c1")?.displayUnreadCount, 0)
+        XCTAssertEqual(try store.conversation(id: "c2")?.displayUnreadCount, 1)
+        await engine.endSync()
+    }
+
+    func testAStoredCursorIsSentInTheHello() async throws {
+        let socket = FakeWebSocketConnection()
+        socket.serve(#"{"kind":"control","op":"hello_ok","seq":4,"unread_marks":{"changes":[],"at":80}}"#)
+        let store = try seededStore()
+        try store.setUnreadMarksSince(70)
+        let engine = makeEngine(store, socket)
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        XCTAssertEqual(sent(socket).first?["unread_marks_since"] as? Int64, 70)
+        XCTAssertEqual(try store.unreadMarksSince(), 80)
+        await engine.endSync()
+    }
+
+    func testMarkReadSendsAReadMarkerForAConversationWithNothingUnreadButItsMark() async throws {
+        let socket = FakeWebSocketConnection()
+        socket.serve(#"{"kind":"control","op":"hello_ok","seq":4,"unread_marks":{"changes":[{"convo_id":"c1","marked_unread":true,"unread_count":1}],"at":150}}"#)
+        let store = try seededStore()
+        let engine = makeEngine(store, socket)
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        XCTAssertEqual(try store.conversation(id: "c1")?.unreadCount, 0, "no unread messages")
+        XCTAssertEqual(try store.conversation(id: "c1")?.displayUnreadCount, 1)
+
+        try await engine.markRead(["c1"])
+        let marker = try XCTUnwrap(sent(socket).last { $0["op"] as? String == "read_marker" })
+        XCTAssertEqual(marker["convo_id"] as? String, "c1")
+        XCTAssertEqual(marker["up_to_seq"] as? Int64, 4, "the row's newest seq: no events stored")
+        XCTAssertEqual(try store.conversation(id: "c1")?.displayUnreadCount, 0, "the mark is dropped at once")
+        await engine.endSync()
+    }
+}

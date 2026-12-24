@@ -418,11 +418,16 @@ struct ChatListView: View {
                                     ConvoNotifyMenu(store: notifyStore, convoID: summary.id)
                                 }
                                 pinMenuItem(for: summary)
+                                readToggleButton(for: summary)
                                 Button {
                                     runChatAction { await $0.setArchived([summary.id], archived: true) }
                                 } label: {
                                     Label("Archive", systemImage: "archivebox")
                                 }
+                            }
+                            .swipeActions(edge: .leading) {
+                                readToggleButton(for: summary)
+                                    .tint(.blue)
                             }
                             .swipeActions(edge: .trailing) {
                                 Button {
@@ -432,9 +437,11 @@ struct ChatListView: View {
                                 }
                                 .tint(.indigo)
                             }
-                            // A left drag here archives; it must not also
+                            // A left drag here archives and a right drag
+                            // marks read or unread; neither must also
                             // switch tabs.
                             .ownsTrailingRowSwipe()
+                            .ownsLeadingRowSwipe()
                             // Outermost, after the swipe actions, or the
                             // row keeps the system's cell colour.
                             .listRowBackground(Color.matronPlainRow)
@@ -645,6 +652,19 @@ struct ChatListView: View {
     /// row context-menu items where the UI doesn't need to block on the
     /// network response — Archive optimistically dismisses the menu and
     /// the next sync snapshot reflects the change.
+    /// Mark as Unread on a row with nothing unread, Mark as Read on an
+    /// unread one (`ChatReadToggle`); nothing for a sub-chat.
+    @ViewBuilder
+    func readToggleButton(for summary: ChatSummary) -> some View {
+        if let toggle = ChatReadToggle.choice(for: [summary]) {
+            Button {
+                runChatAction { await toggle.perform(on: $0) }
+            } label: {
+                Label(toggle.title, systemImage: toggle.systemImage)
+            }
+        }
+    }
+
     private func runChatAction(_ action: @escaping (ChatService) async throws -> Void) {
 
         guard let deps, let session else { return }

@@ -151,6 +151,10 @@ public struct ConversationRecord: Codable, FetchableRecord, PersistableRecord, E
     public var historyPurgedAt: Int64? = nil
     /// The journal's `system` mark (see `ConvoSummaryDTO.system`), or nil.
     public var system: String? = nil
+    /// The user marked the conversation unread (protocol "Marked unread"),
+    /// on this device or another. Kept apart from `unreadCount`, the
+    /// messages this mirror counts; `displayUnreadCount` joins the two.
+    public var markedUnread: Bool = false
 
     /// Whether this is an integration's feed: the journal's own read-only
     /// conversation an integration posts into. False with integration
@@ -159,6 +163,14 @@ public struct ConversationRecord: Codable, FetchableRecord, PersistableRecord, E
 
     /// Whether the conversation is archived.
     public var isArchived: Bool { archivedAt != nil }
+
+    /// The unread count the apps show, as the journal counts it: a marked
+    /// top-level conversation with no unread messages counts as 1, and one
+    /// with unread messages counts them as usual. A sub-chat's mark never
+    /// counts.
+    public var displayUnreadCount: Int {
+        markedUnread && parentConvoID == nil ? max(unreadCount, 1) : unreadCount
+    }
 
     /// Decoded `participants`. Empty for anything that is not a known
     /// multi-agent room (nil column, or a value that fails to decode).
@@ -207,6 +219,7 @@ public struct ConversationRecord: Codable, FetchableRecord, PersistableRecord, E
         case archivedAt = "archived_at"
         case historyPurgedAt = "history_purged_at"
         case system
+        case markedUnread = "marked_unread"
     }
 }
 
@@ -1145,6 +1158,15 @@ public final class JournalStore: @unchecked Sendable {
             try Self.addColumnIfMissing(db, table: "item", column: "recommended_action", .text)
             try Self.addColumnIfMissing(db, table: "item", column: "recommended_reason", .text)
             try db.execute(sql: "DELETE FROM meta WHERE key = 'items_watermark_all' OR key LIKE 'items_watermark_convo_%'")
+        }
+        // Marked unread (protocol "Marked unread"): the user's mark, synced
+        // through the journal's marks feed. Never null, so every row
+        // decodes without a mark.
+        migrator.registerMigration("conversation_marked_unread") { db in
+            guard try !db.columns(in: "conversation").contains(where: { $0.name == "marked_unread" }) else { return }
+            try db.alter(table: "conversation") { t in
+                t.add(column: "marked_unread", .boolean).notNull().defaults(to: false)
+            }
         }
         return migrator
     }

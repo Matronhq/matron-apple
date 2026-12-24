@@ -340,6 +340,17 @@ final class AppShellNavigationTests: XCTestCase {
         XCTAssertEqual(nav.tab, .decisions, "a left drag off the rows still switches")
     }
 
+    // A right drag that starts on a row with swipe-to-mark-read moves only
+    // the row; a left drag from the same row still switches tabs.
+    func test_rootSwipe_leavesARightDragOnAMarkReadRowToTheRow() {
+        let nav = AppShellNavigation()
+        nav.tab = .decisions
+        XCTAssertFalse(nav.swipeRoot(translation: CGSize(width: 200, height: 0), startedOnLeadingRowSwipe: true))
+        XCTAssertEqual(nav.tab, .decisions, "the row marks, the tab stays")
+        XCTAssertTrue(nav.swipeRoot(translation: CGSize(width: -200, height: 0), startedOnLeadingRowSwipe: true))
+        XCTAssertNotEqual(nav.tab, .decisions, "a left drag on the row is not its leading swipe's")
+    }
+
     func test_rootSwipe_ignoresShortOrVerticalDrags_andNonRootStacks() {
         let nav = AppShellNavigation()
         XCTAssertFalse(nav.swipeRoot(translation: CGSize(width: -60, height: 0)), "below the threshold")

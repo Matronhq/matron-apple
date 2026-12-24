@@ -17,11 +17,11 @@ final class SyncScopeWireTests: XCTestCase {
     }
 
     func testHelloOKCarriesTheScopeItGot() {
-        guard case let .helloOK(_, _, _, sync)? = ServerFrame.decode(#"{"kind":"control","op":"hello_ok","seq":3,"sync":"for_you"}"#) else {
+        guard case let .helloOK(_, _, _, sync, _)? = ServerFrame.decode(#"{"kind":"control","op":"hello_ok","seq":3,"sync":"for_you"}"#) else {
             return XCTFail("expected hello_ok")
         }
         XCTAssertEqual(sync, .forYou)
-        guard case let .helloOK(_, _, _, older)? = ServerFrame.decode(#"{"kind":"control","op":"hello_ok","seq":3}"#) else {
+        guard case let .helloOK(_, _, _, older, _)? = ServerFrame.decode(#"{"kind":"control","op":"hello_ok","seq":3}"#) else {
             return XCTFail("expected hello_ok")
         }
         XCTAssertNil(older, "a journal that predates sync scopes says nothing")

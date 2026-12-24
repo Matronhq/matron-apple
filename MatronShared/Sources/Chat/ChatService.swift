@@ -50,6 +50,15 @@ public protocol ChatService: Sendable {
     /// Long-lived stream of the archived conversations, in the chat list's
     /// order (most recently active first). Same shape as `chatSummaries()`.
     func archivedChatSummaries() -> AsyncStream<[ChatSummary]>
+
+    /// Mark as Unread: the conversations show as unread (1 when they have
+    /// no unread messages) at once, on every device, until they are read.
+    /// Sub-chats are never marked.
+    func markUnread(_ roomIDs: [String]) async
+
+    /// Mark as Read: the `read_marker` opening a chat sends, which also
+    /// takes off an unread mark.
+    func markRead(_ roomIDs: [String]) async
 }
 
 public extension ChatService {
@@ -58,6 +67,12 @@ public extension ChatService {
 
     /// Default for fakes that do not archive.
     func setArchived(_ roomIDs: [String], archived: Bool) async {}
+
+    /// Default for fakes that do not mark.
+    func markUnread(_ roomIDs: [String]) async {}
+
+    /// Default for fakes that do not mark.
+    func markRead(_ roomIDs: [String]) async {}
 
     /// Default for fakes: never anything archived.
     func archivedChatSummaries() -> AsyncStream<[ChatSummary]> {

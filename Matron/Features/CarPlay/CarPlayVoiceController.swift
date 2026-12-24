@@ -357,7 +357,7 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
         let names = (try? store.agentNames()) ?? [:]
         let conversations = ((try? store.conversations()) ?? []).map { record in
             QueueConversation(id: record.id, title: record.title, boxName: record.agentDeviceID.flatMap { names[$0] },
-                              unreadCount: record.unreadCount, sessionState: record.sessionState)
+                              unreadCount: record.displayUnreadCount, sessionState: record.sessionState)
         }
         let items = CarPlayChats.rows(conversations).map { row -> CPListItem in
             let item = CPListItem(text: row.title, detailText: row.detail)

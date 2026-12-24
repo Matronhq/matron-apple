@@ -50,6 +50,16 @@ public final class JournalChatService: ChatService, @unchecked Sendable {
         await engine.archive.setArchived(roomIDs, archived: archived)
     }
 
+    public func markUnread(_ roomIDs: [String]) async {
+        await engine.unreadMarks.setMarkedUnread(roomIDs, unread: true)
+    }
+
+    /// Best-effort, like opening a chat: offline, nothing is sent and the
+    /// row stays unread.
+    public func markRead(_ roomIDs: [String]) async {
+        try? await engine.markRead(roomIDs)
+    }
+
     /// Summaries of the rows `records` streams: the chat list's or the
     /// Archived list's, with their box chips and needs-you counts.
     private func summaries(
@@ -181,7 +191,7 @@ public final class JournalChatService: ChatService, @unchecked Sendable {
             title: cleanTitle.isEmpty ? record.id : cleanTitle,
             bot: BotIdentity(matrixID: "agent:claude", displayName: "Claude", avatarURL: nil),
             lastActivity: activityMS.map { Date(timeIntervalSince1970: Double($0) / 1000) },
-            unreadCount: record.unreadCount,
+            unreadCount: record.displayUnreadCount,
             snippet: record.snippet,
             parentConvoID: record.parentConvoID,
             boxName: boxName,

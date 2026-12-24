@@ -88,6 +88,8 @@ final class MacSidebarChatRows: MacListRows {
         var open: ([String]) -> Void = { _ in }
         /// "Archive" on the whole selection.
         var archive: (Set<String>) -> Void = { _ in }
+        /// "Mark as Read" or "Mark as Unread" on the selection.
+        var toggleRead: (ChatReadToggle) -> Void = { _ in }
         /// "Pin to Sidebar…" on one conversation; `nil` draws no item.
         var pin: ((String) -> Void)?
         /// Each row's Notifications submenu; `nil` draws none.
@@ -126,7 +128,8 @@ final class MacSidebarChatRows: MacListRows {
     var sectionHeaderInsets: (leading: CGFloat, bottom: CGFloat) { (15, 2) }
 
     /// The sidebar's right-click menu: the Notifications submenu and "Pin to
-    /// Sidebar…" for one conversation, then Archive for all of `ids`.
+    /// Sidebar…" for one conversation, then Archive for all of `ids`. The
+    /// host asks `menuItems(forRows:)`, which adds Mark as Read/Unread.
     func menuItems(for ids: [String]) -> [NSMenuItem] {
         guard !ids.isEmpty else { return [] }
         var items: [NSMenuItem] = []
@@ -143,6 +146,16 @@ final class MacSidebarChatRows: MacListRows {
         items.append(MacActionMenuItem(ids.count > 1 ? "Archive \(ids.count) Conversations" : "Archive") {
             archive(set)
         })
+        return items
+    }
+
+    /// `menuItems(for:)` with Mark as Read or Mark as Unread before
+    /// Archive, chosen by what the rows show (`ChatReadToggle`).
+    func menuItems(forRows rows: [MacSidebarChat]) -> [NSMenuItem] {
+        var items = menuItems(for: rows.map(\.id))
+        guard !items.isEmpty, let toggle = ChatReadToggle.choice(for: rows.map(\.summary)) else { return items }
+        let toggleRead = actions.toggleRead
+        items.insert(MacActionMenuItem(toggle.title) { toggleRead(toggle) }, at: items.count - 1)
         return items
     }
 

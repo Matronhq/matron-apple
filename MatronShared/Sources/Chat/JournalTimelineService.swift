@@ -992,10 +992,17 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         try store.ownMessages(convoID: convoID, limit: limit)
     }
 
+    /// Always sent, also when the newest event is already read: a
+    /// conversation marked unread counts only because of its mark, and
+    /// the journal clears the mark on this `read_marker`.
     public func markAsRead() async throws {
-        guard let maxSeq = try store.maxSeq(convoID: convoID) else { return }
+        // No stored events (a history not paged in yet): the row's own
+        // newest seq, so a marked conversation still gets its marker.
+        guard let maxSeq = try store.maxSeq(convoID: convoID) ?? store.conversation(id: convoID)?.lastSeq,
+              maxSeq > 0 else { return }
         do {
             try await engine.sendOp(.readMarker(convoID: convoID, upToSeq: maxSeq))
+            await engine.unreadMarks.noteRead([convoID])
         } catch JournalSyncError.offline {
             // Best-effort; the next markAsRead after reconnect converges devices.
         }

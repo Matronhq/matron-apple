@@ -563,12 +563,14 @@ struct AppShellView: View {
     /// (`RowSwipeZones`) is that row's when it goes left: the row slides
     /// to Archive and the tab stays (`RootSwipe`).
     private var rootSwipe: RootSwipe {
-        RootSwipe(zones: rowSwipeZones) { swipeRoot($0, startedOnTrailingRowSwipe: $1) }
+        RootSwipe(zones: rowSwipeZones) { swipeRoot($0, startedOnTrailingRowSwipe: $1, startedOnLeadingRowSwipe: $2) }
     }
 
-    private func swipeRoot(_ translation: CGSize, startedOnTrailingRowSwipe: Bool = false) {
+    private func swipeRoot(_ translation: CGSize, startedOnTrailingRowSwipe: Bool = false,
+                           startedOnLeadingRowSwipe: Bool = false) {
         withAnimation {
-            _ = nav.swipeRoot(translation: translation, startedOnTrailingRowSwipe: startedOnTrailingRowSwipe)
+            _ = nav.swipeRoot(translation: translation, startedOnTrailingRowSwipe: startedOnTrailingRowSwipe,
+                              startedOnLeadingRowSwipe: startedOnLeadingRowSwipe)
         }
     }
 
@@ -889,11 +891,11 @@ struct AppShellView: View {
 /// For you list dropped frames each time a scroll began.
 struct RootSwipe: ViewModifier {
     let zones: RowSwipeZones
-    let onSwipe: (CGSize, _ startedOnTrailingRowSwipe: Bool) -> Void
+    let onSwipe: (CGSize, _ startedOnTrailingRowSwipe: Bool, _ startedOnLeadingRowSwipe: Bool) -> Void
 
     /// Where the drag being followed started, and whether that was on a
-    /// row with a trailing swipe; `nil` between drags.
-    @State private var start: (point: CGPoint, onRow: Bool)?
+    /// row with a trailing or a leading swipe; `nil` between drags.
+    @State private var start: (point: CGPoint, onRow: Bool, onLeadingRow: Bool)?
     /// True while a drag is followed. Its reset at the end of every drag,
     /// cancelled ones included (a drag the list takes over may end without
     /// `onEnded`), clears `start`.
@@ -914,15 +916,16 @@ struct RootSwipe: ViewModifier {
             .updating($inProgress) { _, inProgress, _ in inProgress = true }
             .onChanged { v in
                 if start?.point != v.startLocation {
-                    start = (v.startLocation, zones.contains(v.startLocation))
+                    start = (v.startLocation, zones.contains(v.startLocation),
+                             zones.contains(v.startLocation, edge: .leading))
                 }
             }
             .onEnded { v in
-                let onRow = start?.point == v.startLocation
-                    ? start?.onRow ?? false
-                    : zones.contains(v.startLocation)
+                let known = start?.point == v.startLocation ? start : nil
+                let onRow = known?.onRow ?? zones.contains(v.startLocation)
+                let onLeadingRow = known?.onLeadingRow ?? zones.contains(v.startLocation, edge: .leading)
                 start = nil
-                onSwipe(v.translation, onRow)
+                onSwipe(v.translation, onRow, onLeadingRow)
             }
     }
 }
