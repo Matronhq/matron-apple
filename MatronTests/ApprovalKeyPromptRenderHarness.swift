@@ -102,7 +102,7 @@ final class ApprovalKeyPromptRenderHarness: XCTestCase {
                          actions: item.actions),
             draft: .constant(""), image: { _ in nil },
             onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-            onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {},
+            onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
             now: t0.addingTimeInterval(120), onAction: { _ in },
             onSetUpApprovalKey: offersSetUp ? {} : nil)
         return NavigationStack {

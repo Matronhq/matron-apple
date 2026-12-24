@@ -33,7 +33,7 @@ final class ItemDetailDeliverySnapshotTests: XCTestCase {
                                   }
                               },
                               onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-                              onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {},
+                              onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
                               now: Self.t0.addingTimeInterval(600))
             .frame(width: 380, height: 900)
     }
@@ -77,7 +77,7 @@ final class ItemDetailDeliverySnapshotTests: XCTestCase {
                             "d4": .cancelled, "d5": .cancelling])
         let view = ItemDetailView(model: model, draft: .constant(""), image: { _ in nil },
                                   onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-                                  onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {},
+                                  onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
                                   now: Self.t0.addingTimeInterval(600),
                                   replyDelivery: .init(sendQueuedNow: { _ in }, cancelQueued: { _ in }, editAndResend: { _ in },
                                                        sendPendingNow: {}, cancelPending: { _ in }))
@@ -103,7 +103,7 @@ final class ItemDetailDeliverySnapshotTests: XCTestCase {
             return AnyView(ItemDetailView(model: model, draft: .constant(editing == nil ? "" : "And deploy the journal and the bridge first."),
                                   image: { _ in nil },
                                   onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-                                  onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {},
+                                  onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
                                   now: Self.t0.addingTimeInterval(600),
                                   replyDelivery: .init(sendQueuedNow: { _ in }, cancelQueued: { _ in }, editAndResend: { _ in },
                                                        sendPendingNow: {}, cancelPending: { _ in },

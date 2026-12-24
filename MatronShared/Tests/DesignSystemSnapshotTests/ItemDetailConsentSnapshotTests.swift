@@ -30,7 +30,7 @@ final class ItemDetailConsentSnapshotTests: XCTestCase {
                                          availableResolutions: [.cancelled], isBusy: false, spawnConsent: consent)
         return ItemDetailView(model: model, draft: .constant(""), image: { _ in nil },
                               onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-                              onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {},
+                              onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
                               now: Date(timeIntervalSince1970: 1_770_000_600),
                               onAnswerSpawn: { _ in }, onOpenRoom: { _ in })
             .frame(width: 380, height: 760)

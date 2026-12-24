@@ -46,7 +46,7 @@ final class ItemThreadPerfHarness: XCTestCase {
                            draft: ItemReplyDraft(get: { harness.draft }, set: { harness.draft = $0 }),
                            image: { harness.images[$0.blobRef] },
                            onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-                           onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {})
+                           onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in })
         }
         var body: some View {
             if ItemThreadPerfHarness.hostKind == "split" {

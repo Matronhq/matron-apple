@@ -525,10 +525,9 @@ struct MacItemDetailHost: View {
         return MacItemHeaderProps(
             itemID: item.id, publisher: ObjectIdentifier(viewModel),
             isOpen: item.state == .open, resolutions: viewModel.availableResolutions,
-            isBusy: viewModel.isBusy, canReopen: !item.isConsentAsk,
+            isBusy: viewModel.isBusy,
             copyLink: trackerNumberLinks?.origin.url(for: item.num),
-            onClose: { r in Task { await viewModel.close(resolution: r, comment: nil) } },
-            onReopen: { Task { await viewModel.reopen() } })
+            onClose: { r in Task { await viewModel.close(resolution: r, comment: nil) } })
     }
     private var galleryPreviewBinding: Binding<GalleryPreview?> {
         Binding(get: { slot?.galleryPreview }, set: { slot?.galleryPreview = $0 })
@@ -585,7 +584,6 @@ struct MacItemDetailHost: View {
                         onAttach: { pickFiles { urls in Task { await viewModel.attachFiles(urls) } } },
                         onVoiceNote: { startVoiceNote() },
                         onClose: { r in Task { await viewModel.close(resolution: r, comment: nil) } },
-                        onReopen: { Task { await viewModel.reopen() } },
                         startsAtBottom: slot.startsAtBottom,
                         // Both follow the live position (Bugbot, PR #198): a
                         // width-crossing rebuild remounts this host for the

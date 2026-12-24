@@ -35,7 +35,7 @@ final class MacItemPiecesTests: XCTestCase {
     static func detail(_ model: ItemDetailView.Model) -> ItemDetailView {
         ItemDetailView(model: model, draft: ItemReplyDraft(get: { "" }, set: { _ in }), image: { _ in nil },
                        onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-                       onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {})
+                       onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in })
     }
 }
 #endif

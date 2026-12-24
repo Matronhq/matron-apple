@@ -5,7 +5,7 @@ import MatronModels
 
 /// Full detail surface for a single tracker item: header, body, item-level
 /// attachments, the comment thread (including in-flight pending comments),
-/// the close/reopen action bar, and the reply composer. A pure leaf view —
+/// the resolve menu, and the reply composer. A pure leaf view —
 /// the host view model supplies everything through `Model` and the closure
 /// bag, and this view never touches Journal/ViewModels directly (DesignSystem
 /// may only depend on Models/Events/Search).
@@ -136,7 +136,6 @@ public struct ItemDetailView: View {
     let onAttach: () -> Void
     let onVoiceNote: () -> Void
     let onClose: (ItemResolution) -> Void
-    let onReopen: () -> Void
     /// Reference instant for relative comment-date captions ("5 min ago").
     /// Defaulted to `Date()` so existing/host call sites stay source-compatible;
     /// snapshot tests pass a fixed instant so the thread renders deterministically.
@@ -303,7 +302,7 @@ public struct ItemDetailView: View {
     @State fileprivate var cardSelection = MessageSelectionController()
     /// The host has no header of its own over the thread (the Mac Decisions
     /// page): the thread runs up under the window's clear title bar, and
-    /// the host draws the resolve/reopen menu there instead of the pinned
+    /// the host draws the resolve menu there instead of the pinned
     /// ⋯ row.
     @Environment(\.itemDetailFillsTitleBar) private var fillsTitleBar
     @Environment(\.trackerNumberLinks) private var trackerNumberLinks
@@ -321,7 +320,7 @@ public struct ItemDetailView: View {
                 expired: @escaping (TrackerAttachment) -> Bool = { $0.isExpired && !$0.hasKeptPreview },
                 onOpenAttachment: @escaping (TrackerAttachment) -> Void, onOpenLink: @escaping (URL) -> Void,
                 onOpenConversation: @escaping (String) -> Void, onSubmit: @escaping () -> Void, onAttach: @escaping () -> Void,
-                onVoiceNote: @escaping () -> Void, onClose: @escaping (ItemResolution) -> Void, onReopen: @escaping () -> Void,
+                onVoiceNote: @escaping () -> Void, onClose: @escaping (ItemResolution) -> Void,
                 now: Date = Date(), startsAtBottom: Bool = false, onBottomVisibilityChange: ((Bool) -> Void)? = nil,
                 onAnswerSpawn: ((Bool) -> Void)? = nil, onOpenRoom: ((String) -> Void)? = nil,
                 onAction: ((String) -> Void)? = nil, onRemoveAttachment: @escaping (UUID) -> Void = { _ in },
@@ -336,7 +335,7 @@ public struct ItemDetailView: View {
         self.init(model: model, draft: ItemReplyDraft(draft), image: image, animation: animation, expired: expired,
                   onOpenAttachment: onOpenAttachment,
                   onOpenLink: onOpenLink, onOpenConversation: onOpenConversation, onSubmit: onSubmit, onAttach: onAttach,
-                  onVoiceNote: onVoiceNote, onClose: onClose, onReopen: onReopen, now: now, startsAtBottom: startsAtBottom,
+                  onVoiceNote: onVoiceNote, onClose: onClose, now: now, startsAtBottom: startsAtBottom,
                   onBottomVisibilityChange: onBottomVisibilityChange, onAnswerSpawn: onAnswerSpawn, onOpenRoom: onOpenRoom,
                   onAction: onAction, onRemoveAttachment: onRemoveAttachment, replyDelivery: replyDelivery,
                   onCommentAction: onCommentAction, onOpenMission: onOpenMission,
@@ -350,7 +349,7 @@ public struct ItemDetailView: View {
                 expired: @escaping (TrackerAttachment) -> Bool = { $0.isExpired && !$0.hasKeptPreview },
                 onOpenAttachment: @escaping (TrackerAttachment) -> Void, onOpenLink: @escaping (URL) -> Void,
                 onOpenConversation: @escaping (String) -> Void, onSubmit: @escaping () -> Void, onAttach: @escaping () -> Void,
-                onVoiceNote: @escaping () -> Void, onClose: @escaping (ItemResolution) -> Void, onReopen: @escaping () -> Void,
+                onVoiceNote: @escaping () -> Void, onClose: @escaping (ItemResolution) -> Void,
                 now: Date = Date(), startsAtBottom: Bool = false, onBottomVisibilityChange: ((Bool) -> Void)? = nil,
                 onAnswerSpawn: ((Bool) -> Void)? = nil, onOpenRoom: ((String) -> Void)? = nil,
                 onAction: ((String) -> Void)? = nil, onRemoveAttachment: @escaping (UUID) -> Void = { _ in },
@@ -370,7 +369,7 @@ public struct ItemDetailView: View {
         self.expired = expired
         self.onOpenAttachment = onOpenAttachment
         self.onOpenLink = onOpenLink; self.onOpenConversation = onOpenConversation; self.onSubmit = onSubmit
-        self.onAttach = onAttach; self.onVoiceNote = onVoiceNote; self.onClose = onClose; self.onReopen = onReopen
+        self.onAttach = onAttach; self.onVoiceNote = onVoiceNote; self.onClose = onClose
         self.now = now; self.startsAtBottom = startsAtBottom; self.onBottomVisibilityChange = onBottomVisibilityChange
         self.onAnswerSpawn = onAnswerSpawn; self.onOpenRoom = onOpenRoom; self.onAction = onAction
         self.onRemoveAttachment = onRemoveAttachment
@@ -439,14 +438,14 @@ public struct ItemDetailView: View {
     public func reportBottomVisibility(_ atBottom: Bool) { onBottomVisibilityChange?(atBottom) }
 
     #if os(macOS)
-    /// The pinned resolve/reopen row over the thread, for a host that draws
+    /// The pinned resolve row over the thread, for a host that draws
     /// the thread itself. The Decisions page draws the control in its
     /// title bar instead (`itemDetailFillsTitleBar`).
     public func resolveControlRow(copyLink: URL? = nil) -> some View {
         HStack {
             Spacer()
-            ItemResolveControl(isOpen: item.state == .open, resolutions: model.availableResolutions, isBusy: model.isBusy, canReopen: !item.isConsentAsk,
-                               copyLink: copyLink, onClose: onClose, onReopen: onReopen)
+            ItemResolveControl(isOpen: item.state == .open, resolutions: model.availableResolutions, isBusy: model.isBusy,
+                               copyLink: copyLink, onClose: onClose)
                 .menuStyle(.borderlessButton).fixedSize()
         }
         .padding(.horizontal, 12).padding(.top, 8)
@@ -528,7 +527,7 @@ public struct ItemDetailView: View {
         VStack(spacing: 0) {
             #if os(macOS)
             // The Mac pane has no navigation bar of its own to host the
-            // resolve/reopen menu (its pushes share the window toolbar),
+            // resolve menu (its pushes share the window toolbar),
             // so a slim pinned row above the thread stands in — pinned,
             // not in the scrolling header, so it stays reachable after
             // reading to the tail (Bugbot). The iOS host puts the same

@@ -29,7 +29,7 @@ final class RecommendedActionMacRenderHarness: XCTestCase {
                          isBusy: false, loadedCommentCount: comments.count, actions: item.actions),
             draft: .constant(""), image: { _ in nil },
             onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-            onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {},
+            onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
             now: t0.addingTimeInterval(600), onAction: { _ in }, onCommentAction: { _, _ in })
             .frame(width: 640, height: 480)
     }

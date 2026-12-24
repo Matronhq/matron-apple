@@ -3,7 +3,7 @@ import MatronModels
 import MatronDesignSystem
 
 /// What the window's title-bar strip shows for the item open on the
-/// Decisions page: only its ⋯ menu (resolve or reopen, and Copy link), at the trailing edge. The
+/// Decisions page: only its ⋯ menu (resolve, and Copy link), at the trailing edge. The
 /// page has no header over the thread (no chat column publishes one), so the
 /// bar is clear there and the thread runs up under it
 /// (`itemDetailFillsTitleBar`); the menu is the one control it keeps, where
@@ -20,16 +20,14 @@ struct MacItemHeaderProps: Equatable {
     let isOpen: Bool
     let resolutions: [ItemResolution]
     let isBusy: Bool
-    let canReopen: Bool
     /// The item's shareable link, for the menu's Copy link.
     let copyLink: URL?
     let onClose: (ItemResolution) -> Void
-    let onReopen: () -> Void
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.itemID == rhs.itemID && lhs.publisher == rhs.publisher
             && lhs.isOpen == rhs.isOpen && lhs.resolutions == rhs.resolutions
-            && lhs.isBusy == rhs.isBusy && lhs.canReopen == rhs.canReopen
+            && lhs.isBusy == rhs.isBusy
             && lhs.copyLink == rhs.copyLink
     }
 }
@@ -59,9 +57,9 @@ struct MacItemHeaderBar: View {
         HStack {
             Spacer()
             if ItemResolveControl.hasActions(isOpen: props.isOpen, resolutions: props.resolutions,
-                                             canReopen: props.canReopen, copyLink: props.copyLink) {
+                                             copyLink: props.copyLink) {
                 ItemResolveControl(isOpen: props.isOpen, resolutions: props.resolutions, isBusy: props.isBusy,
-                                   canReopen: props.canReopen, copyLink: props.copyLink, onClose: props.onClose, onReopen: props.onReopen)
+                                   copyLink: props.copyLink, onClose: props.onClose)
                     .font(.system(size: 15))
                     .menuStyle(.borderlessButton)
                     .menuIndicator(.hidden)

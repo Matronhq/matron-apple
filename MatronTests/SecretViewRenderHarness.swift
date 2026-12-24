@@ -73,7 +73,7 @@ final class SecretViewRenderHarness: XCTestCase {
                          actions: item.actions),
             draft: .constant(""), image: { _ in nil },
             onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-            onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {},
+            onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
             now: t0.addingTimeInterval(120), onAction: { _ in }, onViewSecret: onViewSecret)
         return NavigationStack {
             ItemNativeThreadView(detail: detail)

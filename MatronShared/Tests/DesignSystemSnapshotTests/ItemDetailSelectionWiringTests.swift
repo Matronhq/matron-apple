@@ -34,7 +34,7 @@ final class ItemDetailSelectionWiringTests: XCTestCase {
         var body: some View {
             ItemDetailView(model: model, draft: .constant(""), image: { _ in nil },
                            onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
-                           onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in }, onReopen: {})
+                           onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in })
                 .environment(outer)
                 .frame(width: 420, height: 640)
         }
