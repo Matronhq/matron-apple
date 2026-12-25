@@ -41,13 +41,13 @@ public struct BoxChip: View {
     /// How far `textTint` pulls each hue toward black (light) / white
     /// (dark). At these fractions every palette entry clears WCAG AA
     /// (4.5:1) over the `fillAlpha` fill in both schemes — dark indigo is
-    /// the closest call at ≈4.6:1, saved by the dark system variants being
+    /// the closest call at ≈4.7:1 on the dark card, saved by the dark system variants being
     /// lighter than the light hues (Android, whose palette keeps the light
     /// values in dark theme, had to deepen its indigo to 0.35 —
     /// matron-android#38). The full measured table is pinned by
     /// `BoxChipTests.testTextTintClearsWCAG_AA_overChipFillForEveryPaletteEntry`.
     static let lightTextMixFraction: Double = 0.35
-    static let darkTextMixFraction: Double = 0.3
+    static let darkTextMixFraction: Double = 0.4
 
     /// The raw system hues are accent colours tuned for white text ON them,
     /// not for being text — teal/cyan/mint captions on the pale fill land

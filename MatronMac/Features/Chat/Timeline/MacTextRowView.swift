@@ -91,6 +91,9 @@ final class MacTextRowView: NSTableCellView {
         body.router.openPageLink = linkRouting.openPageLink
         body.router.trackerNumberLinks = linkRouting.trackerNumberLinks
         bubble.isOwn = content.isOwn
+        // The own bubble's blue leaves the secondary ink under 4.5:1 in
+        // dark: its time takes the own-bubble ink, as in SwiftUI.
+        timeLabel.textColor = content.isOwn ? .matronTextSecondaryOnOwnBubble : .matronTextSecondary
         timeLabel.stringValue = render.timestampText
 
         let layout = render.layout

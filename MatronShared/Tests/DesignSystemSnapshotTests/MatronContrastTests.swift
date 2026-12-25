@@ -17,9 +17,22 @@ final class MatronContrastTests: XCTestCase {
                        RGB(196, 245, 251)] {
             XCTAssertGreaterThanOrEqual(MatronContrast.ratio(light, ground), 4.5, "light on \(ground)")
         }
-        let dark = RGB(163, 158, 149)
-        for ground in [RGB(43, 42, 39), RGB(49, 47, 45), RGB(29, 27, 24), RGB(38, 36, 33), RGB(18, 58, 65)] {
+        // The soft dark palette's secondary label, on the Mac's sidebar
+        // material and on the page, card and raised surfaces.
+        let dark = RGB(165, 163, 168)
+        for ground in [RGB(43, 42, 39), RGB(49, 47, 45), RGB(34, 35, 39), RGB(46, 47, 54), RGB(58, 58, 66)] {
             XCTAssertGreaterThanOrEqual(MatronContrast.ratio(dark, ground), 4.5, "dark on \(ground)")
+        }
+        // In the user's own bubble the secondary ink is a step lighter.
+        XCTAssertGreaterThanOrEqual(MatronContrast.ratio(RGB(176, 174, 179), RGB(41, 66, 82)), 4.5)
+    }
+
+    /// An answer chip's accent text on its hover wash (18% accent) over
+    /// the card, light and dark.
+    func test_answerChipText_reads_onItsHoverWash() {
+        for (accent, card) in [(RGB(11, 110, 125), RGB(255, 255, 255)), (RGB(134, 189, 226), RGB(46, 47, 54))] {
+            let wash = card.mixed(with: accent, 0.18)
+            XCTAssertGreaterThanOrEqual(MatronContrast.ratio(accent, wash), 4.5, "\(accent) on \(wash)")
         }
     }
 
