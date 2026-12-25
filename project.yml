@@ -100,8 +100,11 @@ targets:
           - CFBundleURLName: chat.matron.app.link
             CFBundleURLSchemes:
               - matron
+        # The launch screen: the Matron logo, one colour, centred on the
+        # app's background (both follow light and dark mode).
         UILaunchScreen:
-          UIColorName: ""
+          UIColorName: LaunchBackground
+          UIImageName: LaunchLogo
         UIApplicationSupportsMultipleScenes: false
         # CarPlay (voice-based conversation): the car's display is a scene
         # of its own, declared here the way CarPlay expects. Only that
