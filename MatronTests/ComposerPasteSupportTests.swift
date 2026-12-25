@@ -78,6 +78,47 @@ final class ComposerPasteSupportTests: XCTestCase {
         XCTAssertTrue(ComposerPasteSupport.pasteTarget(near: probe, for: owner) === field)
     }
 
+    /// A one-line field (the search field of the list an item was opened
+    /// from) is in the window before the composer's own field has mounted.
+    /// The walk passes over it, as it does over text that is only read.
+    @MainActor
+    func test_pasteTarget_passesOverAOneLineField() {
+        let root = UIView()
+        let search = UISearchBar()
+        root.addSubview(search)
+        let probe = UIView()
+        root.addSubview(probe)
+        let owner = ComposerPasteSupport.Coordinator(viewModel: makeViewModel())
+
+        XCTAssertNil(ComposerPasteSupport.pasteTarget(near: probe, for: owner))
+
+        let field = UITextView()
+        root.addSubview(field)
+        XCTAssertTrue(ComposerPasteSupport.pasteTarget(near: probe, for: owner) === field)
+    }
+
+    /// The walk stays on the composer's own page: a field on the page
+    /// underneath, in another view controller, is never reached.
+    @MainActor
+    func test_pasteTarget_staysInsideItsOwnViewController() {
+        let below = UIViewController()
+        let belowField = UITextView()
+        below.view.addSubview(belowField)
+        let page = UIViewController()
+        let probe = UIView()
+        page.view.addSubview(probe)
+        let container = UIView()
+        container.addSubview(below.view)
+        container.addSubview(page.view)
+        let owner = ComposerPasteSupport.Coordinator(viewModel: makeViewModel())
+
+        XCTAssertNil(ComposerPasteSupport.pasteTarget(near: probe, for: owner))
+
+        let field = UITextView()
+        page.view.addSubview(field)
+        XCTAssertTrue(ComposerPasteSupport.pasteTarget(near: probe, for: owner) === field)
+    }
+
     /// Assumption 2: widening the field's paste configuration adds image and
     /// file support WITHOUT dropping the text types the field registered for
     /// itself — replacing the configuration outright would break ordinary
