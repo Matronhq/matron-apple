@@ -2,6 +2,7 @@ import SwiftUI
 import MatronModels
 import MatronDesignSystem
 import MatronJournal
+import MatronViewModels
 
 /// Top-level Mac navigation entries (app shell, spec §5), top to bottom.
 /// The Coordinator is an entry here (its own page, ⌘1) —
@@ -82,6 +83,8 @@ struct MacNavColumn: View {
     var successorHints: [String: String] = [:]
     /// A pin entry's menu.
     var onPinAction: ((MacPinAction) -> Void)? = nil
+    /// Each pin's Mark as Read / Mark as Unread item, by conversation id.
+    var readToggles: [String: ChatReadToggle] = [:]
     /// Opens the window's Search page in the main column (Go ▸ Search…,
     /// ⌘K or ⌘J). The entry sits at the foot of the column — the one part
     /// of the sidebar every page shows; `nil` draws none.
@@ -250,7 +253,8 @@ struct MacNavColumn: View {
         .help(hint.map { "\(pin.label) — \($0)" } ?? (pin.missing ? "\(pin.label) — conversation gone" : pin.label))
         .contextMenu {
             if let onPinAction {
-                MacPinMenu(pin: pin, successorHint: hint, onAction: onPinAction)
+                MacPinMenu(pin: pin, successorHint: hint, readToggle: readToggles[pin.convoID],
+                           onAction: onPinAction)
             }
         }
         .accessibilityLabel(Self.accessibilityLabel(pin.label, needsYou: needs, count: count,

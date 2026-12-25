@@ -4,6 +4,7 @@ import MatronChat
 import MatronJournal
 import MatronModels
 @testable import MatronMac
+import MatronViewModels
 
 /// Pinned desk chats on the Mac (journal "Pinned desk chats"): nav-column
 /// entries under the Coordinator, each a full-width page on its own view
@@ -128,7 +129,8 @@ final class MacPinnedDesksNavTests: XCTestCase {
     func testAHeaderRequestNamesItsConversation() {
         let pin = ConvoPin(convoID: "d", label: "D")
         let actions: [MacPinAction] = [.edit(pin), .move(convoID: "d"), .unpin(convoID: "d"),
-                                       .moveToSuccessor(convoID: "d", successorID: "s"), .dismissSuccessor(convoID: "d")]
+                                       .moveToSuccessor(convoID: "d", successorID: "s"), .dismissSuccessor(convoID: "d"),
+                                       .toggleRead(.markUnread(["d"]))]
         for action in actions {
             let note = Notification(name: MacPinRequest.name, userInfo: [MacPinRequest.actionKey: action])
             XCTAssertEqual(MacPinRequest.convoID(of: note), "d")

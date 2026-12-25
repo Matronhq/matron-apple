@@ -999,12 +999,48 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         try store.ownMessages(convoID: convoID, limit: limit)
     }
 
+    /// Always sent, also when the newest event is already read: a
+    /// conversation marked unread counts only because of its mark, and
+    /// the journal clears the mark on this `read_marker`.
     public func markAsRead() async throws {
-        guard let maxSeq = try store.maxSeq(convoID: convoID) else { return }
+        let marks = engine.unreadMarks
+        // A Mark as Unread chosen while the marker goes out stands, and is
+        // sent once the journal has the marker.
+        let read = await marks.readStarting([convoID])
+        // No stored events (a history not paged in yet): the row's own
+        // newest seq, so a marked conversation still gets its marker.
+        let maxSeq: Int64
+        do {
+            maxSeq = try store.maxSeq(convoID: convoID) ?? store.conversation(id: convoID)?.lastSeq ?? 0
+        } catch {
+            await marks.readSettled(read)
+            throw error
+        }
+        guard maxSeq > 0 else {
+            // Nothing to read up to (a conversation with no event yet): a
+            // mark comes off with `POST /unread-marks` instead.
+            await marks.clearWithoutMarker([convoID], since: read)
+            await marks.readSettled(read)
+            return
+        }
         do {
             try await engine.sendOp(.readMarker(convoID: convoID, upToSeq: maxSeq))
+            await marks.noteRead([convoID], upTo: [convoID: maxSeq], since: read)
         } catch JournalSyncError.offline {
             // Best-effort; the next markAsRead after reconnect converges devices.
+            await marks.readSettled(read)
+            return
+        } catch {
+            await marks.readSettled(read)
+            throw error
+        }
+        // Settled once the journal has the marker, in the background so
+        // opening the chat is not held up: a choice made until then, also
+        // after this returns, waits for it.
+        let engine = engine
+        Task {
+            await engine.awaitSentOps()
+            await marks.readSettled(read)
         }
     }
 }

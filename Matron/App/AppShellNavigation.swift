@@ -652,11 +652,15 @@ final class AppShellNavigation {
     /// `startedOnTrailingRowSwipe`: the drag began on a list row whose
     /// trailing swipe action (swipe left to archive) owns a leftward drag.
     /// That drag moves only the row; a rightward one still switches tabs.
+    /// `startedOnLeadingRowSwipe` is the mirror: a row whose leading swipe
+    /// (swipe right to mark read or unread) owns a rightward drag.
     @discardableResult
-    func swipeRoot(translation: CGSize, startedOnTrailingRowSwipe: Bool = false) -> Bool {
+    func swipeRoot(translation: CGSize, startedOnTrailingRowSwipe: Bool = false,
+                   startedOnLeadingRowSwipe: Bool = false) -> Bool {
         let tabs = Self.swipeTabs(missionsSupported: missionsSupported)
         guard isAtRoot, abs(translation.width) > 80,
               !(startedOnTrailingRowSwipe && translation.width < 0),
+              !(startedOnLeadingRowSwipe && translation.width > 0),
               abs(translation.width) > abs(translation.height),
               let index = tabs.firstIndex(of: tab) else { return false }
         let next = translation.width < 0 ? index + 1 : index - 1

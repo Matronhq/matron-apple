@@ -133,7 +133,7 @@ extension JournalStore {
         let conversations = try conversations(now: now).map { record in
             QueueConversation(id: record.id, title: record.title,
                               boxName: record.agentDeviceID.flatMap { names[$0] },
-                              unreadCount: record.unreadCount, sessionState: record.sessionState,
+                              unreadCount: record.displayUnreadCount, sessionState: record.sessionState,
                               lastActivity: record.lastActivityTS.map { Date(timeIntervalSince1970: Double($0) / 1000) },
                               muted: record.muted)
         }

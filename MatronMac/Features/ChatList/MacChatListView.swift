@@ -916,6 +916,7 @@ struct MacChatListView: View {
         switch action {
         case .edit(let pin): pinEditTarget = .edit(pin)
         case .move(let convoID): movingPinID = convoID
+        case .toggleRead(let toggle): runChatAction { await toggle.perform(on: $0) }
         default:
             guard let pinsStore else { return }
             Task { @MainActor in

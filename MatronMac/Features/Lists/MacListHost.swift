@@ -82,6 +82,9 @@ protocol MacListRows: AnyObject {
     /// selection when the clicked row is in it, in table order. Never
     /// called for a click on empty space or on a header.
     func menuItems(for ids: [Row.ID]) -> [NSMenuItem]
+    /// The same menu, given the rows themselves, for items that depend on
+    /// what the rows show. Default: `menuItems(for:)` with their ids.
+    func menuItems(forRows rows: [Row]) -> [NSMenuItem]
     /// Return, Enter or a double-click, with the selection (or the
     /// double-clicked row) in table order; and a single click on a row
     /// when `activatesOnClick`.
@@ -128,6 +131,7 @@ extension MacListRows {
     var sectionSpacing: CGFloat { 0 }
     var sectionHeaderHasSeparator: Bool { false }
     func menuItems(for ids: [Row.ID]) -> [NSMenuItem] { [] }
+    func menuItems(forRows rows: [Row]) -> [NSMenuItem] { menuItems(for: rows.map(\.id)) }
     var activatesOnClick: Bool { false }
     var draggedTypes: [NSPasteboard.PasteboardType] { [] }
     func pasteboardWriter(for row: Row) -> NSPasteboardWriting? { nil }
@@ -1076,7 +1080,7 @@ final class MacListHost<Rows: MacListRows>: NSViewController, NSTableViewDataSou
         menu.removeAllItems()
         let targets = menuTargets(forClickedRow: tableView.clickedRow)
         guard !targets.isEmpty else { return }
-        for item in rows.menuItems(for: targets) {
+        for item in rows.menuItems(forRows: targets.compactMap { row(for: $0) }) {
             item.menu?.removeItem(item)
             menu.addItem(item)
         }

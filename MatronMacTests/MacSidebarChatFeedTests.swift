@@ -274,5 +274,9 @@ final class SidebarFakeChatService: ChatService, @unchecked Sendable {
     func children(of parentConvoID: String) -> AsyncStream<[SubChatSummary]> { AsyncStream { $0.finish() } }
     func forceSnapshot() async throws {}
     func setArchived(_ roomIDs: [String], archived: Bool) async { lock.withLock { _archived.append(roomIDs) } }
+
+    private var _markedUnread: [[String]] = []
+    var markedUnread: [[String]] { lock.withLock { _markedUnread } }
+    func markUnread(_ roomIDs: [String]) async { lock.withLock { _markedUnread.append(roomIDs) } }
 }
 #endif

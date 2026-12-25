@@ -151,6 +151,10 @@ public struct ConversationRecord: Codable, FetchableRecord, PersistableRecord, E
     public var historyPurgedAt: Int64? = nil
     /// The journal's `system` mark (see `ConvoSummaryDTO.system`), or nil.
     public var system: String? = nil
+    /// The user marked the conversation unread (protocol "Marked unread"),
+    /// on this device or another. Kept apart from `unreadCount`, the
+    /// messages this mirror counts; `displayUnreadCount` joins the two.
+    public var markedUnread: Bool = false
 
     /// Whether this is an integration's feed: the journal's own read-only
     /// conversation an integration posts into. False with integration
@@ -159,6 +163,14 @@ public struct ConversationRecord: Codable, FetchableRecord, PersistableRecord, E
 
     /// Whether the conversation is archived.
     public var isArchived: Bool { archivedAt != nil }
+
+    /// The unread count the apps show, as the journal counts it: a marked
+    /// top-level conversation with no unread messages counts as 1, and one
+    /// with unread messages counts them as usual. A sub-chat's mark never
+    /// counts.
+    public var displayUnreadCount: Int {
+        markedUnread && parentConvoID == nil ? max(unreadCount, 1) : unreadCount
+    }
 
     /// Decoded `participants`. Empty for anything that is not a known
     /// multi-agent room (nil column, or a value that fails to decode).
@@ -207,6 +219,7 @@ public struct ConversationRecord: Codable, FetchableRecord, PersistableRecord, E
         case archivedAt = "archived_at"
         case historyPurgedAt = "history_purged_at"
         case system
+        case markedUnread = "marked_unread"
     }
 }
 
@@ -1146,6 +1159,15 @@ public final class JournalStore: @unchecked Sendable {
             try Self.addColumnIfMissing(db, table: "item", column: "recommended_reason", .text)
             try db.execute(sql: "DELETE FROM meta WHERE key = 'items_watermark_all' OR key LIKE 'items_watermark_convo_%'")
         }
+        // Marked unread (protocol "Marked unread"): the user's mark, synced
+        // through the journal's marks feed. Never null, so every row
+        // decodes without a mark.
+        migrator.registerMigration("conversation_marked_unread") { db in
+            guard try !db.columns(in: "conversation").contains(where: { $0.name == "marked_unread" }) else { return }
+            try db.alter(table: "conversation") { t in
+                t.add(column: "marked_unread", .boolean).notNull().defaults(to: false)
+            }
+        }
         return migrator
     }
 
@@ -1594,8 +1616,10 @@ public final class JournalStore: @unchecked Sendable {
                 archivedAt: c.archivedAt,
                 system: c.system
             )
-            try record.insert(db)
-            return record
+            var marked = record
+            try Self.takePendingUnreadMark(db, into: &marked)
+            try marked.insert(db)
+            return marked
         }
     }
 
@@ -1779,7 +1803,12 @@ public final class JournalStore: @unchecked Sendable {
                     convo.historyPurgedAt = nil
                 }
             }
-            if let original { try convo.updateChanges(db, from: original) } else { try convo.insert(db) }
+            if let original {
+                try convo.updateChanges(db, from: original)
+            } else {
+                try Self.takePendingUnreadMark(db, into: &convo)
+                try convo.insert(db)
+            }
             try Self.setCursor(db, event.seq)
             // Delivery confirmation for the offline outbox, in the SAME
             // transaction as the row insert: an own-text frame is a queued
@@ -1806,7 +1835,7 @@ public final class JournalStore: @unchecked Sendable {
     /// the silent ones (`JournalEventType.isSilent`). The payload column is
     /// a blob, which SQLite's JSON functions cannot read as text, so the
     /// few rows that mention the flag at all are decoded and checked here.
-    private static func recountUnread(_ db: Database, convoID: String, after seq: Int64, ownSender: String) throws -> Int {
+    static func recountUnread(_ db: Database, convoID: String, after seq: Int64, ownSender: String) throws -> Int {
         let placeholders = JournalEventType.messageTypes.map { _ in "?" }.joined(separator: ",")
         var arguments: [DatabaseValueConvertible] = [convoID, seq]
         arguments.append(contentsOf: Array(JournalEventType.messageTypes))
@@ -2229,12 +2258,14 @@ public final class JournalStore: @unchecked Sendable {
         try metrics.measureWrite("ensureConversation", on: db) { db in
             guard try ConversationRecord.fetchOne(db, key: id) == nil else { return }
             let ms = Int64(now.timeIntervalSince1970 * 1000)
-            try ConversationRecord(
+            var record = ConversationRecord(
                 id: id, title: title, sessionState: "running",
                 lastSeq: 0, snippet: "", createdAt: ms,
                 lastActivityTS: ms, muted: false, hidden: false,
                 readUpToSeq: 0, unreadCount: 0, parentConvoID: nil
-            ).insert(db)
+            )
+            try Self.takePendingUnreadMark(db, into: &record)
+            try record.insert(db)
         }
     }
 
@@ -2560,7 +2591,8 @@ public final class JournalStore: @unchecked Sendable {
     /// too large), and a mirror wipe must not eat the user's unsent
     /// messages OR unsent tracker comments/creates — both are refetched or
     /// replayed independently of the mirror, but the outbox rows are the
-    /// only record of what hasn't gone out yet. Sign-out calls
+    /// only record of what hasn't gone out yet. The unmarks owed to the
+    /// journal (`unmarkRetriesKey`) stay for the same reason. Sign-out calls
     /// `wipeOutbox()` separately for those.
     public func wipe() throws {
         try metrics.measureWrite("wipe", on: db) { db in
@@ -2568,7 +2600,10 @@ public final class JournalStore: @unchecked Sendable {
             // conversation, item, comment and event: every subscriber drops
             // its rows and reloads.
             self.changeFeed.markReset(.all)
-            try db.execute(sql: "DELETE FROM event; DELETE FROM conversation; DELETE FROM meta; DELETE FROM summary_entry;")
+            // The unmarks owed to the journal are unsent choices, like the
+            // outbox: they stay (`wipeOutbox()` clears them at sign-out).
+            try db.execute(sql: "DELETE FROM event; DELETE FROM conversation; DELETE FROM meta WHERE key NOT IN (?, ?); DELETE FROM summary_entry;",
+                           arguments: [Self.unmarkRetriesKey, Self.unmarkRetryEchoesKey])
             // Tracker cache (item/item_comment only — NOT item_outbox, see
             // the doc comment above): cleared inline, in the same
             // transaction, rather than via `wipeItems()` — that helper
@@ -2714,6 +2749,8 @@ public final class JournalStore: @unchecked Sendable {
     public func wipeOutbox() throws {
         try metrics.measureWrite("wipeOutbox", on: db) { db in
             try db.execute(sql: "DELETE FROM outbox; DELETE FROM item_outbox;")
+            try db.execute(sql: "DELETE FROM meta WHERE key IN (?, ?)",
+                           arguments: [Self.unmarkRetriesKey, Self.unmarkRetryEchoesKey])
         }
     }
 

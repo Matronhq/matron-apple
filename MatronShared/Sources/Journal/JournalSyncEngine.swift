@@ -68,6 +68,10 @@ public actor JournalSyncEngine {
     /// The user's archived conversations, kept in step with the journal
     /// (`hello_ok.archive`, `archive` frames, `POST /archive`).
     public nonisolated let archive: ArchiveSync
+    /// The user's marked-unread conversations, kept in step with the
+    /// journal (`hello_ok.unread_marks`, `unread_marks` frames,
+    /// `POST /unread-marks`).
+    public nonisolated let unreadMarks: UnreadMarksSync
     private let store: JournalStore
     private let connector: any WebSocketConnecting
     private var token: String
@@ -300,6 +304,7 @@ public actor JournalSyncEngine {
         backoffBaseSeconds: Double = 1.0, pingInterval: Duration = .seconds(60),
         startIntentWindow: Duration = .seconds(60),
         sendConfirmationTimeout: Duration = .seconds(60),
+        unreadMarksWriter: (any UnreadMarksWriting)? = nil,
         databasesSuspended: @escaping @Sendable () -> Bool = { false },
         credentialSignals: (@Sendable (CredentialSignal) -> Void)? = nil,
         syncScope: SyncScope = .everything,
@@ -316,6 +321,7 @@ public actor JournalSyncEngine {
         self.databasesSuspended = databasesSuspended
         self.api = api
         self.archive = ArchiveSync(store: store, writer: api)
+        self.unreadMarks = UnreadMarksSync(store: store, writer: unreadMarksWriter ?? api)
         self.store = store
         self.connector = connector
         self.token = token
@@ -624,6 +630,65 @@ public actor JournalSyncEngine {
     }
 
     // MARK: Public surface
+
+    /// Mark as Read from a list: a `read_marker` up to each conversation's
+    /// newest event, the same op opening a chat sends, after which the
+    /// journal also clears any unread mark. Sent even when the newest event
+    /// is already read, since a marked conversation's count comes only from
+    /// its mark. Each conversation sent drops its local mark at once
+    /// (`UnreadMarksSync.noteRead`). A conversation with no event yet has
+    /// no seq to send: its mark is taken off with `POST /unread-marks`
+    /// instead. Throws `offline` with no socket.
+    public func markRead(_ convoIDs: [String]) async throws {
+        // A Mark as Unread chosen while the markers go out stands, and is
+        // sent once the journal has them.
+        let read = await unreadMarks.readStarting(convoIDs)
+        var sent: [String: Int64] = [:]
+        var empty: [String] = []
+        var failure: Error?
+        for id in convoIDs {
+            do {
+                let lastSeq = try store.conversation(id: id)?.lastSeq ?? 0
+                let upTo = max(try store.maxSeq(convoID: id) ?? 0, lastSeq)
+                guard upTo > 0 else {
+                    empty.append(id)
+                    continue
+                }
+                try await sendOp(.readMarker(convoID: id, upToSeq: upTo))
+                sent[id] = upTo
+            } catch {
+                failure = error
+                break
+            }
+        }
+        await unreadMarks.noteRead(Array(sent.keys), upTo: sent, since: read)
+        // No event to mark read up to: take the mark off directly.
+        await unreadMarks.clearWithoutMarker(empty, since: read)
+        let marks = unreadMarks
+        if sent.isEmpty {
+            await marks.readSettled(read)
+        } else {
+            // In the background, so the caller is not held up: anything
+            // chosen for these conversations until the journal has the
+            // markers waits for them, also a choice made after this returns.
+            Task {
+                await self.awaitSentOps()
+                await marks.readSettled(read)
+            }
+        }
+        if let failure { throw failure }
+    }
+
+    /// Returns once the journal has handled what this socket sent so far:
+    /// one ping round-trip, whose pong the journal sends only after the
+    /// frames before it. No time limit, since a stalled journal may still
+    /// store them: it also returns when the ping fails or the connection
+    /// closes (a drop, or the watchdog replacing a dead socket), or at once
+    /// with no socket.
+    public func awaitSentOps() async {
+        guard let connection = liveConnection else { return }
+        await connection.awaitPong()
+    }
 
     public func sendOp(_ op: ClientOp) async throws {
         guard let connection = liveConnection else { throw JournalSyncError.offline }
@@ -2001,7 +2066,8 @@ public actor JournalSyncEngine {
                 do {
                     established = try await JournalConnection.establish(
                         connector: connector, wsURL: api.wsURL, token: helloToken, cursor: cursor,
-                        archiveSince: archive.helloArchiveSince(), sync: syncScope)
+                        archiveSince: archive.helloArchiveSince(), sync: syncScope,
+                        unreadMarksSince: unreadMarks.helloUnreadMarksSince())
                 } catch {
                     handshakingGenerations.remove(generation)
                     throw error
@@ -2033,6 +2099,9 @@ public actor JournalSyncEngine {
                 // Before the replay: a message the replay brings back is
                 // then judged against the archive as the journal has it.
                 await archive.applyHello(connection.archiveHello)
+                // Also before the replay: the replay's messages then count
+                // on top of the marks as the journal has them now.
+                await unreadMarks.applyHello(connection.unreadMarksHello)
                 // Stopped (and maybe restarted) while the hello was applied:
                 // `endSync()` already closed this socket, and the loop that
                 // owns the live one is another.
@@ -2355,6 +2424,8 @@ public actor JournalSyncEngine {
                         for c in pinsContinuations.values { c.yield(pins) }
                     case .archive(let delta):
                         await archive.apply(delta)
+                    case .unreadMarks(let delta):
+                        await unreadMarks.apply(delta)
                     case .sharedMission(let signal):
                         for c in sharedMissionContinuations.values { c.yield(signal) }
                     case .cursor(let seq):

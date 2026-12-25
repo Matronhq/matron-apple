@@ -33,8 +33,53 @@ final class FakeWebSocketConnection: WebSocketConnection, @unchecked Sendable {
         closed = true
         let pending = waiters
         waiters = []
+        let pings = pingsOutliveClose ? [] : heldPings
+        if !pingsOutliveClose { heldPings = [] }
         lock.unlock()
         pending.forEach { $0.resume(throwing: JournalConnectionError.socketClosed) }
+        pings.forEach { $0.resume(throwing: JournalConnectionError.socketClosed) }
+    }
+
+    private var pingsHeld = false
+    private var pingsOutliveClose = false
+    private var heldPings: [CheckedContinuation<Void, Error>] = []
+    private var _pingCount = 0
+    /// Pings asked for so far.
+    var pingCount: Int { lock.withLock { _pingCount } }
+
+    /// From now on a ping waits for `releasePings()` (or the socket
+    /// closing) before its pong: the journal still busy with what came
+    /// before it. `evenAfterClose`: closing does not end the wait either,
+    /// as a transport whose pong handler never fires.
+    func holdPings(evenAfterClose: Bool = false) {
+        lock.withLock {
+            pingsHeld = true
+            pingsOutliveClose = evenAfterClose
+        }
+    }
+
+    func releasePings() {
+        let waiting = lock.withLock { () -> [CheckedContinuation<Void, Error>] in
+            pingsHeld = false
+            defer { heldPings = [] }
+            return heldPings
+        }
+        waiting.forEach { $0.resume() }
+    }
+
+    private func heldPing() async throws {
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            lock.lock()
+            _pingCount += 1
+            if pingsHeld, !closed || pingsOutliveClose {
+                heldPings.append(continuation)
+                lock.unlock()
+            } else {
+                let closed = closed && pingsHeld
+                lock.unlock()
+                if closed { continuation.resume(throwing: JournalConnectionError.socketClosed) } else { continuation.resume() }
+            }
+        }
     }
 
     private var holdAfter: Int?
@@ -95,6 +140,7 @@ final class FakeWebSocketConnection: WebSocketConnection, @unchecked Sendable {
 
     func ping() async throws {
         if let pingError { throw pingError }
+        try await heldPing()
         if pingHangs {
             // A black-holed socket: the pong never comes, until it closes.
             while !isClosed { try await Task.sleep(for: .milliseconds(10)) }

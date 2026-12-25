@@ -115,6 +115,9 @@ struct MacSidebarAppKitList: View {
                 let list = ids.sorted()
                 runChatAction { (chat: ChatService) in await chat.setArchived(list, archived: true) }
             },
+            toggleRead: { toggle in
+                runChatAction { (chat: ChatService) in await toggle.perform(on: chat) }
+            },
             pin: onPin,
             notifyStore: notifyStore)
     }

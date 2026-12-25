@@ -37,6 +37,9 @@ struct MacNavColumnHost: View {
                      pins: pins,
                      successorHints: successorHints,
                      onPinAction: onPinAction,
+                     readToggles: pins.reduce(into: [:]) { toggles, pin in
+                         toggles[pin.convoID] = ChatReadToggle.forPin(pin, summary: chats.pinnedSummaries[pin.convoID])
+                     },
                      onSearch: onSearch,
                      searchShown: searchShown)
     }
