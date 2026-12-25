@@ -248,6 +248,27 @@ final class ApprovalCenterTests: XCTestCase {
         XCTAssertTrue(center.locksCoordinatorSettings, "this device's key was removed")
     }
 
+    /// A key set up here whose follow-up read fails leaves the lock on with
+    /// a load error (Settings then offers Try again); the next good read
+    /// clears both.
+    func test_coordinatorSettingsLock_staleAfterAFailedRead_clearsOnTheNextGoodOne() async throws {
+        await api.set(keys: [ApprovalKeyDTO(keyID: "aa", name: "alice's Mac", deviceID: 8)])
+        await center.refresh()
+        XCTAssertTrue(center.locksCoordinatorSettings)
+
+        let stored = try await giveDeviceAKey()
+        await api.failNextRead()
+        await center.refresh()
+        XCTAssertTrue(center.locksCoordinatorSettings, "the failed read left the old answer")
+        XCTAssertNotNil(center.loadError, "Settings offers Try again")
+
+        await center.refresh()
+        XCTAssertEqual(center.status, .ready)
+        XCTAssertFalse(center.locksCoordinatorSettings, "Try again read the new key")
+        XCTAssertNil(center.loadError)
+        XCTAssertEqual(stored.keyID, center.deviceKeyID)
+    }
+
     func test_coordinatorSettingsLock_notWhileTheKeyOnlyNeedsReattaching() async throws {
         try await giveDeviceAKey(attachedTo: 9)
         await center.refresh()

@@ -69,6 +69,11 @@ struct MacCoordinatorSettingRow: View {
                 save(id)
             }
         }
+        // A chooser opened before the keys were read closes when they turn
+        // out to lock the setting: a pick there could only fail.
+        .onChange(of: locked) { _, locked in
+            if locked { showingChooser = false }
+        }
         .alert("Coordinator", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
             Button("OK") { saveError = nil }
         } message: {
@@ -78,7 +83,8 @@ struct MacCoordinatorSettingRow: View {
 
     /// The approval switches under the picker (`CoordinatorApprovalSwitches`).
     private var consentToggle: some View {
-        CoordinatorApprovalSwitches(consent: consent, userSettings: userSettings, locked: locked)
+        CoordinatorApprovalSwitches(consent: consent, userSettings: userSettings, locked: locked,
+                                    keysUnread: approvals.loadError != nil, retry: { await approvals.refresh() })
     }
 
     private var userSettings: UserSettingsStore { deps.userSettings(for: session) }

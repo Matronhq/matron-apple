@@ -32,7 +32,8 @@ final class MacCoordinatorApprovalRenderHarness: XCTestCase {
                         Button("Clear", role: .destructive) {}
                     }
                     .disabled(shot.locked)
-                    CoordinatorApprovalSwitches(consent: consent, userSettings: settings, locked: shot.locked)
+                    CoordinatorApprovalSwitches(consent: consent, userSettings: settings, locked: shot.locked,
+                                                    keysUnread: shot.keysUnread)
                     LabeledContent("Routines") { Button("Routines…") {} }
                 }
             }

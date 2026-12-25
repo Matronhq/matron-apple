@@ -17,10 +17,14 @@ import MatronViewModels
 /// why: the account's approval key protects them and this device can't
 /// sign with it (`ApprovalCenter.locksCoordinatorSettings`), as the web
 /// does. The auto-approve switch is not signed, so it keeps its own rule.
+/// When the last read of the keys failed (`keysUnread`), the lock may be
+/// stale, so a Try again button beside the line reads them again (`retry`).
 struct CoordinatorApprovalSwitches: View {
     let consent: CoordinatorConsentStore
     let userSettings: UserSettingsStore
     var locked = false
+    var keysUnread = false
+    var retry: () async -> Void = {}
 
     static let transfersTitle = "Let the Coordinator approve file transfers"
     static let transfersHelp = "Files it had another session send. Flagged files, user-only boxes and its own sends stay yours."
@@ -63,6 +67,10 @@ struct CoordinatorApprovalSwitches: View {
                 .font(.caption)
                 .foregroundStyle(.matronSecondary)
                 .accessibilityIdentifier("settings.coordinatorLocked")
+            if keysUnread {
+                Button("Try again") { Task { await retry() } }
+                    .accessibilityIdentifier("settings.coordinatorRetry")
+            }
         }
     }
 }
