@@ -118,6 +118,12 @@ public final class ApprovalCenter {
     /// Whether this device can sign right now (after an attach, if needed).
     public var canSign: Bool { status == .ready || status == .needsAttach }
 
+    /// Whether Settings greys out the Coordinator's settings (its chat and
+    /// its approval switches): the account's approval key protects them,
+    /// and this device can't sign with it, so a change could only fail.
+    /// False until the keys have been read.
+    public var locksCoordinatorSettings: Bool { accountHasKey && !canSign }
+
     // MARK: Reading
 
     /// Reads the account's keys. Called at launch, after sign-in, when the

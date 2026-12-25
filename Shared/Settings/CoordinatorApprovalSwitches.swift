@@ -12,18 +12,27 @@ import MatronViewModels
 /// `transfer_consent`): on, the Coordinator may approve files it had
 /// another session send. It stands on its own, as on the web. Each is
 /// hidden until the journal answers, and on a journal without it.
+///
+/// `locked` greys out the two Coordinator switches, with a line saying
+/// why: the account's approval key protects them and this device can't
+/// sign with it (`ApprovalCenter.locksCoordinatorSettings`), as the web
+/// does. The auto-approve switch is not signed, so it keeps its own rule.
 struct CoordinatorApprovalSwitches: View {
     let consent: CoordinatorConsentStore
     let userSettings: UserSettingsStore
+    var locked = false
 
     static let transfersTitle = "Let the Coordinator approve file transfers"
     static let transfersHelp = "Files it had another session send. Flagged files, user-only boxes and its own sends stay yours."
+    static let lockedNote = "Your account's approval key protects the Coordinator settings, and this device can't "
+        + "approve with it. Change them on a device that can, or see Approval keys."
 
     var body: some View {
         if let enabled = consent.isEnabled {
             Toggle("Let the Coordinator approve chats and spawns", isOn: Binding(
                 get: { enabled },
                 set: { value in Task { await consent.set(value) } }))
+                .disabled(locked)
             if let message = consent.errorMessage {
                 Text(message).font(.caption).foregroundStyle(.red)
             }
@@ -44,9 +53,16 @@ struct CoordinatorApprovalSwitches: View {
                 Text(Self.transfersTitle)
                 Text(Self.transfersHelp)
             }
+            .disabled(locked)
             if let message = consent.transfersErrorMessage {
                 Text(message).font(.caption).foregroundStyle(.red)
             }
+        }
+        if locked {
+            Text(Self.lockedNote)
+                .font(.caption)
+                .foregroundStyle(.matronSecondary)
+                .accessibilityIdentifier("settings.coordinatorLocked")
         }
     }
 }

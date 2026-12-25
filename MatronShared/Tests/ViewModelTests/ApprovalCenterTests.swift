@@ -222,6 +222,39 @@ final class ApprovalCenterTests: XCTestCase {
         XCTAssertEqual(center.status, .noDeviceKey)
     }
 
+    // MARK: The Coordinator settings lock
+
+    func test_coordinatorSettingsLock_onlyWhenTheAccountHasAKeyThisDeviceCantSignWith() async throws {
+        XCTAssertFalse(center.locksCoordinatorSettings, "before the keys are read")
+
+        await center.refresh()
+        XCTAssertEqual(center.status, .noAccountKey)
+        XCTAssertFalse(center.locksCoordinatorSettings, "no key on the account: nothing to sign")
+
+        await api.set(keys: [ApprovalKeyDTO(keyID: "aa", name: "alice's Mac", deviceID: 8)])
+        await center.refresh()
+        XCTAssertEqual(center.status, .noDeviceKey)
+        XCTAssertTrue(center.locksCoordinatorSettings, "the account has a key and this device has none")
+
+        let stored = try await giveDeviceAKey()
+        await center.refresh()
+        XCTAssertEqual(center.status, .ready)
+        XCTAssertFalse(center.locksCoordinatorSettings, "this device can sign")
+
+        await api.set(keys: [ApprovalKeyDTO(keyID: stored.keyID, name: "alice's iPhone", deviceID: 3, revokedAt: now),
+                             ApprovalKeyDTO(keyID: "bb", name: "alice's Mac", deviceID: 8)])
+        await center.refresh()
+        XCTAssertEqual(center.status, .revoked)
+        XCTAssertTrue(center.locksCoordinatorSettings, "this device's key was removed")
+    }
+
+    func test_coordinatorSettingsLock_notWhileTheKeyOnlyNeedsReattaching() async throws {
+        try await giveDeviceAKey(attachedTo: 9)
+        await center.refresh()
+        XCTAssertEqual(center.status, .needsAttach)
+        XCTAssertFalse(center.locksCoordinatorSettings, "signing re-attaches the key first")
+    }
+
     func test_thisDevicesKeyWasRevoked_isAClearError() async throws {
         let stored = try await giveDeviceAKey()
         await api.set(keys: [ApprovalKeyDTO(keyID: stored.keyID, name: "alice's iPhone", deviceID: 3, revokedAt: now),

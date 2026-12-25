@@ -31,12 +31,13 @@ final class MacCoordinatorApprovalRenderHarness: XCTestCase {
                         Button("Change…") {}
                         Button("Clear", role: .destructive) {}
                     }
-                    CoordinatorApprovalSwitches(consent: consent, userSettings: settings)
+                    .disabled(shot.locked)
+                    CoordinatorApprovalSwitches(consent: consent, userSettings: settings, locked: shot.locked)
                     LabeledContent("Routines") { Button("Routines…") {} }
                 }
             }
             .formStyle(.grouped)
-            .frame(width: 620, height: 340)
+            .frame(width: 620, height: 400)
             for appearance in [NSAppearance.Name.aqua, .darkAqua] {
                 let host = MacSnapshotHost(page, appearance: appearance)
                 defer { host.close() }
