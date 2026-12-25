@@ -145,12 +145,27 @@ public extension Theme {
         }
 }
 
+#if DEBUG
+/// Counts of the work `Theme.matronItem` does for its tables. Tests read
+/// them to check that the tables are drawn by `ItemTableGrid` and that
+/// scrolling a thread works none of a table out again.
+public enum ItemTableWork {
+    /// How many times an `ItemTableGrid` has built its rows.
+    public static var gridsBuilt = 0
+    /// How many times a table cell has been measured or placed.
+    public static var cellLayoutPasses = 0
+}
+#endif
+
 /// A GFM table as a grid of `ItemTableCell`s, with no rules or backgrounds
 /// of its own: each cell draws its border and tint.
 struct ItemTableGrid: View {
     let table: ItemTable.Parsed
 
     var body: some View {
+        #if DEBUG
+        let _ = ItemTableWork.gridsBuilt += 1
+        #endif
         Grid(horizontalSpacing: Self.gap, verticalSpacing: Self.gap) {
             ForEach(table.cells.indices, id: \.self) { row in
                 GridRow {
@@ -381,12 +396,18 @@ public struct ItemTableCellWidth: Layout {
     public init(maxWidth: CGFloat) { self.maxWidth = maxWidth }
 
     public func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        #if DEBUG
+        ItemTableWork.cellLayoutPasses += 1
+        #endif
         guard let cell = subviews.first else { return .zero }
         let width = min(cell.sizeThatFits(.unspecified).width, maxWidth, proposal.width ?? .infinity)
         return cell.sizeThatFits(ProposedViewSize(width: width, height: nil))
     }
 
     public func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        #if DEBUG
+        ItemTableWork.cellLayoutPasses += 1
+        #endif
         subviews.first?.place(at: bounds.origin, anchor: .topLeading,
                               proposal: ProposedViewSize(width: bounds.width, height: nil))
     }
