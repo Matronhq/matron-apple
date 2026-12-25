@@ -51,6 +51,19 @@ public enum MarkdownAttributed {
         /// paragraph's last line), for a surface that must wrap where
         /// its SwiftUI twin wraps.
         public var breaksLinesAsSwiftUI = false
+        /// Whether the text sits on the user's own bubble or card. Block
+        /// quotes there take the own-bubble ink
+        /// (`MarkdownPalette.secondaryLabelOnOwnBubble`): the plain
+        /// secondary ink is under 4.5:1 on the own bubble in dark. Part of
+        /// the style, so the memo keeps the two renders apart.
+        public var onOwnBubble = false
+
+        /// This style, on the user's own bubble or card when `own` is true.
+        public func onOwnBubble(_ own: Bool) -> Style {
+            var style = self
+            style.onOwnBubble = own
+            return style
+        }
 
         /// The two list looks. A chat message keeps its lists tight; an
         /// item is read at length and leans on them, so its lists get the
@@ -875,7 +888,7 @@ public enum MarkdownAttributed {
                 attrs[.paragraphStyle] = style
             }
             if (attrs[.foregroundColor] as? MarkdownColor) == MarkdownPalette.label {
-                attrs[.foregroundColor] = BlockKind.blockQuote.foreground
+                attrs[.foregroundColor] = BlockKind.blockQuote.foreground(onOwnBubble: renderStyle.onOwnBubble)
             }
         }
 
@@ -1274,7 +1287,7 @@ public enum MarkdownAttributed {
         }
 
         attrs[.font] = font(size: size, bold: isBold, italic: isItalic, monospaced: isCode)
-        attrs[.foregroundColor] = block.foreground
+        attrs[.foregroundColor] = block.foreground(onOwnBubble: renderStyle.onOwnBubble)
 
         // Inline-code background. Uses `controlBackgroundColor` to match the
         // `.matronInlineCodeBg` alias at the bottom of `MarkdownText.swift`.
@@ -1568,11 +1581,12 @@ enum BlockKind: Hashable {
         return false
     }
 
-    /// Text colour: block quotes read as secondary; everything else is the
-    /// primary label colour.
-    var foreground: MarkdownColor {
+    /// Text colour: block quotes read as secondary (in the own-bubble ink
+    /// on the user's own bubble); everything else is the primary label
+    /// colour.
+    func foreground(onOwnBubble: Bool) -> MarkdownColor {
         switch self {
-        case .blockQuote: return MarkdownPalette.secondaryLabel
+        case .blockQuote: return onOwnBubble ? MarkdownPalette.secondaryLabelOnOwnBubble : MarkdownPalette.secondaryLabel
         default: return MarkdownPalette.label
         }
     }

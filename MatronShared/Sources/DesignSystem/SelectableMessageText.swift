@@ -27,14 +27,19 @@ public struct SelectableMessageText: View {
     /// The body without tracker-link chips.
     private let plain: MarkdownAttributed.Rendered
     @Environment(\.trackerNumberLinks) private var trackerNumberLinks
+    /// Set by `MessageBubble` on the user's own bubble: block quotes there
+    /// take the own-bubble ink.
+    @Environment(\.matronOnOwnBubble) private var onOwnBubble
 
     /// The body with a chip after each tracker link the session has an
-    /// answer for (`TrackerLinkTitles`). Reading the answers here makes
-    /// one landing redraw the body.
+    /// answer for (`TrackerLinkTitles`), in the own-bubble ink on the
+    /// user's own bubble. Reading the answers here makes one landing
+    /// redraw the body.
     private var rendered: MarkdownAttributed.Rendered {
-        guard let titles = trackerNumberLinks?.titles else { return plain }
-        return MarkdownAttributed.rendered(for: source, style: style, cache: true,
-                                           trackerLinks: titles.lookups(for: source))
+        let titles = trackerNumberLinks?.titles
+        guard titles != nil || onOwnBubble else { return plain }
+        return MarkdownAttributed.rendered(for: source, style: style.onOwnBubble(onOwnBubble), cache: true,
+                                           trackerLinks: titles?.lookups(for: source))
     }
     /// The owning timeline's cross-message selection, when hosted in one.
     /// Optional environment: previews, tests and non-timeline hosts have

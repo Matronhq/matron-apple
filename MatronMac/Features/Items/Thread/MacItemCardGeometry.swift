@@ -69,9 +69,11 @@ enum MacItemCardGeometry {
     }
 
     /// The markdown of a text part, rendered as the SwiftUI card renders it.
-    /// `trackerLinks` draws a chip after each tracker link it answers for.
-    static func rendered(_ source: String, trackerLinks: TrackerLinkLookups? = nil) -> MarkdownAttributed.Rendered {
-        MarkdownAttributed.rendered(for: source, style: .item, cache: true, trackerLinks: trackerLinks)
+    /// `mine` gives block quotes the own-card ink; `trackerLinks` draws a
+    /// chip after each tracker link it answers for.
+    static func rendered(_ source: String, mine: Bool = false,
+                         trackerLinks: TrackerLinkLookups? = nil) -> MarkdownAttributed.Rendered {
+        MarkdownAttributed.rendered(for: source, style: .item.onOwnBubble(mine), cache: true, trackerLinks: trackerLinks)
     }
 
     /// `textSelectionIDs`: one per `.markdown` part, in order
@@ -116,7 +118,7 @@ enum MacItemCardGeometry {
                 // Hugging, as `SelectableMessageText` does: `size(width:)`
                 // answers the width the text takes and its height there.
                 let links = card.trackerLinks[source]
-                let size = rendered(source, trackerLinks: links).size(width: inner)
+                let size = rendered(source, mine: card.mine, trackerLinks: links).size(width: inner)
                 let width = min(ceil(size.width), inner)
                 parts.append(.text(selectionID: textIDs.next() ?? "", source: source, links: links))
                 frames.append(CGRect(x: x, y: y, width: width, height: ceil(size.height)))

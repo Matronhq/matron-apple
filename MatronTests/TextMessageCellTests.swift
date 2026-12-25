@@ -156,6 +156,35 @@ final class TextMessageCellTests: XCTestCase {
         }
     }
 
+    func test_ownBubbleInk_isTheSystemGrey_inLightWithIncreaseContrast() {
+        func rgba(_ color: UIColor) -> [CGFloat] {
+            var r: CGFloat = 0, g: CGFloat = 0, b: CGFloat = 0, a: CGFloat = 0
+            color.getRed(&r, green: &g, blue: &b, alpha: &a)
+            return [r, g, b, a]
+        }
+        func traits(_ style: UIUserInterfaceStyle, _ contrast: UIAccessibilityContrast) -> UITraitCollection {
+            UITraitCollection { traits in
+                traits.userInterfaceStyle = style
+                traits.accessibilityContrast = contrast
+            }
+        }
+        func assertInk(_ traits: UITraitCollection, _ expected: [CGFloat], _ message: String) {
+            for color in [UIColor.matronTextSecondaryOnOwnBubble, UIColor(Color.matronTextSecondaryOnOwnBubble)] {
+                for (a, b) in zip(rgba(color.resolvedColor(with: traits)), expected) {
+                    XCTAssertEqual(a, b, accuracy: 0.002, message)
+                }
+            }
+        }
+        let highLight = traits(.light, .high)
+        XCTAssertNotEqual(rgba(UIColor.secondaryLabel.resolvedColor(with: highLight)), [107 / 255, 101 / 255, 92 / 255, 1],
+                          "the system's grey differs from the palette's ink, so the check below means something")
+        assertInk(highLight, rgba(UIColor.secondaryLabel.resolvedColor(with: highLight)),
+                  "light with Increase Contrast keeps the system's darker grey")
+        assertInk(traits(.light, .normal), [107 / 255, 101 / 255, 92 / 255, 1], "light: the palette's ink")
+        assertInk(traits(.dark, .normal), [176 / 255, 174 / 255, 179 / 255, 1], "dark: a step lighter")
+        assertInk(traits(.dark, .high), [176 / 255, 174 / 255, 179 / 255, 1], "dark ignores Increase Contrast")
+    }
+
     func test_snapshots() {
         let cases: [(String, TextRowContent)] = [
             ("bot-plain", content("Found it. The mock server binds a fixed port, so parallel runs race for it.")),

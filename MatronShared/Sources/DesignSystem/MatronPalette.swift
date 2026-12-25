@@ -64,9 +64,14 @@ public extension Color {
 
     /// Secondary ink on the user's own bubble (a time, a file size). On
     /// iPhone in dark the secondary label is 4.2:1 on that blue; this is a
-    /// step lighter, 4.8:1.
+    /// step lighter, 4.8:1. On iPhone, in light with Increase Contrast on,
+    /// it is the system's darker secondary label (see the `UIColor` twin).
+    #if canImport(UIKit) && !os(macOS)
+    static let matronTextSecondaryOnOwnBubble = Color(uiColor: .matronTextSecondaryOnOwnBubble)
+    #else
     static let matronTextSecondaryOnOwnBubble = adaptive(
         light: (107, 101, 92), dark: (176, 174, 179))
+    #endif
 
     /// A plain `List` row's background: the page colour, so rows sit flush
     /// with the header and section headers around them. A plain row with
@@ -122,7 +127,18 @@ public extension UIColor {
                CGFloat(MatronDarkSurface.secondaryLabel.2)))
     /// Secondary text on the user's own bubble. Dark: a step lighter than
     /// the secondary label, which is 4.2:1 on that blue; this is 4.7:1.
-    static let matronTextSecondaryOnOwnBubble = matronAdaptive(light: (107, 101, 92), dark: (176, 174, 179))
+    /// Light with Increase Contrast on: the system's own secondary label,
+    /// which is darker there than the palette's ink (about 5.3:1 on the
+    /// own bubble, against 4.9:1).
+    static let matronTextSecondaryOnOwnBubble: UIColor = {
+        let palette = matronAdaptive(light: (107, 101, 92), dark: (176, 174, 179))
+        return UIColor { traits in
+            if traits.userInterfaceStyle != .dark, traits.accessibilityContrast == .high {
+                return UIColor.secondaryLabel.resolvedColor(with: traits)
+            }
+            return palette.resolvedColor(with: traits)
+        }
+    }()
     /// A chip's label, on the chip's own fill, which darkens (light) or
     /// lightens (dark) the ground: on the user's own bubble the secondary
     /// label was 4.3:1 and 3.4:1 there. This is 4.6:1 or more.

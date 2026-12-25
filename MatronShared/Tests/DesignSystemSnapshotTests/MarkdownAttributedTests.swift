@@ -117,6 +117,24 @@ final class MarkdownAttributedTests: XCTestCase {
                        attributes(of: attributed, atFirst: "Here it is")[.foregroundColor] as? NSColor)
     }
 
+    /// On the user's own bubble, a quote (and a list inside it) takes the
+    /// own-bubble ink; everything else keeps its colour, and the two
+    /// renders are memoised apart.
+    func test_quoteOnOwnBubble_takesTheOwnBubbleInk() {
+        let source = "> quoted\n>\n> - listed\n\nafter"
+        let own = MarkdownAttributed.rendered(for: source, style: .chat.onOwnBubble(true), cache: true).attributed
+        let other = MarkdownAttributed.rendered(for: source, style: .chat, cache: true).attributed
+        XCTAssertEqual(attributes(of: own, atFirst: "quoted")[.foregroundColor] as? NSColor,
+                       .matronTextSecondaryOnOwnBubble)
+        XCTAssertEqual(attributes(of: own, atFirst: "listed")[.foregroundColor] as? NSColor,
+                       .matronTextSecondaryOnOwnBubble)
+        XCTAssertEqual(attributes(of: own, atFirst: "after")[.foregroundColor] as? NSColor, .labelColor)
+        XCTAssertEqual(attributes(of: other, atFirst: "quoted")[.foregroundColor] as? NSColor, .matronTextSecondary)
+        XCTAssertEqual(attributes(of: other, atFirst: "listed")[.foregroundColor] as? NSColor, .matronTextSecondary)
+        XCTAssertEqual(own.string, other.string)
+        XCTAssertEqual(MarkdownAttributed.Style.chat.onOwnBubble(false), .chat)
+    }
+
     /// A quote inside a list item is still a quote.
     func test_quoteInsideListItem_staysAQuote() {
         let attributed = convert("1. First\n\n   > quoted")

@@ -233,6 +233,22 @@ import MatronDesignSystem
         XCTAssertNil(cache.measurement(roomID: "r", content: grown, width: 500))
     }
 
+    /// An own row's block quote takes the own-bubble ink; a bot row's keeps
+    /// the plain secondary ink.
+    func test_ownRowsQuote_takesTheOwnBubbleInk() {
+        func quoteInk(own: Bool) -> NSColor? {
+            let content = TextRowContent(itemID: "q-\(own)", body: "> quoted\n\nafter", isOwn: own, sendState: .sent,
+                                         timestamp: Date(timeIntervalSince1970: 0), avatarSender: nil,
+                                         senderLabel: own ? "Me" : "bot", pills: [])
+            let text = MacTimelineMeasurer.measureText(content, width: 500, pillsHeight: nil, sendStateHeight: nil)
+                .rendered.attributed
+            let at = (text.string as NSString).range(of: "quoted").location
+            return text.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor
+        }
+        XCTAssertEqual(quoteInk(own: true), .matronTextSecondaryOnOwnBubble)
+        XCTAssertEqual(quoteInk(own: false), .matronTextSecondary)
+    }
+
     func test_cacheHitsOnlyForEqualContent() {
         let cache = MacTimelineMeasureCache(countLimit: 10)
         let a = TimelineRowContent.hosted(HostedRowContent(row: .separator(date: Date(timeIntervalSince1970: 0)),

@@ -172,8 +172,8 @@ struct ItemCardBody {
         for part in content.parts {
             switch part {
             case .markdown(let markdown):
-                let segments = MarkdownAttributed.rendered(for: markdown, style: style.markdown, cache: true,
-                                                           trackerLinks: content.trackerLinks[markdown]).segments
+                let segments = MarkdownAttributed.rendered(for: markdown, style: style.markdown.onOwnBubble(content.mine),
+                                                           cache: true, trackerLinks: content.trackerLinks[markdown]).segments
                 for (index, segment) in segments.enumerated() {
                     // Between a part and the one before it, the part gap;
                     // within a part, the paragraph gap.

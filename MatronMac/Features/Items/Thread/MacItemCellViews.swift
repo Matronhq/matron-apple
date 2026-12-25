@@ -147,7 +147,8 @@ final class MacItemCardCell: NSTableCellView {
                 body.router.openPageLink = routing.openPageLink
                 body.router.trackerNumberLinks = routing.trackerNumberLinks
                 body.router.foldLink = routing.foldLink
-                body.configure(source: source, rendered: MacItemCardGeometry.rendered(source, trackerLinks: links),
+                body.configure(source: source,
+                               rendered: MacItemCardGeometry.rendered(source, mine: mine, trackerLinks: links),
                                itemID: selectionID,
                                selectionController: selection)
             case .hosted(let piece):
