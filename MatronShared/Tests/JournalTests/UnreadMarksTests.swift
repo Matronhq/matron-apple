@@ -913,6 +913,37 @@ final class UnreadMarksSyncTests: XCTestCase {
         XCTAssertEqual(calls.map(\.unread), [true, false], "and the waiting unmark does not take it off")
     }
 
+    func testAfterAFailedApplyTheOwedUnmarksWaitToBeSavedWithTheCursor() async throws {
+        let store = try seeded(["a", "b"])
+        let writer = FakeWriter()
+        let sync = try await landedMarkThenFailedUnmark(store, writer, markChanged: false)
+        XCTAssertEqual(try store.unmarkRetries(), ["a"])
+        // The store refuses to move the cursor.
+        try await store.db.write { db in
+            for event in ["INSERT", "UPDATE"] {
+                try db.execute(sql: """
+                    CREATE TRIGGER no_cursor_\(event) BEFORE \(event) ON meta WHEN NEW.key = 'unread_marks_since'
+                    BEGIN SELECT RAISE(ABORT, 'cursor refused'); END
+                    """)
+            }
+        }
+        // The journal's unmark settles the owed one, but is not saved.
+        await sync.apply(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: false, unreadCount: 0)], at: 40))
+        XCTAssertEqual(try store.unreadMarksSince(), 10)
+        XCTAssertEqual(try store.unmarkRetries(), ["a"], "kept with the cursor it belongs to")
+        // Nor by a write that goes out meanwhile.
+        await sync.setMarkedUnread(["b"], unread: true)
+        await sync.waitUntilIdle()
+        XCTAssertEqual(try store.unmarkRetries(), ["a"])
+
+        try await store.db.write { db in
+            try db.execute(sql: "DROP TRIGGER no_cursor_INSERT; DROP TRIGGER no_cursor_UPDATE")
+        }
+        await sync.apply(UnreadMarksDelta(changes: [], at: 50))
+        XCTAssertEqual(try store.unreadMarksSince(), 50)
+        XCTAssertEqual(try store.unmarkRetries(), [], "saved with the next cursor")
+    }
+
     func testAStaleUnmarkDoesNotSettleAnUnmarkOutWhileThisDevicesMarkIsDue() async throws {
         let store = try seeded(["a"])
         let writer = FakeWriter()

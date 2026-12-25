@@ -165,6 +165,9 @@ public actor UnreadMarksSync {
     /// What the store holds of `retries` and the retrying unmarks still
     /// going out.
     private var storedRetries: Set<String>
+    /// The last apply's write failed, so the stored cursor is behind:
+    /// the owed unmarks wait to be saved with it by the next apply.
+    private var applyFailed = false
     private let retryDelay: Duration
     private var nextRetryDelay: Duration
     private var retryTask: Task<Void, Never>?
@@ -407,7 +410,9 @@ public actor UnreadMarksSync {
                                              unmarkRetryEchoes: echoes == storedEchoes ? nil : echoes)
             storedRetries = owed
             storedEchoes = echoes
+            applyFailed = false
         } catch {
+            applyFailed = true
             Self.logger.error("unread marks not applied: \(error.localizedDescription, privacy: .public)")
         }
     }
@@ -466,6 +471,7 @@ public actor UnreadMarksSync {
     /// waiting, and retrying ones still going out.
     private func persistRetries() {
         let (owed, echoes) = owedRetries()
+        guard !applyFailed else { return }
         do {
             if owed != storedRetries {
                 try store.setUnmarkRetries(owed)
