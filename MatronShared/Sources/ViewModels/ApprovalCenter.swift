@@ -145,7 +145,9 @@ public final class ApprovalCenter {
             // every request goes as it always did.
             fresh = ApprovalKeysState(enabled: false, journal: nil, keys: [])
         } catch {
-            if read > readApplied { loadError = error.localizedDescription }
+            // A read called off (the screen left) did not fail: Settings
+            // offers Try again on a load error, and must not for this.
+            if read > readApplied, !error.isReadCancellation { loadError = error.localizedDescription }
             throw error
         }
         // A newer read already answered: keep its state.

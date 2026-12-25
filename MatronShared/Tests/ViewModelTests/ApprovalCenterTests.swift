@@ -269,6 +269,21 @@ final class ApprovalCenterTests: XCTestCase {
         XCTAssertEqual(stored.keyID, center.deviceKeyID)
     }
 
+    /// Leaving Settings calls the read off: that is no failure, so it sets
+    /// no load error and Settings offers no Try again.
+    func test_aCancelledRead_setsNoLoadError() async throws {
+        // What `JournalAPI` throws for a called-off request.
+        await api.set(keysError: JournalAPIError.transport("cancelled"))
+        await center.refresh()
+        XCTAssertNil(center.loadError)
+        await api.set(keysError: CancellationError())
+        await center.refresh()
+        XCTAssertNil(center.loadError)
+        await api.set(keysError: JournalAPIError.transport("offline"))
+        await center.refresh()
+        XCTAssertNotNil(center.loadError, "a real failure still shows")
+    }
+
     func test_coordinatorSettingsLock_notWhileTheKeyOnlyNeedsReattaching() async throws {
         try await giveDeviceAKey(attachedTo: 9)
         await center.refresh()

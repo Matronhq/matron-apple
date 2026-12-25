@@ -78,6 +78,8 @@ struct CoordinatorSettingRow: View {
         .sheet(isPresented: $showingChooser) {
             CoordinatorChooserSheet(deps: deps, session: session) { id in
                 showingChooser = false
+                // A pick that lands as the lock comes on could only fail.
+                guard !locked else { return }
                 save(id)
             }
         }
