@@ -125,14 +125,25 @@ final class MacVideoThumbnailsTests: XCTestCase {
             fetch: { counter.add(); fetched?.fulfill(); return nil })
     }
 
-    /// Waits until the queue reaches a poster asked for now. The queue starts
-    /// its jobs in the order they were asked for, so by then any poster asked
-    /// for earlier has been started too.
+    /// Waits until the queue has finished every poster asked for before now.
+    /// It runs two at a time, in the order they were asked for, so once two
+    /// posters asked for now are both fetching, everything before them is done.
     @MainActor
     private func waitForTheQueue() async {
-        let reached = expectation(description: "a poster asked for later is fetched")
-        ask("later.mp4", size: 1_000, counter: Counter(), fetched: reached)
-        await fulfillment(of: [reached], timeout: timeout)
+        let bothFetching = expectation(description: "two later posters are fetching at once")
+        bothFetching.expectedFulfillmentCount = 2
+        let (gate, openGate) = AsyncStream<Never>.makeStream()
+        defer { openGate.finish() }
+        for name in ["later-1.mp4", "later-2.mp4"] {
+            _ = MacVideoThumbnails.shared.poster(
+                name: name, blobRef: UUID().uuidString, mime: nil, size: 1_000,
+                fetch: {
+                    bothFetching.fulfill()
+                    for await _ in gate {}
+                    return nil
+                })
+        }
+        await fulfillment(of: [bothFetching], timeout: timeout)
     }
 
     @MainActor
@@ -161,9 +172,8 @@ final class MacVideoThumbnailsTests: XCTestCase {
     func testAFailedFetchIsNotRetriedOnRedraw() async {
         let counter = Counter()
         let blobRef = UUID().uuidString
-        let fetched = expectation(description: "the first fetch")
-        ask("clip.mp4", blobRef: blobRef, size: 1_000, counter: counter, fetched: fetched)
-        await fulfillment(of: [fetched], timeout: timeout)
+        ask("clip.mp4", blobRef: blobRef, size: 1_000, counter: counter)
+        await waitForTheQueue()
         // Two redraws once that fetch has come back with nothing.
         ask("clip.mp4", blobRef: blobRef, size: 1_000, counter: counter)
         ask("clip.mp4", blobRef: blobRef, size: 1_000, counter: counter)
