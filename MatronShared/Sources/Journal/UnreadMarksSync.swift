@@ -449,7 +449,10 @@ public actor UnreadMarksSync {
     /// same state at a time, until none is left.
     private func drain() async {
         defer { worker = nil }
-        while let next = wanted.first(where: { !held.contains($0.key) }) {
+        while true {
+            // Once per batch, not per conversation looked at.
+            let held = held
+            guard let next = wanted.first(where: { !held.contains($0.key) }) else { return }
             await send(state: next.value.state)
         }
     }
