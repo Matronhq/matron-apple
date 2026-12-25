@@ -104,6 +104,10 @@ final class ItemThreadUITests: XCTestCase {
         openItem()
         reply.tap()
         XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        // An unsent reply is kept: a picture left by an earlier run would
+        // pass for this one's.
+        let staged = app.descendants(matching: .any)["staged-attachment-preview"]
+        XCTAssertFalse(staged.exists, "the reply's tray already holds a picture: rebuild the rig")
         // Copied last: a simulator shares its pasteboard with the Mac.
         let picture = UIGraphicsImageRenderer(size: CGSize(width: 200, height: 300)).image { context in
             UIColor.systemTeal.setFill()
@@ -119,7 +123,6 @@ final class ItemThreadUITests: XCTestCase {
         paste.tap()
         let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow Paste"]
         if allow.waitForExistence(timeout: 2) { allow.tap() }
-        let staged = app.descendants(matching: .any)["staged-attachment-preview"]
         let inTray = staged.waitForExistence(timeout: 10)
         attach("after pasting the picture")
         XCTAssertTrue(inTray, "the pasted picture is not in the reply's tray")
