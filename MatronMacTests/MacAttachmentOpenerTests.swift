@@ -132,14 +132,15 @@ final class MacVideoThumbnailsTests: XCTestCase {
     private func waitForTheQueue() async {
         let bothFetching = expectation(description: "two later posters are fetching at once")
         bothFetching.expectedFulfillmentCount = 2
-        let (gate, openGate) = AsyncStream<Never>.makeStream()
-        defer { openGate.finish() }
-        for name in ["later-1.mp4", "later-2.mp4"] {
+        // One gate each: a stream has one reader, so two fetches can't share one.
+        let gates = (1...2).map { _ in AsyncStream<Never>.makeStream() }
+        defer { gates.forEach { $0.continuation.finish() } }
+        for (index, gate) in gates.enumerated() {
             _ = MacVideoThumbnails.shared.poster(
-                name: name, blobRef: UUID().uuidString, mime: nil, size: 1_000,
+                name: "later-\(index + 1).mp4", blobRef: UUID().uuidString, mime: nil, size: 1_000,
                 fetch: {
                     bothFetching.fulfill()
-                    for await _ in gate {}
+                    for await _ in gate.stream {}
                     return nil
                 })
         }
