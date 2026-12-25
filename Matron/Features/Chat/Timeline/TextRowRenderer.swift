@@ -209,8 +209,8 @@ enum CodeBlockMetrics {
 /// which the caller supplies (main thread) or refuses (`backgroundRender`).
 enum TextRowRenderer {
     static func segments(for content: TextRowContent, style: TimelineTextStyle) -> [MarkdownSegment] {
-        MarkdownAttributed.rendered(for: content.body, style: style.markdown, cache: !content.isStreaming,
-                                    trackerLinks: content.trackerLinks).segments
+        MarkdownAttributed.rendered(for: content.body, style: style.markdown.onOwnBubble(content.isOwn),
+                                    cache: !content.isStreaming, trackerLinks: content.trackerLinks).segments
     }
 
     static func needsHosting(_ content: TextRowContent, segments: [MarkdownSegment]) -> Bool {

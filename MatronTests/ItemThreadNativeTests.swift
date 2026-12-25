@@ -184,9 +184,9 @@ final class ItemThreadNativeTests: XCTestCase {
         ItemCardRenderer.render(content, rowWidth: rowWidth, style: style) { _, _ in hosted }
     }
 
-    private func content(_ parts: [ItemCardContent.Part], row: ItemThreadRow = .comment("a"),
+    private func content(_ parts: [ItemCardContent.Part], row: ItemThreadRow = .comment("a"), mine: Bool = false,
                          delivery: Bool = false, actions: Bool = false) -> ItemCardContent {
-        ItemCardContent(row: row, mine: false, parts: parts, hasDelivery: delivery, hasActions: actions, hostedSignature: 0)
+        ItemCardContent(row: row, mine: mine, parts: parts, hasDelivery: delivery, hasActions: actions, hostedSignature: 0)
     }
 
     func test_theColumn_isPadded_capped_andCentred() {
@@ -239,6 +239,19 @@ final class ItemThreadNativeTests: XCTestCase {
         let buttons = try? XCTUnwrap(rendered.pieces.last)
         XCTAssertEqual(buttons?.frame.minY, rendered.cardFrame.maxY + ItemTypography.threadSpacing)
         XCTAssertEqual(rendered.height, ceil(buttons?.frame.maxY ?? 0))
+    }
+
+    /// A quote on the user's own card takes the own-bubble ink, as it
+    /// does in their own chat bubble.
+    func test_aQuoteOnYourOwnCard_takesTheOwnBubbleInk() throws {
+        func quoteInk(mine: Bool) throws -> UIColor? {
+            let (body, _) = try XCTUnwrap(body(of: render(content([.markdown("> quoted\n\nafter")], mine: mine))))
+            let text = body.body.text
+            let at = (text.string as NSString).range(of: "quoted").location
+            return text.attribute(.foregroundColor, at: at, effectiveRange: nil) as? UIColor
+        }
+        XCTAssertEqual(try quoteInk(mine: true), .matronTextSecondaryOnOwnBubble)
+        XCTAssertEqual(try quoteInk(mine: false), .secondaryLabel)
     }
 
     private func body(of rendered: ItemCardRender) -> (ItemCardBody, CGRect)? {

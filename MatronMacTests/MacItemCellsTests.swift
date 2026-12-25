@@ -15,8 +15,8 @@ final class MacItemCellsTests: XCTestCase {
                             selection: MessageSelectionController())
     }
 
-    private func layout(_ parts: [ItemCardContent.Part]) -> MacItemCardLayout {
-        let card = ItemCardContent(row: .comment("c1"), mine: false, parts: parts, hasDelivery: false,
+    private func layout(_ parts: [ItemCardContent.Part], mine: Bool = false) -> MacItemCardLayout {
+        let card = ItemCardContent(row: .comment("c1"), mine: mine, parts: parts, hasDelivery: false,
                                    hasActions: false, hostedSignature: 0)
         let sizer = MacItemPieceSizer()
         return MacItemCardGeometry.layout(card, textSelectionIDs: ["c1", "c1#seg1"], rowWidth: 600) { piece, width in
@@ -49,6 +49,24 @@ final class MacItemCellsTests: XCTestCase {
         XCTAssertEqual(bodies.map(\.itemID), ["c1", "c1#seg1"])
         XCTAssertEqual(cell.visibleHostFrames, [layout.frames[0], layout.frames[2]])
         XCTAssertEqual(cell.groundFrame, layout.cardFrame)
+    }
+
+    /// A quote on the user's own card takes the own-bubble ink, as it
+    /// does in their own chat bubble; anyone else's keeps the plain ink.
+    func test_cardCell_quoteOnYourOwnCard_takesTheOwnBubbleInk() throws {
+        func quoteInk(mine: Bool) throws -> NSColor? {
+            let layout = layout([.markdown("> quoted\n\nafter")], mine: mine)
+            let cell = MacItemCardCell(frame: .zero)
+            let window = host(cell, height: layout.height)
+            defer { window.close() }
+            cell.configure(rowID: "comment:c1", layout: layout, copyText: "quoted", mine: mine, dimmed: false,
+                           factory: factory, selection: MessageSelectionController(), routing: MacTimelineLinkRouting())
+            let storage = try XCTUnwrap(cell.visibleBodies.first?.textView.textStorage)
+            let at = (storage.string as NSString).range(of: "quoted").location
+            return storage.attribute(.foregroundColor, at: at, effectiveRange: nil) as? NSColor
+        }
+        XCTAssertEqual(try quoteInk(mine: true), .matronTextSecondaryOnOwnBubble)
+        XCTAssertEqual(try quoteInk(mine: false), .matronTextSecondary)
     }
 
     func test_cardCell_reconfiguredWithFewerParts_hidesTheRest() {

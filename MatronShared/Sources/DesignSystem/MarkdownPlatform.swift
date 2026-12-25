@@ -10,6 +10,7 @@ typealias MarkdownColor = NSColor
 enum MarkdownPalette {
     static var label: NSColor { .labelColor }
     static var secondaryLabel: NSColor { .matronTextSecondary }
+    static var secondaryLabelOnOwnBubble: NSColor { .matronTextSecondaryOnOwnBubble }
     static var chipLabel: NSColor { .matronChipText }
     static var accent: NSColor { .controlAccentColor }
     static var codeBackground: NSColor { .controlBackgroundColor }
@@ -43,6 +44,7 @@ typealias MarkdownColor = UIColor
 enum MarkdownPalette {
     static var label: UIColor { .label }
     static var secondaryLabel: UIColor { .secondaryLabel }
+    static var secondaryLabelOnOwnBubble: UIColor { .matronTextSecondaryOnOwnBubble }
     static var chipLabel: UIColor { .matronChipText }
     /// `Color.accentColor` on iOS is the system tint — MarkdownUI's link colour.
     static var accent: UIColor { .tintColor }

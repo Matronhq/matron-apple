@@ -88,6 +88,13 @@ final class MarkdownAttributedPhoneTests: XCTestCase {
         XCTAssertEqual((attrs[.paragraphStyle] as? NSParagraphStyle)?.headIndent, 12)
     }
 
+    func test_quoteOnOwnBubble_takesTheOwnBubbleInk() {
+        let own = MarkdownAttributed.rendered(for: "> quoted\n\nafter", style: style.onOwnBubble(true),
+                                              cache: false).attributed
+        XCTAssertEqual(attributes(own, at: "quoted")[.foregroundColor] as? UIColor, .matronTextSecondaryOnOwnBubble)
+        XCTAssertEqual(attributes(own, at: "after")[.foregroundColor] as? UIColor, .label)
+    }
+
     func test_links_followTheSharedPolicy() {
         let string = render("[web](https://example.com) [#5](matron://item/5) [room](matron://convo/c-1) [mx](matrix:r/x:s)")
         XCTAssertEqual(attributes(string, at: "web")[.link] as? URL, URL(string: "https://example.com"))
