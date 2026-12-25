@@ -293,3 +293,16 @@ final class FakeChatConnector: WebSocketConnecting, @unchecked Sendable {
         throw JournalConnectionError.socketClosed
     }
 }
+
+final class JournalChatServiceUnreadMarkTests: XCTestCase {
+    // A marked conversation shows as unread in the list (and so in the
+    // badge, the sum of the rows) at once.
+    func testAMarkedConversationsRowShowsOneUnread() throws {
+        let store = try JournalStore(databaseURL: nil, ownSender: "user:alice")
+        try store.applyColdSnapshot([ConvoSummaryDTO(id: "c1", title: "Notes", sessionState: "done",
+                                                     lastSeq: 0, snippet: "", createdAt: 0)], headSeq: 0)
+        XCTAssertEqual(JournalChatService.summary(from: try XCTUnwrap(store.conversation(id: "c1")), boxNames: [:]).unreadCount, 0)
+        try store.setMarkedUnread(["c1"], unread: true)
+        XCTAssertEqual(JournalChatService.summary(from: try XCTUnwrap(store.conversation(id: "c1")), boxNames: [:]).unreadCount, 1)
+    }
+}

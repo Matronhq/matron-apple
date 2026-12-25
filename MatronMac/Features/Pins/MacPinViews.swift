@@ -14,13 +14,17 @@ enum MacPinAction: Equatable {
     /// The successor hint's "Move pin here".
     case moveToSuccessor(convoID: String, successorID: String)
     case dismissSuccessor(convoID: String)
+    /// Mark as Read / Mark as Unread on the pinned conversation.
+    case toggleRead(ChatReadToggle)
 }
 
 /// The menu a pin's nav-column entry and its page offer. A missing pin
-/// offers only Move pin… and Unpin.
+/// offers only Move pin… and Unpin. `readToggle` adds Mark as Read or Mark
+/// as Unread (`ChatReadToggle.forPin`).
 struct MacPinMenu: View {
     let pin: ConvoPin
     var successorHint: String?
+    var readToggle: ChatReadToggle?
     let onAction: (MacPinAction) -> Void
 
     var body: some View {
@@ -30,6 +34,9 @@ struct MacPinMenu: View {
             }
             Button("Dismiss new-session hint") { onAction(.dismissSuccessor(convoID: pin.convoID)) }
             Divider()
+        }
+        if let readToggle, !pin.missing {
+            Button(readToggle.title) { onAction(.toggleRead(readToggle)) }
         }
         if !pin.missing {
             Button("Edit Pin…") { onAction(.edit(pin)) }
@@ -207,7 +214,7 @@ extension PinsStore {
     @MainActor
     func perform(_ action: MacPinAction) async -> String? {
         switch action {
-        case .edit, .move: return nil
+        case .edit, .move, .toggleRead: return nil
         case .unpin(let convoID): return await unpin(convoID)
         case .moveToSuccessor(let convoID, let successorID): return await move(convoID, to: successorID)
         case .dismissSuccessor(let convoID): return await dismissSuccessor(of: convoID)
@@ -239,6 +246,7 @@ enum MacPinRequest {
         case .edit(let pin): return pin.convoID
         case .move(let id), .unpin(let id), .dismissSuccessor(let id): return id
         case .moveToSuccessor(let id, _): return id
+        case .toggleRead(let toggle): return toggle.ids.first
         case nil: return nil
         }
     }

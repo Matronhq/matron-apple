@@ -296,7 +296,11 @@ public enum ServerFrame: Equatable, Sendable {
     /// `nil` from a journal that does not sync the archive.
     /// `sync` is `hello_ok.sync`, the scope this socket got (protocol "Sync
     /// scope"): `nil` from a journal that predates it.
-    case helloOK(headSeq: Int64, coordinator: HelloCoordinator, archive: ArchiveDelta? = nil, sync: SyncScope? = nil)
+    /// `unreadMarks` is `hello_ok.unread_marks` (protocol "Marked unread"):
+    /// `nil` from a journal that does not sync marks, or when the hello did
+    /// not ask.
+    case helloOK(headSeq: Int64, coordinator: HelloCoordinator, archive: ArchiveDelta? = nil, sync: SyncScope? = nil,
+                 unreadMarks: UnreadMarksDelta? = nil)
     /// `requestID` correlates RPC errors (`not_ready`, `agent_unreachable`,
     /// …) back to their `agent_request`; nil for ordinary op errors.
     case error(code: String, ref: String?, requestID: String?, detail: String?)
@@ -364,6 +368,11 @@ public enum ServerFrame: Equatable, Sendable {
     /// sweep. A client that misses one gets the changes from `hello_ok` on
     /// its next connect (`archive_since`).
     case archive(ArchiveDelta)
+    /// The user's marked-unread conversations changed (`{kind:"unread_marks",
+    /// changes, at}`): any device's `POST /unread-marks`, or a client's
+    /// `read_marker` clearing a mark. A client that misses one gets the
+    /// changes from `hello_ok` on its next connect (`unread_marks_since`).
+    case unreadMarks(UnreadMarksDelta)
 
     /// Bridge timestamps are `Date.toISOString()` output (always fractional),
     /// but accept plain ISO too for robustness. ISO8601DateFormatter is
@@ -571,6 +580,9 @@ public enum ServerFrame: Equatable, Sendable {
         case "archive":
             guard let delta = ArchiveDelta.decode(obj) else { return nil }
             return .archive(delta)
+        case "unread_marks":
+            guard let delta = UnreadMarksDelta.decode(obj) else { return nil }
+            return .unreadMarks(delta)
         case "shared":
             guard let event = obj["event"] as? String,
                   let missionID = obj["mission_id"] as? String, !missionID.isEmpty else { return nil }
@@ -584,7 +596,8 @@ public enum ServerFrame: Equatable, Sendable {
                     ? .known(obj["coordinator_convo_id"] as? String) : .absent
                 return .helloOK(headSeq: (obj["seq"] as? NSNumber)?.int64Value ?? 0, coordinator: coordinator,
                                 archive: ArchiveDelta.decode(obj["archive"]),
-                                sync: (obj["sync"] as? String).flatMap(SyncScope.init(rawValue:)))
+                                sync: (obj["sync"] as? String).flatMap(SyncScope.init(rawValue:)),
+                                unreadMarks: UnreadMarksDelta.decode(obj["unread_marks"]))
             case "error":
                 return .error(code: obj["code"] as? String ?? "unknown",
                               ref: obj["ref"] as? String,
@@ -613,7 +626,10 @@ public enum ClientOp: Equatable, Sendable {
     /// `hello_ok` (0 = the whole set); `nil` leaves it out.
     /// `sync` names the scope (protocol "Sync scope"); `nil` leaves it out,
     /// which a journal reads as everything.
-    case hello(token: String, cursor: Int64?, archiveSince: Int64? = nil, sync: SyncScope? = nil)
+    /// `unreadMarksSince` asks for the marked-unread changes since that
+    /// cursor in `hello_ok` (0 = every mark); `nil` leaves it out.
+    case hello(token: String, cursor: Int64?, archiveSince: Int64? = nil, sync: SyncScope? = nil,
+               unreadMarksSince: Int64? = nil)
     case send(convoID: String, body: String, localID: String)
     /// A media `send`: `type` is the wire kind (`"file"` or `"image"`),
     /// `blobRef` the id from a prior `POST /media` upload. Emitted both at
@@ -659,10 +675,11 @@ public enum ClientOp: Equatable, Sendable {
     public func encoded() -> String {
         let obj: [String: Any]
         switch self {
-        case let .hello(token, cursor, archiveSince, sync):
+        case let .hello(token, cursor, archiveSince, sync, unreadMarksSince):
             var hello: [String: Any] = ["op": "hello", "token": token,
                                         "cursor": cursor.map(NSNumber.init(value:)) ?? NSNull()]
             if let archiveSince { hello["archive_since"] = NSNumber(value: archiveSince) }
+            if let unreadMarksSince { hello["unread_marks_since"] = NSNumber(value: unreadMarksSince) }
             if let sync { hello["sync"] = sync.rawValue }
             obj = hello
         case let .send(convoID, body, localID):

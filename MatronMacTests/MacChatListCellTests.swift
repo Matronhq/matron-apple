@@ -262,6 +262,25 @@ final class MacChatListCellTests: XCTestCase {
         XCTAssertEqual(rows.menuItems(for: []).count, 0)
     }
 
+    func test_menu_rows_offersMarkAsUnreadOnAReadRow_andMarkAsReadOnAnUnreadOne() {
+        let rows = MacSidebarChatRows()
+        var toggles: [ChatReadToggle] = []
+        rows.actions = .init(archive: { _ in }, toggleRead: { toggles.append($0) }, pin: { _ in },
+                             notifyStore: Self.notifyStore())
+        let read = rows.menuItems(forRows: [row("c1")])
+        XCTAssertEqual(read.map(\.title), ["Notifications", "Pin to Sidebar…", "Mark as Unread", "Archive"])
+        (read[2] as? MacActionMenuItem)?.performForTesting()
+        // A marked row shows 1 unread, so it reads as unread.
+        let unread = rows.menuItems(forRows: [row("c1", unread: 1)])
+        XCTAssertEqual(unread.map(\.title), ["Notifications", "Pin to Sidebar…", "Mark as Read", "Archive"])
+        (unread[2] as? MacActionMenuItem)?.performForTesting()
+        XCTAssertEqual(toggles, [.markUnread(["c1"]), .markRead(["c1"])])
+
+        let selection = rows.menuItems(forRows: [row("c1"), row("c4", unread: 2), row("c7")])
+        XCTAssertEqual(selection.map(\.title), ["Mark as Read", "Archive 3 Conversations"])
+        XCTAssertTrue(rows.menuItems(forRows: []).isEmpty)
+    }
+
     func test_menu_withoutPinOrNotifications_isArchiveAlone() {
         let rows = MacSidebarChatRows()
         XCTAssertEqual(rows.menuItems(for: ["c1"]).map(\.title), ["Archive"])
