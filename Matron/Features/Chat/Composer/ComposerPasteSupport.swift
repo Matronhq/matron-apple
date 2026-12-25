@@ -84,12 +84,19 @@ struct ComposerPasteSupport: UIViewRepresentable {
     /// remounted. Skipping it leaves the walk empty-handed; the deferred
     /// retry in `didMoveToWindow` (or the next `updateUIView`) then finds
     /// this composer's own field.
+    ///
+    /// The walk also stops at the page the composer is on: its field is a
+    /// sibling of this helper, so it is never outside the view of the
+    /// nearest view controller. Climbing on reaches the pages underneath
+    /// (the list an item was opened from, with its search field) and the
+    /// navigation bar.
     static func pasteTarget(
         near view: UIView, for owner: Coordinator
     ) -> (UIView & UITextPasteConfigurationSupporting)? {
         var ancestor = view.superview
         while let current = ancestor {
             if let target = firstPasteTarget(in: current, for: owner) { return target }
+            if current.next is UIViewController { return nil }
             ancestor = current.superview
         }
         return nil
@@ -100,12 +107,14 @@ struct ComposerPasteSupport: UIViewRepresentable {
     ) -> (UIView & UITextPasteConfigurationSupporting)? {
         if let target = view as? (UIView & UITextPasteConfigurationSupporting) {
             if let other = target.pasteDelegate as? Coordinator, other !== owner { return nil }
-            // Text that is only read (a timeline's or a thread's prose) is
-            // never the field. It is in the window before this composer's
-            // field has mounted, and a walk that settled on it would count
-            // as installed and never look again.
-            if let text = target as? UITextView, !text.isEditable { return nil }
-            return target
+            // The composer's field is a text view that can be typed in.
+            // Anything else is in the window before this composer's field
+            // has mounted, and a walk that settled on it would count as
+            // installed and never look again: text that is only read (a
+            // timeline's or a thread's prose), or a one-line field such as
+            // a search field, which can't offer Paste for a picture anyway.
+            guard let text = target as? UITextView, text.isEditable else { return nil }
+            return text
         }
         for subview in view.subviews {
             if let target = firstPasteTarget(in: subview, for: owner) { return target }

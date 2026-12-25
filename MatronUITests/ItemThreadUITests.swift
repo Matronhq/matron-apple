@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 /// The item thread in the real app, against the local rig seeded
 /// with `seed-item.mjs` (see rig/README.md "Item thread rig"). Skips when
@@ -7,10 +8,14 @@ final class ItemThreadUITests: XCTestCase {
     private var app: XCUIApplication!
     private let title = "Pick a replacement for the upload retry queue"
 
+    /// The rig journal; `RIG_PORT` (as `TEST_RUNNER_RIG_PORT`) moves it off
+    /// the default port, for a second rig beside one already running.
+    private let rigBase = "http://127.0.0.1:\(ProcessInfo.processInfo.environment["RIG_PORT"] ?? "9810")"
+
     override func setUpWithError() throws {
         continueAfterFailure = false
-        guard let url = URL(string: "http://127.0.0.1:9810/snapshot"), (try? Data(contentsOf: url)) != nil else {
-            throw XCTSkip("item thread rig not running (127.0.0.1:9810)")
+        guard let url = URL(string: rigBase + "/snapshot"), (try? Data(contentsOf: url)) != nil else {
+            throw XCTSkip("item thread rig not running (\(rigBase))")
         }
         app = XCUIApplication()
         app.launch()
@@ -78,11 +83,47 @@ final class ItemThreadUITests: XCTestCase {
         app.coordinate(withNormalizedOffset: .zero).withOffset(CGVector(dx: x, dy: y))
     }
 
+    /// Keeps a picture of the screen with the test's results, and in
+    /// `SCREENSHOT_DIR` (as `TEST_RUNNER_SCREENSHOT_DIR`) when that is set.
     private func attach(_ name: String) {
-        let shot = XCTAttachment(screenshot: app.screenshot())
+        let screenshot = app.screenshot()
+        let shot = XCTAttachment(screenshot: screenshot)
         shot.name = name
         shot.lifetime = .keepAlways
         add(shot)
+        if let directory = ProcessInfo.processInfo.environment["SCREENSHOT_DIR"] {
+            try? screenshot.pngRepresentation.write(to: URL(fileURLWithPath: directory).appendingPathComponent("\(name).png"))
+        }
+    }
+
+    /// A copied picture is offered Paste in the reply field, and pasting it
+    /// puts it in the reply's tray. Opened from For you, whose search field
+    /// the paste support once settled on instead of the reply field: the
+    /// reply field then offered no Paste for a picture at all.
+    func test_aCopiedPicture_pastesIntoTheReplysTray() {
+        openItem()
+        reply.tap()
+        XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+        // Copied last: a simulator shares its pasteboard with the Mac.
+        let picture = UIGraphicsImageRenderer(size: CGSize(width: 200, height: 300)).image { context in
+            UIColor.systemTeal.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 200, height: 300))
+        }
+        UIPasteboard.general.setData(picture.pngData()!, forPasteboardType: "public.png")
+        sleep(1)
+        reply.press(forDuration: 1.0)
+        let paste = app.menuItems["Paste"]
+        let offered = paste.waitForExistence(timeout: 5)
+        attach("reply menu with a picture copied")
+        XCTAssertTrue(offered, "no Paste for a copied picture in the reply field's menu")
+        paste.tap()
+        let allow = XCUIApplication(bundleIdentifier: "com.apple.springboard").alerts.buttons["Allow Paste"]
+        if allow.waitForExistence(timeout: 2) { allow.tap() }
+        let staged = app.descendants(matching: .any)["staged-attachment-preview"]
+        let inTray = staged.waitForExistence(timeout: 10)
+        attach("after pasting the picture")
+        XCTAssertTrue(inTray, "the pasted picture is not in the reply's tray")
+        XCTAssertEqual((reply.value as? String) ?? "", reply.placeholderValue ?? "", "nothing lands in the text")
     }
 
     /// Taps the selection edit menu's Copy, pastes into the reply field and

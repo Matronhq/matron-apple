@@ -193,6 +193,63 @@ final class ItemReplyComposerTests: XCTestCase {
                       "and so must a copied document")
     }
 
+    /// An item opened from a list with a search field: the list's page is
+    /// still in the window, under the item's, when the reply field's paste
+    /// install first looks around, before the reply field has mounted. It
+    /// must not settle on the search field: the reply field then never got
+    /// the paste support, and offered no Paste for a copied screenshot.
+    func test_replyFieldOverAListWithASearchField_getsThePasteSupport_notTheSearchField() async throws {
+        let t0 = Date(timeIntervalSince1970: 1_770_000_000)
+        let item = TrackerItem(id: "it_1", num: 1, kind: .question, title: "A thread", body: "The item's body.",
+                               originConvoID: "c1", createdAt: t0, updatedAt: t0)
+        let detail = ItemDetailView(
+            model: .init(item: item, comments: [], pending: [], availableResolutions: [.done], isBusy: false),
+            draft: .constant(""), image: { _ in nil },
+            onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
+            onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
+            now: t0.addingTimeInterval(86_400))
+
+        // The list's page, with its search field, and the item's page over
+        // it, as a navigation push leaves them.
+        let container = UIViewController()
+        let list = UIViewController()
+        let search = UISearchBar(frame: CGRect(x: 0, y: 60, width: 390, height: 56))
+        list.view.addSubview(search)
+        let page = UIHostingController(rootView: ItemNativeThreadView(detail: detail)
+            .environment(\.itemCommentField, ItemDetailHost.replyField(stagingInto: FakeStager())))
+        let scene = try XCTUnwrap(UIApplication.shared.connectedScenes.first as? UIWindowScene)
+        let window = UIWindow(windowScene: scene)
+        window.frame = CGRect(x: 0, y: 0, width: 390, height: 700)
+        window.rootViewController = container
+        window.makeKeyAndVisible()
+        addTeardownBlock { @MainActor in window.isHidden = true }
+        for child in [list, page] {
+            container.addChild(child)
+            child.view.frame = container.view.bounds
+            container.view.addSubview(child.view)
+            child.didMove(toParent: container)
+        }
+        window.layoutIfNeeded()
+
+        var field: UITextView?
+        for _ in 0..<50 {
+            field = textViews(in: page.view).first(where: \.isEditable)
+            if field?.pasteDelegate is ComposerPasteSupport.Coordinator { break }
+            try await Task.sleep(nanoseconds: 20_000_000)
+        }
+        XCTAssertNil(search.searchTextField.pasteDelegate, "the list's search field is nobody's paste target")
+        let reply = try XCTUnwrap(field, "the reply field is backed by an editable text view")
+        XCTAssertTrue(reply.pasteDelegate is ComposerPasteSupport.Coordinator)
+
+        XCTAssertTrue(reply.becomeFirstResponder())
+        UIPasteboard.general.image = UIGraphicsImageRenderer(size: CGSize(width: 1, height: 1)).image { context in
+            UIColor.red.setFill()
+            context.fill(CGRect(x: 0, y: 0, width: 1, height: 1))
+        }
+        XCTAssertTrue(reply.canPerformAction(#selector(UIResponder.paste(_:)), withSender: nil),
+                      "a copied screenshot must be offered Paste in the reply field")
+    }
+
     private func textViews(in view: UIView) -> [UITextView] {
         (view as? UITextView).map { [$0] } ?? view.subviews.flatMap(textViews(in:))
     }
