@@ -39,9 +39,11 @@ struct MacCoordinatorSettingRow: View {
                     Button("Change…") { showingChooser = true }
                     Button("Clear", role: .destructive) { save(nil) }
                 }
+                .disabled(locked)
             } else {
                 Text("No coordinator conversation yet.").foregroundStyle(.matronSecondary)
                 Button("Choose…") { showingChooser = true }
+                    .disabled(locked)
             }
             consentToggle
             LabeledContent("Routines") {
@@ -51,8 +53,12 @@ struct MacCoordinatorSettingRow: View {
         }
         .task {
             async let settings: Void = userSettings.refresh()
+            // Whether this device can sign for the account's key, read again
+            // each time, as a key added or removed elsewhere changes it.
+            async let keys: Void = approvals.refresh()
             await consent.load()
             await settings
+            await keys
         }
         .sheet(isPresented: $showingRoutines) {
             MacRoutinesSheet(viewModel: deps.makeRoutinesViewModel(for: session)) { showingRoutines = false }
@@ -60,8 +66,15 @@ struct MacCoordinatorSettingRow: View {
         .sheet(isPresented: $showingChooser) {
             MacCoordinatorChooserSheet(deps: deps, session: session) { id in
                 showingChooser = false
+                // A pick that lands as the lock comes on could only fail.
+                guard !locked else { return }
                 save(id)
             }
+        }
+        // A chooser opened before the keys were read closes when they turn
+        // out to lock the setting: a pick there could only fail.
+        .onChange(of: locked) { _, locked in
+            if locked { showingChooser = false }
         }
         .alert("Coordinator", isPresented: Binding(get: { saveError != nil }, set: { if !$0 { saveError = nil } })) {
             Button("OK") { saveError = nil }
@@ -72,8 +85,15 @@ struct MacCoordinatorSettingRow: View {
 
     /// The approval switches under the picker (`CoordinatorApprovalSwitches`).
     private var consentToggle: some View {
-        CoordinatorApprovalSwitches(consent: consent, userSettings: userSettings)
+        CoordinatorApprovalSwitches(consent: consent, userSettings: userSettings, locked: locked,
+                                    keysUnread: approvals.loadError != nil, retry: { await approvals.refresh() })
     }
 
     private var userSettings: UserSettingsStore { deps.userSettings(for: session) }
+
+    private var approvals: ApprovalCenter { deps.approvals(for: session) }
+
+    /// The account's approval key protects the Coordinator settings and
+    /// this device can't sign with it: changing them could only fail.
+    private var locked: Bool { approvals.locksCoordinatorSettings }
 }

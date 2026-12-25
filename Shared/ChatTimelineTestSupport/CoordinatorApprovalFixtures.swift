@@ -40,12 +40,19 @@ enum CoordinatorApprovalFixtures {
     }
 
     /// The renders: name, consent switch, auto-approve switch, file
-    /// transfers switch.
-    static let cases: [(name: String, consent: Bool, autoApprove: Bool?, transfers: Bool?)] = [
-        ("coordinator-before", true, nil, nil),
-        ("coordinator-after-off", true, false, false),
-        ("coordinator-after-on", true, true, true),
-        ("coordinator-after-consent-off", false, false, false),
+    /// transfers switch, whether this device can't sign for the account's
+    /// approval key (`locked`), and whether the last read of the keys
+    /// failed (`keysUnread`, which offers Try again). The "cant-sign" pair
+    /// is the same account drawn as it was before the lock and with it.
+    static let cases: [(name: String, consent: Bool, autoApprove: Bool?, transfers: Bool?, locked: Bool,
+                        keysUnread: Bool)] = [
+        ("coordinator-before", true, nil, nil, false, false),
+        ("coordinator-after-off", true, false, false, false, false),
+        ("coordinator-after-on", true, true, true, false, false),
+        ("coordinator-after-consent-off", false, false, false, false, false),
+        ("coordinator-cant-sign-before", true, false, true, false, false),
+        ("coordinator-cant-sign-after", true, false, true, true, false),
+        ("coordinator-cant-sign-retry", true, false, true, true, true),
     ]
 }
 #endif

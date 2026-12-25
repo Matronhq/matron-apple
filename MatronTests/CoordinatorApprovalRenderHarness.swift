@@ -35,8 +35,11 @@ final class CoordinatorApprovalRenderHarness: XCTestCase {
                     Section("Coordinator") {
                         LabeledContent("Conversation", value: "Coordinator")
                         Button("Change…") {}
+                            .disabled(shot.locked)
                         Button("Clear", role: .destructive) {}
-                        CoordinatorApprovalSwitches(consent: consent, userSettings: settings)
+                            .disabled(shot.locked)
+                        CoordinatorApprovalSwitches(consent: consent, userSettings: settings, locked: shot.locked,
+                                                    keysUnread: shot.keysUnread)
                         Label("Routines", systemImage: "clock.arrow.circlepath")
                     }
                 }
