@@ -84,10 +84,11 @@ extension JournalAPI: UnreadMarksWriting {
 /// so the list shows it unread and the badge counts it at once.
 ///
 /// The cursor is the store's `unread_marks_since` meta value, moved only by
-/// the hello and live frames. A `POST` answer is not applied at all: it is
-/// the journal's state when it took the write, which newer messages and
-/// feed changes may already have passed, and the feed carries the same
-/// change in order with the rest. Without a cursor the hello asks for
+/// the hello and live frames. A `POST` answer is not applied to the rows:
+/// it is the journal's state when it took the write, which newer messages
+/// and feed changes may already have passed, and the feed carries the same
+/// change in order with the rest. It only tells whether a mark changed the
+/// journal, and so whether its change on the feed is still to come. Without a cursor the hello asks for
 /// every mark.
 ///
 /// Mark as Read is not sent here: it is the conversation's `read_marker`,
@@ -374,11 +375,11 @@ public actor UnreadMarksSync {
                 }
                 continue
             }
-            // The journal's unmark settles one waiting to be sent again, and
-            // a mark after it cannot be this device's earlier one.
-            if !change.markedUnread {
+            // The journal's unmark settles one waiting to be sent again,
+            // unless this device's mark is still to come back: the feed is
+            // in order, so that unmark is older than the mark.
+            if !change.markedUnread, !ownMarkEchoDue.contains(id) {
                 retries[id] = nil
-                ownMarkEchoDue.remove(id)
             }
             guard var want = wanted[id] else {
                 applied.append(change)
@@ -489,12 +490,14 @@ public actor UnreadMarksSync {
         // What lands or is refused is only the choice this batch carries:
         // a newer one stays queued.
         do {
-            _ = try await writer.setMarkedUnread(batch.keys.sorted(), unread: state)
+            let changes = try await writer.setMarkedUnread(batch.keys.sorted(), unread: state)
             for (id, sent) in batch where wanted[id]?.generation == sent.generation { wanted[id] = nil }
             if state {
-                // A mark that landed with an unmark after a read waiting
-                // behind it: its change on the feed is still to come.
-                for id in batch.keys where inFlight[id]?.echoed != true
+                // A mark that changed the journal (its answer lists only
+                // what changed), with an unmark after a read waiting behind
+                // it: its change on the feed is still to come.
+                let landed = Set(changes.filter(\.markedUnread).map(\.convoID))
+                for id in batch.keys where landed.contains(id) && inFlight[id]?.echoed != true
                     && (retries[id] != nil || wanted[id]?.retries == true) {
                     ownMarkEchoDue.insert(id)
                 }
