@@ -375,12 +375,15 @@ public actor UnreadMarksSync {
                 }
                 continue
             }
-            // The journal's unmark settles one waiting to be sent again,
-            // unless this device's mark is still to come back: the feed is
-            // in order, so that unmark is older than the mark.
-            if !change.markedUnread, !ownMarkEchoDue.contains(id) {
-                retries[id] = nil
+            if !change.markedUnread, ownMarkEchoDue.contains(id) {
+                // This device's mark is still to come back, and the feed is
+                // in order: this unmark is older than that mark, and so
+                // older than the unmark after it. It settles nothing.
+                applied.append(change)
+                continue
             }
+            // The journal's unmark settles one waiting to be sent again.
+            if !change.markedUnread { retries[id] = nil }
             guard var want = wanted[id] else {
                 applied.append(change)
                 continue

@@ -853,6 +853,42 @@ final class UnreadMarksSyncTests: XCTestCase {
         XCTAssertEqual(try marked(store), [])
     }
 
+    func testAStaleUnmarkDoesNotSettleAnUnmarkOutWhileThisDevicesMarkIsDue() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        await writer.setAnswer([UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)])
+        let sync = await synced(store, writer)
+        // A first mark lands and comes back; the user reads it. That
+        // read's unmark is still on its way on the feed.
+        await sync.setMarkedUnread(["a"], unread: true)
+        await sync.waitUntilIdle()
+        await sync.apply(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)], at: 15))
+        await sync.noteRead(["a"], upTo: ["a": 0])
+        // A second mark, read again while it is out.
+        await writer.hold()
+        await sync.setMarkedUnread(["a"], unread: true)
+        try await waitForCalls(writer, 2)
+        await sync.noteRead(["a"], upTo: ["a": 0])
+        // It lands (its answer lists the change); the unmark goes out.
+        await writer.releaseOne()
+        try await waitForCalls(writer, 3)
+        // The first read's unmark arrives late: older than the second mark.
+        await sync.apply(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: false, unreadCount: 0)], at: 20))
+        await writer.setFailingUnmarks(true)
+        await writer.release()
+        await sync.waitUntilIdle()
+        await writer.setFailingUnmarks(false)
+        // Then the second mark's change.
+        await sync.apply(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)], at: 30))
+        XCTAssertEqual(try marked(store), [], "the row stays read")
+
+        await sync.applyHello(UnreadMarksDelta(changes: [], at: 40))
+        await sync.waitUntilIdle()
+        let calls = await writer.calls
+        XCTAssertEqual(calls.map(\.unread), [true, true, false, false], "the refused unmark is sent again")
+        XCTAssertEqual(try marked(store), [])
+    }
+
     func testTheFrameOfThisDevicesOwnMarkLeavesTheUnmarkWaiting() async throws {
         let store = try seeded(["a"])
         let writer = FakeWriter()
