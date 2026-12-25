@@ -397,8 +397,16 @@ public actor UnreadMarksSync {
                 wanted[id] = want
             }
         }
+        // What these changes settled is saved with them and the cursor, so
+        // a stop in between never leaves the cursor past a change whose
+        // settled state comes back on relaunch.
+        let (owed, echoes) = owedRetries()
         do {
-            try store.applyUnreadMarkChanges(applied, advancingSinceTo: delta.at)
+            try store.applyUnreadMarkChanges(applied, advancingSinceTo: delta.at,
+                                             unmarkRetries: owed == storedRetries ? nil : owed,
+                                             unmarkRetryEchoes: echoes == storedEchoes ? nil : echoes)
+            storedRetries = owed
+            storedEchoes = echoes
         } catch {
             Self.logger.error("unread marks not applied: \(error.localizedDescription, privacy: .public)")
         }
@@ -446,19 +454,26 @@ public actor UnreadMarksSync {
         startWorker()
     }
 
+    /// The unmarks owed now, and the owed ones whose mark's change is
+    /// still to come. Drops the expectations no unmark is owed for.
+    private func owedRetries() -> (owed: Set<String>, echoes: Set<String>) {
+        let owed = Set(retries.keys).union(wanted.filter { $0.value.retries }.keys)
+        ownMarkEchoDue.formIntersection(owed)
+        return (owed, ownMarkEchoDue)
+    }
+
     /// Keeps the store's list of owed unmarks in step: refused ones
     /// waiting, and retrying ones still going out.
     private func persistRetries() {
-        let owed = Set(retries.keys).union(wanted.filter { $0.value.retries }.keys)
-        ownMarkEchoDue.formIntersection(owed)
+        let (owed, echoes) = owedRetries()
         do {
             if owed != storedRetries {
                 try store.setUnmarkRetries(owed)
                 storedRetries = owed
             }
-            if ownMarkEchoDue != storedEchoes {
-                try store.setUnmarkRetryEchoes(ownMarkEchoDue)
-                storedEchoes = ownMarkEchoDue
+            if echoes != storedEchoes {
+                try store.setUnmarkRetryEchoes(echoes)
+                storedEchoes = echoes
             }
         } catch {
             Self.logger.error("unmark retries not saved: \(error.localizedDescription, privacy: .public)")

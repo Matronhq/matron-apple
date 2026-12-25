@@ -135,7 +135,14 @@ extension JournalStore {
     /// now while the replay of the messages that made it is still to come,
     /// and those messages count themselves as they land. Lowering clears a
     /// count left over from a snapshot that included the mark.
-    public func applyUnreadMarkChanges(_ changes: [UnreadMarkChange], advancingSinceTo at: Int64?) throws {
+    ///
+    /// `unmarkRetries` and `unmarkRetryEchoes`, when given, replace the
+    /// unmarks owed to the journal and the marks whose change is still to
+    /// come, in the same transaction: the cursor never moves past a change
+    /// without the state that change settled.
+    public func applyUnreadMarkChanges(_ changes: [UnreadMarkChange], advancingSinceTo at: Int64?,
+                                       unmarkRetries: Set<String>? = nil,
+                                       unmarkRetryEchoes: Set<String>? = nil) throws {
         try metrics.measureWrite("applyUnreadMarkChanges", on: db) { db in
             var pending = try Self.readPendingUnreadMarks(db)
             let pendingBefore = pending
@@ -150,6 +157,8 @@ extension JournalStore {
                 try record.updateChanges(db, from: original)
             }
             if pending != pendingBefore { try Self.writePendingUnreadMarks(db, pending) }
+            if let unmarkRetries { try Self.writeIDSet(db, key: Self.unmarkRetriesKey, unmarkRetries) }
+            if let unmarkRetryEchoes { try Self.writeIDSet(db, key: Self.unmarkRetryEchoesKey, unmarkRetryEchoes) }
             if let at { try Self.advanceUnreadMarksSince(db, to: at) }
         }
     }

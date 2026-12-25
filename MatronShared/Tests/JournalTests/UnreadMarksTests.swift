@@ -145,6 +145,29 @@ final class JournalStoreUnreadMarksTests: XCTestCase {
 
 /// The unmarks owed to the journal outlive a mirror rebuild, not sign-out.
 final class JournalStoreUnmarkRetriesTests: XCTestCase {
+    func testOneApplyOfMarkChangesSavesTheMarksTheCursorAndTheOwedUnmarks() throws {
+        let store = try makeTestStore(.queue)
+        try store.applyColdSnapshot([ConvoSummaryDTO(id: "a", title: "a", sessionState: "done", lastSeq: 0, snippet: "",
+                                                     createdAt: 0)], headSeq: 0)
+        try store.applyUnreadMarkChanges([UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)],
+                                         advancingSinceTo: 30, unmarkRetries: ["b", "c"], unmarkRetryEchoes: ["b"])
+        XCTAssertEqual(try store.conversation(id: "a")?.markedUnread, true)
+        XCTAssertEqual(try store.unreadMarksSince(), 30)
+        XCTAssertEqual(try store.unmarkRetries(), ["b", "c"])
+        XCTAssertEqual(try store.unmarkRetryEchoes(), ["b"])
+
+        // Without them, the saved sets stay as they are.
+        try store.applyUnreadMarkChanges([UnreadMarkChange(convoID: "a", markedUnread: false, unreadCount: 0)],
+                                         advancingSinceTo: 40)
+        XCTAssertEqual(try store.unreadMarksSince(), 40)
+        XCTAssertEqual(try store.unmarkRetries(), ["b", "c"])
+        XCTAssertEqual(try store.unmarkRetryEchoes(), ["b"])
+        // Empty sets clear them.
+        try store.applyUnreadMarkChanges([], advancingSinceTo: 50, unmarkRetries: [], unmarkRetryEchoes: [])
+        XCTAssertEqual(try store.unmarkRetries(), [])
+        XCTAssertEqual(try store.unmarkRetryEchoes(), [])
+    }
+
     func testAMirrorWipeKeepsOwedUnmarksAndSignOutClearsThem() throws {
         let store = try makeTestStore(.queue)
         try store.setUnmarkRetries(["a"])
