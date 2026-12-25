@@ -505,6 +505,16 @@ public actor UnreadMarksSync {
             if batch.values.contains(where: \.retries) { nextRetryDelay = retryDelay }
         } catch {
             Self.logger.warning("POST /unread-marks failed: \(error.localizedDescription, privacy: .public)")
+            if state {
+                // A mark whose answer was lost may still have landed: with
+                // an unmark after a read behind it, its change may still
+                // come. If it never landed, the entry goes once the unmark
+                // does.
+                for id in batch.keys where inFlight[id]?.echoed != true
+                    && (retries[id] != nil || wanted[id]?.retries == true) {
+                    ownMarkEchoDue.insert(id)
+                }
+            }
             var rollBack: [String] = []
             for (id, sent) in batch {
                 guard let want = wanted[id], want.generation == sent.generation else { continue }

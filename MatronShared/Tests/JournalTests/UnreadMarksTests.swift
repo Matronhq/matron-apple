@@ -289,6 +289,12 @@ final class UnreadMarksSyncTests: XCTestCase {
             gate = nil
         }
 
+        /// Lets the call waiting at the gate go on and holds the next one.
+        func releaseOne() {
+            gate?.resume()
+            gate = nil
+        }
+
         func setMarkedUnread(_ convoIDs: [String], unread: Bool) async throws -> [UnreadMarkChange] {
             calls.append((convoIDs, unread))
             if holds { await withCheckedContinuation { gate = $0 } }
@@ -789,8 +795,9 @@ final class UnreadMarksSyncTests: XCTestCase {
     func testAnotherDevicesMarkCancelsAWaitingUnmark() async throws {
         let store = try seeded(["a"])
         let writer = FakeWriter()
-        let sync = try await failedUnmarkAfterRead(store, writer)
-        // This device's mark never landed; another device marks it now.
+        // This device's mark changed nothing (its answer lists no change),
+        // so no change of its own is due; another device marks it now.
+        let sync = try await landedMarkThenFailedUnmark(store, writer, markChanged: false)
         await sync.apply(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)], at: 40))
         XCTAssertEqual(try marked(store), ["a"], "the other device's mark shows")
         await sync.applyHello(UnreadMarksDelta(changes: [], at: 50))
@@ -801,10 +808,11 @@ final class UnreadMarksSyncTests: XCTestCase {
 
     /// A mark goes out and lands, the user reads the conversation while it
     /// is out, and the unmark that follows fails.
-    private func landedMarkThenFailedUnmark(_ store: JournalStore, _ writer: FakeWriter) async throws -> UnreadMarksSync {
+    private func landedMarkThenFailedUnmark(_ store: JournalStore, _ writer: FakeWriter,
+                                            markChanged: Bool = true) async throws -> UnreadMarksSync {
         await writer.hold()
         // The journal took the mark: its answer lists the change.
-        await writer.setAnswer([UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)])
+        await writer.setAnswer(markChanged ? [UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)] : [])
         let sync = await synced(store, writer)
         await sync.setMarkedUnread(["a"], unread: true)
         try await waitForCalls(writer, 1)
@@ -814,6 +822,35 @@ final class UnreadMarksSyncTests: XCTestCase {
         await sync.waitUntilIdle()
         await writer.setFailingUnmarks(false)
         return sync
+    }
+
+    func testAMarkWhoseAnswerWasLostStillCountsAsThisDevicesOwnWhenItsChangeComes() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        await writer.hold()
+        let sync = await synced(store, writer)
+        await sync.setMarkedUnread(["a"], unread: true)
+        try await waitForCalls(writer, 1)
+        await sync.noteRead(["a"], upTo: ["a": 0])
+        // The journal takes the mark after the read, but its answer is
+        // lost: the POST throws. The unmark goes out straight after.
+        await writer.failOnce()
+        await writer.releaseOne()
+        try await waitForCalls(writer, 2)
+        // The mark's change arrives while the unmark is out, which the
+        // same flaky network then refuses.
+        await sync.apply(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)], at: 20))
+        await writer.setFailingUnmarks(true)
+        await writer.release()
+        await sync.waitUntilIdle()
+        await writer.setFailingUnmarks(false)
+        XCTAssertEqual(try marked(store), [], "read on this device")
+
+        await sync.applyHello(UnreadMarksDelta(changes: [], at: 50))
+        await sync.waitUntilIdle()
+        let calls = await writer.calls
+        XCTAssertEqual(calls.map(\.unread), [true, false, false], "the unmark is still owed and sent again")
+        XCTAssertEqual(try marked(store), [])
     }
 
     func testTheFrameOfThisDevicesOwnMarkLeavesTheUnmarkWaiting() async throws {
