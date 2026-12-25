@@ -155,11 +155,11 @@ public actor UnreadMarksSync {
     /// newer choice for the conversation drops its entry.
     private var retries: [String: UInt64] = [:]
     /// Conversations owing an unmark after a read whose mark from this
-    /// device landed (its `POST` succeeded) and has not come back on the
-    /// feed yet: the next marked change for them is that mark's. Any
-    /// other marked change for a conversation owing an unmark is another
-    /// device's, and its choice stands. Kept in the store with the owed
-    /// unmarks, so a hello after a relaunch tells them apart too.
+    /// device landed or may have (its `POST` was not refused) and has not
+    /// come back on the feed yet: the next marked change for them is that
+    /// mark's. Any other marked change for a conversation owing an unmark
+    /// is another device's, and its choice stands. Kept in the store with
+    /// the owed unmarks, so a hello after a relaunch tells them apart too.
     private var ownMarkEchoDue: Set<String> = []
     private var storedEchoes: Set<String>
     /// What the store holds of `retries` and the retrying unmarks still
@@ -523,7 +523,7 @@ public actor UnreadMarksSync {
             if batch.values.contains(where: \.retries) { nextRetryDelay = retryDelay }
         } catch {
             Self.logger.warning("POST /unread-marks failed: \(error.localizedDescription, privacy: .public)")
-            if state {
+            if state, !Self.refused(error) {
                 // A mark whose answer was lost may still have landed: with
                 // an unmark after a read behind it, its change may still
                 // come. If it never landed, the entry goes once the unmark
@@ -545,6 +545,21 @@ public actor UnreadMarksSync {
             }
             _ = try? store.setMarkedUnread(rollBack, unread: !state)
             if !retries.isEmpty { scheduleRetry() }
+        }
+    }
+
+    /// The journal answered 4xx, which it does before it writes the mark:
+    /// it never landed. No answer, a 5xx (which can come after the write)
+    /// or an answer that is not JSON may follow a mark that did.
+    private static func refused(_ error: any Error) -> Bool {
+        switch error as? JournalAPIError {
+        case .badCredentials, .lockedOut, .rateLimited, .unauthenticated, .forbidden, .notFound, .conflict,
+             .approvalRequired, .approvalInvalid, .accountLocked:
+            return true
+        case .http(let status, _):
+            return (400..<500).contains(status)
+        case .transport, nil:
+            return false
         }
     }
 

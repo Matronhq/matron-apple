@@ -296,14 +296,15 @@ final class UnreadMarksSyncTests: XCTestCase {
         var answer: [UnreadMarkChange] = []
         var gate: CheckedContinuation<Void, Never>?
         var holds = false
-        var failsOnce = false
+        var failsOnce: JournalAPIError?
 
         var failingUnmarks = false
 
         func setFailing(_ value: Bool) { failing = value }
         func setFailingUnmarks(_ value: Bool) { failingUnmarks = value }
-        /// The next call fails; the ones after it do as `failing` says.
-        func failOnce() { failsOnce = true }
+        /// The next call fails with `error`; the ones after it do as
+        /// `failing` says.
+        func failOnce(_ error: JournalAPIError = .transport("offline")) { failsOnce = error }
         func setAnswer(_ changes: [UnreadMarkChange]) { answer = changes }
         func hold() { holds = true }
         func release() {
@@ -321,9 +322,9 @@ final class UnreadMarksSyncTests: XCTestCase {
         func setMarkedUnread(_ convoIDs: [String], unread: Bool) async throws -> [UnreadMarkChange] {
             calls.append((convoIDs, unread))
             if holds { await withCheckedContinuation { gate = $0 } }
-            if failsOnce {
-                failsOnce = false
-                throw JournalAPIError.transport("offline")
+            if let error = failsOnce {
+                failsOnce = nil
+                throw error
             }
             if failing || (failingUnmarks && !unread) { throw JournalAPIError.transport("offline") }
             return answer
@@ -848,6 +849,17 @@ final class UnreadMarksSyncTests: XCTestCase {
     }
 
     func testAMarkWhoseAnswerWasLostStillCountsAsThisDevicesOwnWhenItsChangeComes() async throws {
+        try await assertAMarkThatMayHaveLandedCountsAsOwn(failingWith: .transport("offline"))
+    }
+
+    func testAMarkAnswered5xxStillCountsAsThisDevicesOwnWhenItsChangeComes() async throws {
+        // A proxy's timeout can come after the journal took the mark.
+        try await assertAMarkThatMayHaveLandedCountsAsOwn(failingWith: .http(status: 502, message: "bad gateway"))
+    }
+
+    private func assertAMarkThatMayHaveLandedCountsAsOwn(failingWith error: JournalAPIError,
+                                                         file: StaticString = #filePath,
+                                                         line: UInt = #line) async throws {
         let store = try seeded(["a"])
         let writer = FakeWriter()
         await writer.hold()
@@ -857,7 +869,7 @@ final class UnreadMarksSyncTests: XCTestCase {
         await sync.noteRead(["a"], upTo: ["a": 0])
         // The journal takes the mark after the read, but its answer is
         // lost: the POST throws. The unmark goes out straight after.
-        await writer.failOnce()
+        await writer.failOnce(error)
         await writer.releaseOne()
         try await waitForCalls(writer, 2)
         // The mark's change arrives while the unmark is out, which the
@@ -867,13 +879,38 @@ final class UnreadMarksSyncTests: XCTestCase {
         await writer.release()
         await sync.waitUntilIdle()
         await writer.setFailingUnmarks(false)
-        XCTAssertEqual(try marked(store), [], "read on this device")
+        XCTAssertEqual(try marked(store), [], "read on this device", file: file, line: line)
 
         await sync.applyHello(UnreadMarksDelta(changes: [], at: 50))
         await sync.waitUntilIdle()
         let calls = await writer.calls
-        XCTAssertEqual(calls.map(\.unread), [true, false, false], "the unmark is still owed and sent again")
-        XCTAssertEqual(try marked(store), [])
+        XCTAssertEqual(calls.map(\.unread), [true, false, false], "the unmark is still owed and sent again",
+                       file: file, line: line)
+        XCTAssertEqual(try marked(store), [], file: file, line: line)
+    }
+
+    func testAMarkRefusedWithA4xxNeverCountsAsThisDevicesOwn() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        await writer.hold()
+        let sync = await synced(store, writer)
+        await sync.setMarkedUnread(["a"], unread: true)
+        try await waitForCalls(writer, 1)
+        await sync.noteRead(["a"], upTo: ["a": 0])
+        // The journal refuses the mark before writing it, and the unmark
+        // after the read is refused too.
+        await writer.failOnce(.http(status: 400, message: "bad request"))
+        await writer.setFailingUnmarks(true)
+        await writer.release()
+        await sync.waitUntilIdle()
+        await writer.setFailingUnmarks(false)
+        // So a mark on the feed now is another device's.
+        await sync.apply(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)], at: 40))
+        XCTAssertEqual(try marked(store), ["a"], "the other device's mark shows")
+        await sync.applyHello(UnreadMarksDelta(changes: [], at: 50))
+        await sync.waitUntilIdle()
+        let calls = await writer.calls
+        XCTAssertEqual(calls.map(\.unread), [true, false], "and the waiting unmark does not take it off")
     }
 
     func testAStaleUnmarkDoesNotSettleAnUnmarkOutWhileThisDevicesMarkIsDue() async throws {
