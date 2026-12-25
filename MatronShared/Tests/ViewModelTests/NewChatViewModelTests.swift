@@ -193,6 +193,12 @@ private func agent(_ id: Int64, name: String = "dev", connected: Bool) -> Device
               lag: 0, lastSeenAt: nil, isSelf: false, connected: connected)
 }
 
+/// The subjects a test's approval signer was asked to sign.
+private actor SignedSubjects {
+    private(set) var subjects: [ApprovalSubject] = []
+    func add(_ subject: ApprovalSubject) { subjects.append(subject) }
+}
+
 @MainActor
 final class NewChatViewModelTests: XCTestCase {
     private func foldersReply(_ json: String) -> RPCReply {
@@ -466,6 +472,44 @@ final class NewChatViewModelTests: XCTestCase {
         vm.selectedAgent = "codex"
         await vm.start(workdir: "~/dev/app")
         XCTAssertEqual(fake.requests.last?.params["agent"] as? String, "codex")
+    }
+
+    func test_start_onAProtectedBox_signsTheAgentModelAndBrowserItSends() async throws {
+        let fake = FakeAgentRPCProvider()
+        fake.devicesResult = .success([DeviceDTO(id: 9, kind: "agent", name: "box-a", createdAt: 0, cursor: 0, lag: 0,
+                                                 lastSeenAt: nil, isSelf: false, connected: true, isProtected: true)])
+        fake.replies["recent_folders"] = foldersReply(#"""
+        {"folders":[],"default_agent":"claude",
+         "agent_options":[{"value":"claude","label":"Claude Code"},{"value":"codex","label":"Codex"}],
+         "model_options":[{"value":"opus","label":"Opus"}]}
+        """#)
+        fake.replies["start"] = .ok(resultData: Data(#"{"convo_id":"c-new"}"#.utf8))
+        let vm = NewChatViewModel(api: fake, capacityCache: InMemoryBoxCapacityCache())
+        let signed = SignedSubjects()
+        vm.approvalSigner = { request in
+            await signed.add(request.subject)
+            return SignedApproval(statement: "st", signature: "sig")
+        }
+        await vm.load()
+        vm.selectedModel = "opus"
+        vm.browserEnabled = true
+        await vm.start(workdir: "~/dev/app")
+
+        let sent = try XCTUnwrap(fake.requests.last?.params)
+        XCTAssertEqual(sent["agent"] as? String, "claude")
+        XCTAssertEqual(sent["model"] as? String, "opus")
+        XCTAssertEqual(sent["browser"] as? Bool, true)
+        XCTAssertEqual((sent["approval"] as? [String: String])?["statement"], "st")
+        let subjects = await signed.subjects
+        let subject = try XCTUnwrap(subjects.first)
+        // What is signed is the hash of what is sent, as the box will
+        // compute it from the params it receives.
+        XCTAssertEqual(subject["params_sha256"],
+                       ApprovalSubjects.sha256(#"{"agent":"claude","browser":true,"model":"opus"}"#))
+        XCTAssertEqual(subject["params_sha256"],
+                       ApprovalSubjects.sha256(try XCTUnwrap(ApprovalSubjects.startParamsCanonical(sent))))
+        XCTAssertEqual(subject["box"], "box-a")
+        XCTAssertEqual(subject["workdir"], "~/dev/app")
     }
 
     func test_codexPick_hidesTheModelPicker_andOmitsTheModel() async {

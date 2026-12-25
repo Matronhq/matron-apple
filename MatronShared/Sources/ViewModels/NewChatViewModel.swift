@@ -728,12 +728,16 @@ public final class NewChatViewModel {
         if selectedAgent == AgentOption.claude, let model = pinnedModel ?? selectedModel { params["model"] = model }
         // Starting a session on a protected box is an account action once
         // the account has an approval key: the box (and the journal) check
-        // a signature over the box, the folder and the prompt's hash.
+        // a signature over the box, the folder and the prompt's hash, and
+        // over the agent, the model and browser tools as they are sent
+        // here. Without that last part the box refuses a start that names
+        // an agent and starts its own default model.
         if agent.isProtected, let approvalSigner {
             do {
+                let subject = try ApprovalSubjects.start(box: agent.name, workdir: trimmed.isEmpty ? nil : trimmed,
+                                                         prompt: nil, params: params)
                 let request = ApprovalRequest(
-                    kind: .account,
-                    subject: ApprovalSubjects.start(box: agent.name, workdir: trimmed.isEmpty ? nil : trimmed, prompt: nil),
+                    kind: .account, subject: subject,
                     headline: "Start a session on \(agent.name)", box: agent.name)
                 if let approval = try await approvalSigner(request) { params["approval"] = approval.json }
                 // The sheet may have closed, or another box been picked,
