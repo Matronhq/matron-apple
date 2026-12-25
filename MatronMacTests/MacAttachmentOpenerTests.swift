@@ -98,24 +98,51 @@ final class WebMediaPlayerTests: XCTestCase {
 }
 
 /// When a video chip's poster costs a background fetch.
+///
+/// Posters are fetched on `MacVideoThumbnails`' own queue, two at a time,
+/// and the queue is shared with every other test. So a test waits for the
+/// fetches it expects, up to `timeout`, instead of sleeping for a fixed time
+/// that a busy machine can overrun.
 final class MacVideoThumbnailsTests: XCTestCase {
+    /// Long enough for the queue to finish another test's posters first. A
+    /// passing test never waits it out.
+    private let timeout: TimeInterval = 30
+
+    /// Fetches can run at the same time on different threads, so the count
+    /// takes a lock.
     final class Counter: @unchecked Sendable {
-        var fetches = 0
+        private let lock = NSLock()
+        private var count = 0
+        var fetches: Int { lock.withLock { count } }
+        func add() { lock.withLock { count += 1 } }
     }
 
     @MainActor
-    private func ask(_ name: String, mime: String? = nil, size: Int64?, counter: Counter) {
+    private func ask(_ name: String, blobRef: String = UUID().uuidString, size: Int64?,
+                     counter: Counter, fetched: XCTestExpectation? = nil) {
         _ = MacVideoThumbnails.shared.poster(
-            name: name, blobRef: UUID().uuidString, mime: mime, size: size,
-            fetch: { counter.fetches += 1; return nil })
+            name: name, blobRef: blobRef, mime: nil, size: size,
+            fetch: { counter.add(); fetched?.fulfill(); return nil })
+    }
+
+    /// Waits until the queue reaches a poster asked for now. The queue starts
+    /// its jobs in the order they were asked for, so by then any poster asked
+    /// for earlier has been started too.
+    @MainActor
+    private func waitForTheQueue() async {
+        let reached = expectation(description: "a poster asked for later is fetched")
+        ask("later.mp4", size: 1_000, counter: Counter(), fetched: reached)
+        await fulfillment(of: [reached], timeout: timeout)
     }
 
     @MainActor
     func testSmallVideosAreFetchedForTheirPoster() async {
         let counter = Counter()
-        ask("clip.webm", size: 2_000_000, counter: counter)
-        ask("clip.mp4", size: 40_000_000, counter: counter)
-        try? await Task.sleep(for: .milliseconds(300))
+        let fetched = expectation(description: "both posters are fetched")
+        fetched.expectedFulfillmentCount = 2
+        ask("clip.webm", size: 2_000_000, counter: counter, fetched: fetched)
+        ask("clip.mp4", size: 40_000_000, counter: counter, fetched: fetched)
+        await fulfillment(of: [fetched], timeout: timeout)
         XCTAssertEqual(counter.fetches, 2)
     }
 
@@ -126,7 +153,7 @@ final class MacVideoThumbnailsTests: XCTestCase {
         ask("unknown.webm", size: nil, counter: counter)
         ask("voice.m4a", size: 10_000, counter: counter)
         ask("report.pdf", size: 10_000, counter: counter)
-        try? await Task.sleep(for: .milliseconds(300))
+        await waitForTheQueue()
         XCTAssertEqual(counter.fetches, 0)
     }
 
@@ -134,11 +161,13 @@ final class MacVideoThumbnailsTests: XCTestCase {
     func testAFailedFetchIsNotRetriedOnRedraw() async {
         let counter = Counter()
         let blobRef = UUID().uuidString
-        for _ in 0..<3 {
-            _ = MacVideoThumbnails.shared.poster(name: "clip.mp4", blobRef: blobRef, mime: nil, size: 1_000,
-                                                 fetch: { counter.fetches += 1; return nil })
-            try? await Task.sleep(for: .milliseconds(100))
-        }
+        let fetched = expectation(description: "the first fetch")
+        ask("clip.mp4", blobRef: blobRef, size: 1_000, counter: counter, fetched: fetched)
+        await fulfillment(of: [fetched], timeout: timeout)
+        // Two redraws once that fetch has come back with nothing.
+        ask("clip.mp4", blobRef: blobRef, size: 1_000, counter: counter)
+        ask("clip.mp4", blobRef: blobRef, size: 1_000, counter: counter)
+        await waitForTheQueue()
         XCTAssertEqual(counter.fetches, 1)
     }
 
@@ -158,17 +187,27 @@ extension MacVideoThumbnailsTests {
     func testAClickDuringAPosterFetchJoinsIt() async throws {
         let blobRef = UUID().uuidString
         let counter = Counter()
+        let fetching = expectation(description: "the poster fetch has started")
+        // The fetch waits on this until the click has found it. Opened on
+        // the way out too, so a failed test can't leave the queue stuck.
+        let (gate, openGate) = AsyncStream<Never>.makeStream()
+        defer { openGate.finish() }
         _ = MacVideoThumbnails.shared.poster(
             name: "clip.mp4", blobRef: blobRef, mime: nil, size: 1_000,
             fetch: {
-                counter.fetches += 1
-                try? await Task.sleep(for: .milliseconds(200))
+                counter.add()
+                fetching.fulfill()
+                for await _ in gate {}
                 return Data("not really a movie".utf8)
             })
-        try await Task.sleep(for: .milliseconds(50))
+        await fulfillment(of: [fetching], timeout: timeout)
+        // `inFlightFile` runs on the main actor without a break until it
+        // waits on the fetch, so this task only runs once it has found it.
+        Task { @MainActor in openGate.finish() }
         let joined = await MacVideoThumbnails.shared.inFlightFile(name: "clip.mp4", blobRef: blobRef)
         XCTAssertEqual(joined, AttachmentTempFiles.destination(name: "clip.mp4", blobRef: blobRef))
         XCTAssertEqual(counter.fetches, 1)
-        try? FileManager.default.removeItem(at: joined!.deletingLastPathComponent())
+        let file = try XCTUnwrap(joined)
+        try? FileManager.default.removeItem(at: file.deletingLastPathComponent())
     }
 }
