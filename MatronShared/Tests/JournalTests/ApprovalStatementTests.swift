@@ -140,6 +140,78 @@ final class ApprovalStatementTests: XCTestCase {
         XCTAssertThrowsError(try CanonicalJSON.string(.object([text(0x1FFFF): .null])))
     }
 
+    func test_canonicalJSON_writesBooleans() throws {
+        XCTAssertEqual(try CanonicalJSON.string(.object(["a": .bool(true), "b": .bool(false)])), #"{"a":true,"b":false}"#)
+    }
+
+    // MARK: Start params
+
+    /// The journal's shared vectors (`test/fixtures/start-params-vectors.json`):
+    /// the form of a start's extras that `params_sha256` is the hash of.
+    /// The box computes the same bytes from the params it receives.
+    private static let startParamsVectors: [(note: String, params: [String: Any], canonical: String, sha256: String)] = [
+        ("no extras", ["workdir": "/w", "prompt": "hi"],
+         "{}", "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"),
+        ("params that are not extras are left out",
+         ["workdir": "/w", "prompt": "hi", "spawn_id": "sp1", "from_name": "box-a",
+          "approval": ["statement": "s", "signature": "g"]],
+         "{}", "44136fa355b3678a1146ad16f7e8649e94fb4fc21fe77e8310c060f61caaff8a"),
+        ("one string", ["model": "opus"], #"{"model":"opus"}"#, "3b6166240df66a70606cf24065eb39d43048ce465a20deb9a7f65f070e0a674f"),
+        ("keys are sorted, whatever order they were sent in", ["room_id": "r1", "model": "opus", "agent": "codex"],
+         #"{"agent":"codex","model":"opus","room_id":"r1"}"#, "c0caa205b2ff7ffbdaacfe72c82517eeecb1b57ba3bb592e567818f59ae5283b"),
+        ("every extra",
+         ["agent": "claude", "browser": true, "effort": "high", "mission_num": 12, "model": "opus[1m]",
+          "room_id": "0b0e6a52-6a5e-4c55-9a43-6d1f6c1b7a10"],
+         #"{"agent":"claude","browser":true,"effort":"high","mission_num":12,"model":"opus[1m]","room_id":"0b0e6a52-6a5e-4c55-9a43-6d1f6c1b7a10"}"#,
+         "a6266012d7d6162b68b933f56fb20dabb3e293cd11c3ad9ec295dccbb91c654c"),
+        ("absent, null and empty values are left out", ["agent": NSNull(), "effort": "", "model": "sonnet"],
+         #"{"model":"sonnet"}"#, "97e3b9f3971e21c530ed29da9d7e140cae979d5f375dd7f10f60d5d125eeab88"),
+        ("false and zero are values, and stay", ["browser": false, "mission_num": 0],
+         #"{"browser":false,"mission_num":0}"#, "6bcd5c5f3eaf11c821b85a597c51023bef77edc8c77f95a45e6a52224bce99b6"),
+        ("a number is written as JSON writes it", ["mission_num": 4217], #"{"mission_num":4217}"#, "8e092d9dae915738c6a5e1b9edacfcc7634668a3423968e2e15604c49c64bcdb"),
+        ("a slash is not escaped", ["model": "vendor/model-1"], #"{"model":"vendor/model-1"}"#, "a9e14b4f729dae25d1de92230a05fb6ca5e101ab6e08e834cb9da1dadb99afca"),
+        ("quotes, backslashes and control characters are escaped as JSON.stringify does",
+         ["model": "a\"b\\c\nd\te\u{01}"], #"{"model":"a\"b\\c\nd\te\u0001"}"#, "5e26f43e94424fe7806cd84c818036f7ffcde8ebf3d7088ed4285ba963d4f0a2"),
+        ("non-ASCII text is written as UTF-8, not escaped", ["model": "modèle-é", "effort": "高"],
+         #"{"effort":"高","model":"modèle-é"}"#, "cc1824545f0fce9e72160104325dcfe1ccde8a67b8f86bc0ef558c6dbf1d78e5"),
+        ("U+2028 is written as it is", ["model": "x\u{2028}y"], "{\"model\":\"x\u{2028}y\"}", "b4c921e3360830561b1732266bdb1194eb62b672c131ce8b826cec210b77ab27"),
+    ]
+
+    func test_startParams_matchTheSharedVectors() throws {
+        for vector in Self.startParamsVectors {
+            let canonical = try ApprovalSubjects.startParamsCanonical(vector.params)
+            // A start with no extras has no canonical form to sign: the
+            // vectors' `{}` is what a box computes, never what is signed.
+            XCTAssertEqual(canonical ?? "{}", vector.canonical, vector.note)
+            XCTAssertEqual(ApprovalSubjects.sha256(canonical ?? "{}"), vector.sha256, vector.note)
+        }
+    }
+
+    func test_startParams_parsedJSONReadsLikeNativeValues() throws {
+        // As a reply or a stored request would carry them: NSNumber for
+        // both the boolean and the number.
+        let parsed = try XCTUnwrap(JSONSerialization.jsonObject(
+            with: Data(#"{"browser":true,"mission_num":12,"model":"opus"}"#.utf8)) as? [String: Any])
+        XCTAssertEqual(try ApprovalSubjects.startParamsCanonical(parsed), #"{"browser":true,"mission_num":12,"model":"opus"}"#)
+    }
+
+    func test_startParams_refuseWhatTheSignedFormCannotSay() {
+        XCTAssertThrowsError(try ApprovalSubjects.startParamsCanonical(["model": ["a"]])) {
+            XCTAssertEqual($0 as? ApprovalSubjects.StartParamsFailure, .unsupportedValue("model"))
+        }
+        XCTAssertThrowsError(try ApprovalSubjects.startParamsCanonical(["mission_num": 1.5]))
+    }
+
+    func test_startSubject_signsTheExtras_andOnlyWhenThereAreSome() throws {
+        let plain = try ApprovalSubjects.start(box: "box-a", workdir: "~/app", prompt: nil, params: ["workdir": "~/app"])
+        XCTAssertNil(plain["params_sha256"])
+        let picked = try ApprovalSubjects.start(box: "box-a", workdir: "~/app", prompt: nil,
+                                                params: ["workdir": "~/app", "agent": "codex", "model": "opus"])
+        XCTAssertEqual(picked["params_sha256"], ApprovalSubjects.sha256(#"{"agent":"codex","model":"opus"}"#))
+        XCTAssertEqual(picked["op"], "start")
+        XCTAssertTrue(ApprovalSubjects.isValid(picked))
+    }
+
     // MARK: Subjects
 
     func test_subject_longValuesAreHashedUnderNameSha256() {
@@ -161,7 +233,7 @@ final class ApprovalStatementTests: XCTestCase {
                        ["op": "spawn", "ask": "0d6f2c1e-8a3b-4c5d-9e7f-1a2b3c4d5e6f", "box": "box-a", "workdir": "~/app",
                         "decision": "approve",
                         "task_sha256": "a25400641734a8a4ec570337327a4a3f0cd9934ccf2dd04a50addf5c26730fa5"])
-        XCTAssertEqual(ApprovalSubjects.start(box: "box-a", workdir: "~/app", prompt: "Check the deploy logs"),
+        XCTAssertEqual(try ApprovalSubjects.start(box: "box-a", workdir: "~/app", prompt: "Check the deploy logs"),
                        ["op": "start", "box": "box-a", "workdir": "~/app",
                         "prompt_sha256": "69ee4ed03967748aac3e91b0bb1e54bdd92b0bd93f52f18584b7f5fe508de0ba"])
         XCTAssertEqual(ApprovalSubjects.unlockBox(box: "box-a", minutes: 30),

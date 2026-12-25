@@ -8,13 +8,14 @@ import MatronModels
 // vectors pin every byte of what is built here.
 
 /// RFC 8785 canonical JSON for what a statement can hold: strings,
-/// integers, `null` and objects. No whitespace, object keys sorted by
+/// integers, booleans, `null` and objects. No whitespace, object keys sorted by
 /// UTF-16 code units, strings written as ECMAScript's `JSON.stringify`
 /// writes them.
 public enum CanonicalJSON {
     public indirect enum Value: Equatable, Sendable {
         case string(String)
         case int(Int64)
+        case bool(Bool)
         case null
         case object([String: Value])
     }
@@ -35,6 +36,7 @@ public enum CanonicalJSON {
         switch value {
         case .null: out += "null"
         case .int(let n): out += String(n)
+        case .bool(let b): out += b ? "true" : "false"
         case .string(let s): try writeString(s, into: &out)
         case .object(let members):
             out += "{"
@@ -326,9 +328,52 @@ public enum ApprovalSubjects {
     }
 
     /// A client's own `start` on a protected box. An absent workdir is
-    /// `""` and an absent prompt hashes as `""`.
-    public static func start(box: String, workdir: String?, prompt: String?) -> ApprovalSubject {
-        build("start", [("box", box), ("workdir", workdir ?? "")], fixed: ["prompt_sha256": sha256(prompt ?? "")])
+    /// `""` and an absent prompt hashes as `""`. `params` is the request's
+    /// own params: when they carry any of the start's other choices
+    /// (`startExtras`), the subject signs them as `params_sha256`, so the
+    /// box starts the agent and model the user picked and nothing else.
+    /// Throws when a choice cannot be written in the signed form.
+    public static func start(box: String, workdir: String?, prompt: String?,
+                             params: [String: Any] = [:]) throws -> ApprovalSubject {
+        var subject = build("start", [("box", box), ("workdir", workdir ?? "")],
+                            fixed: ["prompt_sha256": sha256(prompt ?? "")])
+        if let canonical = try startParamsCanonical(params) { subject["params_sha256"] = sha256(canonical) }
+        return subject
+    }
+
+    /// The start params a signed start covers beyond the prompt, the box
+    /// and the folder: the ones that change what a start does.
+    public static let startExtras = ["agent", "browser", "effort", "mission_num", "model", "room_id"]
+
+    public enum StartParamsFailure: Error, Equatable {
+        /// An extra holds something other than a string, a whole number or
+        /// a boolean, which the signed form cannot say.
+        case unsupportedValue(String)
+    }
+
+    /// The form of a start's extras that `params_sha256` is the hash of,
+    /// byte for byte what the box computes from the params it receives: a
+    /// JSON object of exactly the extras `params` carries, keys sorted,
+    /// values as sent, strings written as `JSON.stringify` writes them. An
+    /// absent, null or empty value is left out. Nil when the start carries
+    /// no extra: such a start is signed without `params_sha256`.
+    public static func startParamsCanonical(_ params: [String: Any]) throws -> String? {
+        var members: [String: CanonicalJSON.Value] = [:]
+        for key in startExtras {
+            guard let value = params[key], !(value is NSNull) else { continue }
+            // A boolean reaches here as an NSNumber that also reads as an
+            // integer, so it is told apart by its type first.
+            if let number = value as? NSNumber, CFGetTypeID(number) == CFBooleanGetTypeID() {
+                members[key] = .bool(number.boolValue)
+            } else if let text = value as? String {
+                if !text.isEmpty { members[key] = .string(text) }
+            } else if let number = value as? NSNumber, let whole = Int64(exactly: number.doubleValue) {
+                members[key] = .int(whole)
+            } else {
+                throw StartParamsFailure.unsupportedValue(key)
+            }
+        }
+        return members.isEmpty ? nil : try CanonicalJSON.string(.object(members))
     }
 
     // MARK: Integrations
