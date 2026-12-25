@@ -184,23 +184,55 @@ final class PasteMenuDiagnosticTests: XCTestCase {
         )
     }
 
+    /// Hands the copied zip straight to the paste delegate, as UIKit does
+    /// once Paste is tapped, instead of driving `paste(_:)` through the
+    /// system pasteboard as the photo tests above do.
+    ///
+    /// A file on the pasteboard is fetched from the pasteboard service,
+    /// which reads it through file coordination, and `paste(_:)` waits for
+    /// that service on the main thread. On a simulator that has just booted
+    /// the service can take longer than any wait worth having here, and
+    /// nothing reached the tray in time. What this test is for (a zip
+    /// counts as a file, keeps its name and its type, and lands in the tray
+    /// with nothing typed into the field) all happens in the delegate.
+    /// `test_pasteIsOffered_forACopiedZipFile` covers the pasteboard half.
     @MainActor
     func test_pastingACopiedZipFile_stagesItUnderItsOwnName() async throws {
         let harness = makeHarness()
-        UIPasteboard.general.itemProviders = [try zipFileProvider(named: "archive.zip")]
-        try? await Task.sleep(nanoseconds: 500_000_000)
+        let item = PastedItem(itemProvider: try zipFileProvider(named: "archive.zip"))
 
-        harness.target.paste(nil)
+        harness.coordinator.textPasteConfigurationSupporting(harness.target, transform: item)
 
+        XCTAssertEqual(item.result, .nothing, "a pasted file must not also put text in the composer")
         try await waitUntil("the zip reaches the tray") {
-            !harness.viewModel.stagedAttachments.isEmpty
+            !harness.viewModel.stagedAttachments.isEmpty || harness.viewModel.sendError != nil
         }
+        XCTAssertNil(harness.viewModel.sendError)
         let staged = try XCTUnwrap(harness.viewModel.stagedAttachments.first)
         XCTAssertEqual(staged.filename, "archive.zip")
         XCTAssertEqual(staged.mimeType, "application/zip")
         XCTAssertEqual(staged.sizeBytes, 22)
         XCTAssertEqual((harness.target as? UITextView)?.text, "")
         harness.viewModel.discardAttachments()
+    }
+
+    /// One item of a paste, as UIKit hands it to the paste delegate. Records
+    /// what the delegate asked to have put in the field.
+    private final class PastedItem: NSObject, UITextPasteItem {
+        enum Result: Equatable { case nothing, fieldDefault, text }
+
+        let itemProvider: NSItemProvider
+        let localObject: Any? = nil
+        let defaultAttributes: [NSAttributedString.Key: Any] = [:]
+        private(set) var result: Result?
+
+        init(itemProvider: NSItemProvider) { self.itemProvider = itemProvider }
+
+        func setResult(string: String) { result = .text }
+        func setResult(attributedString string: NSAttributedString) { result = .text }
+        func setResult(attachment textAttachment: NSTextAttachment) { result = .text }
+        func setNoResult() { result = .nothing }
+        func setDefaultResult() { result = .fieldDefault }
     }
 
     /// An empty zip archive on disk, wrapped the way a file copy is.
