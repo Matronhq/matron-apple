@@ -148,10 +148,13 @@ final class JournalStoreUnmarkRetriesTests: XCTestCase {
     func testAMirrorWipeKeepsOwedUnmarksAndSignOutClearsThem() throws {
         let store = try makeTestStore(.queue)
         try store.setUnmarkRetries(["a"])
+        try store.setUnmarkRetryEchoes(["a"])
         try store.wipe()
         XCTAssertEqual(try store.unmarkRetries(), ["a"], "snapshot_required must not drop an unsent unmark")
+        XCTAssertEqual(try store.unmarkRetryEchoes(), ["a"])
         try store.wipeOutbox()
         XCTAssertEqual(try store.unmarkRetries(), [], "sign-out does")
+        XCTAssertEqual(try store.unmarkRetryEchoes(), [])
     }
 }
 
@@ -821,6 +824,63 @@ final class UnreadMarksSyncTests: XCTestCase {
         await sync.waitUntilIdle()
         let calls = await writer.calls
         XCTAssertEqual(calls.map(\.unread), [true, false, false], "the unmark is still sent")
+        XCTAssertEqual(try marked(store), [])
+    }
+
+    func testAnEarlyFrameOfThisDevicesMarkIsNotExpectedAgain() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        await writer.hold()
+        let sync = await synced(store, writer)
+        await sync.setMarkedUnread(["a"], unread: true)
+        try await waitForCalls(writer, 1)
+        // The mark's own change comes back while its POST is out, before
+        // the read.
+        await sync.apply(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)], at: 20))
+        let read = await sync.readStarting(["a"])
+        await sync.noteRead(["a"], upTo: ["a": 4], since: read)
+        await writer.release()
+        await sync.waitUntilIdle()
+        // While the unmark after the read waits for the marker: the read
+        // clears the mark, then another device marks it.
+        await sync.apply(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: false, unreadCount: 0)], at: 30))
+        await sync.apply(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)], at: 40))
+        await sync.readSettled(read)
+        await sync.waitUntilIdle()
+        let calls = await writer.calls
+        XCTAssertEqual(calls.map(\.unread), [true], "the other device's mark is not taken for this one's")
+        XCTAssertEqual(try marked(store), ["a"])
+    }
+
+    func testAfterARelaunchTheHellosReplayOfThisDevicesMarkLeavesTheUnmarkOwed() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        _ = try await landedMarkThenFailedUnmark(store, writer)
+        // The app quits before the mark's change arrives; the hello brings it.
+        let relaunched = UnreadMarksSync(store: store, writer: writer)
+        await relaunched.applyHello(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)],
+                                                     at: 50))
+        await relaunched.waitUntilIdle()
+        let calls = await writer.calls
+        XCTAssertEqual(calls.map(\.unread), [true, false, false], "the unmark is still sent")
+        XCTAssertEqual(try marked(store), [])
+    }
+
+    func testAFullReplayHelloLeavesTheUnmarkOwed() async throws {
+        let store = try seeded(["a"])
+        let writer = FakeWriter()
+        let sync = try await landedMarkThenFailedUnmark(store, writer)
+        await sync.apply(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)], at: 40))
+        // A mirror rebuild: no cursor, so the hello lists every mark the
+        // journal holds, this device's own included, in no order.
+        try store.wipe()
+        try store.applyColdSnapshot([ConvoSummaryDTO(id: "a", title: "a", sessionState: "done", lastSeq: 0, snippet: "",
+                                                     createdAt: 0)], headSeq: 0)
+        await sync.applyHello(UnreadMarksDelta(changes: [UnreadMarkChange(convoID: "a", markedUnread: true, unreadCount: 1)],
+                                               at: 60))
+        await sync.waitUntilIdle()
+        let calls = await writer.calls
+        XCTAssertEqual(calls.map(\.unread), [true, false, false], "a full list proves no other device acted")
         XCTAssertEqual(try marked(store), [])
     }
 

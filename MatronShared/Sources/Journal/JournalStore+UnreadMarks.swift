@@ -28,6 +28,11 @@ extension JournalStore {
     /// nothing else would bring it back.
     static let unmarkRetriesKey = "unread_marks_unmark_retry"
 
+    /// `meta` key of the owed unmarks whose mark from this device landed
+    /// and has not come back on the feed yet (a JSON array of ids), so a
+    /// hello after a relaunch knows that mark for this device's own.
+    static let unmarkRetryEchoesKey = "unread_marks_unmark_retry_echo"
+
     // MARK: Cursor
 
     /// The marks feed's cursor, or nil when this device has not had marks
@@ -162,6 +167,18 @@ extension JournalStore {
     /// Replaces the unmarks still owed to the journal.
     public func setUnmarkRetries(_ ids: Set<String>) throws {
         try metrics.measureWrite("setUnmarkRetries", on: db) { db in try Self.writeIDSet(db, key: Self.unmarkRetriesKey, ids) }
+    }
+
+    /// The owed unmarks whose mark's change is still to come
+    /// (`unmarkRetryEchoesKey`).
+    public func unmarkRetryEchoes() throws -> Set<String> {
+        try db.read { db in try Self.readIDSet(db, key: Self.unmarkRetryEchoesKey) }
+    }
+
+    public func setUnmarkRetryEchoes(_ ids: Set<String>) throws {
+        try metrics.measureWrite("setUnmarkRetryEchoes", on: db) { db in
+            try Self.writeIDSet(db, key: Self.unmarkRetryEchoesKey, ids)
+        }
     }
 
     /// Gives a row being stored for the first time the mark the feed

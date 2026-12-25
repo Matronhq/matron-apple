@@ -157,9 +157,10 @@ public actor UnreadMarksSync {
     /// device landed (its `POST` succeeded) and has not come back on the
     /// feed yet: the next marked change for them is that mark's. Any
     /// other marked change for a conversation owing an unmark is another
-    /// device's, and its choice stands. Not kept across a relaunch: then
-    /// every marked change counts as another device's.
+    /// device's, and its choice stands. Kept in the store with the owed
+    /// unmarks, so a hello after a relaunch tells them apart too.
     private var ownMarkEchoDue: Set<String> = []
+    private var storedEchoes: Set<String>
     /// What the store holds of `retries` and the retrying unmarks still
     /// going out.
     private var storedRetries: Set<String>
@@ -182,6 +183,9 @@ public actor UnreadMarksSync {
         // Unmarks owed from before a relaunch go out with the first hello.
         let owed = (try? store.unmarkRetries()) ?? []
         storedRetries = owed
+        let echoes = ((try? store.unmarkRetryEchoes()) ?? []).intersection(owed)
+        storedEchoes = echoes
+        ownMarkEchoDue = echoes
         for id in owed.sorted() {
             clock += 1
             lastChoice[id] = clock
@@ -318,12 +322,15 @@ public actor UnreadMarksSync {
             syncsWithJournal = false
             return
         }
+        // Without a cursor the hello lists every mark the journal holds, in
+        // no order: none of them shows another device acted since.
+        let fullList = (try? store.unreadMarksSince()) == nil
         syncsWithJournal = true
         // Before the hello's changes, so a mark the journal still holds
         // does not come back here while its unmark is sent again.
         nextRetryDelay = retryDelay
         queueRetries()
-        apply(delta)
+        apply(delta, fullList: fullList)
         if !wanted.isEmpty { startWorker() }
     }
 
@@ -338,18 +345,22 @@ public actor UnreadMarksSync {
     /// the change may be from before the mark it follows landed. An unmark
     /// waiting to be sent again is settled by the journal's own unmark.
     public func apply(_ delta: UnreadMarksDelta) {
+        apply(delta, fullList: false)
+    }
+
+    private func apply(_ delta: UnreadMarksDelta, fullList: Bool) {
         syncsWithJournal = true
         defer { persistRetries() }
         var applied: [UnreadMarkChange] = []
         for change in delta.changes {
             let id = change.convoID
-            if change.markedUnread, retries[id] != nil || wanted[id]?.retries == true {
-                if inFlight[id]?.state == true {
-                    // This device's own mark, out now.
-                    inFlight[id]?.echoed = true
-                    continue
-                }
-                if ownMarkEchoDue.remove(id) != nil { continue }
+            let owesUnmark = retries[id] != nil || wanted[id]?.retries == true
+            if change.markedUnread, inFlight[id]?.state == true {
+                // This device's own mark, out now: its change is in.
+                inFlight[id]?.echoed = true
+                if owesUnmark { continue }
+            } else if change.markedUnread, owesUnmark {
+                if ownMarkEchoDue.remove(id) != nil || fullList { continue }
                 // Another device marked it: its choice stands.
                 if inFlight[id] == nil {
                     retries[id] = nil
@@ -363,8 +374,12 @@ public actor UnreadMarksSync {
                 }
                 continue
             }
-            // The journal's unmark settles one waiting to be sent again.
-            retries[id] = nil
+            // The journal's unmark settles one waiting to be sent again, and
+            // a mark after it cannot be this device's earlier one.
+            if !change.markedUnread {
+                retries[id] = nil
+                ownMarkEchoDue.remove(id)
+            }
             guard var want = wanted[id] else {
                 applied.append(change)
                 continue
@@ -432,10 +447,15 @@ public actor UnreadMarksSync {
     private func persistRetries() {
         let owed = Set(retries.keys).union(wanted.filter { $0.value.retries }.keys)
         ownMarkEchoDue.formIntersection(owed)
-        guard owed != storedRetries else { return }
         do {
-            try store.setUnmarkRetries(owed)
-            storedRetries = owed
+            if owed != storedRetries {
+                try store.setUnmarkRetries(owed)
+                storedRetries = owed
+            }
+            if ownMarkEchoDue != storedEchoes {
+                try store.setUnmarkRetryEchoes(ownMarkEchoDue)
+                storedEchoes = ownMarkEchoDue
+            }
         } catch {
             Self.logger.error("unmark retries not saved: \(error.localizedDescription, privacy: .public)")
         }

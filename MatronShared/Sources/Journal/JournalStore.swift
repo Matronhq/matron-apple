@@ -2602,8 +2602,8 @@ public final class JournalStore: @unchecked Sendable {
             self.changeFeed.markReset(.all)
             // The unmarks owed to the journal are unsent choices, like the
             // outbox: they stay (`wipeOutbox()` clears them at sign-out).
-            try db.execute(sql: "DELETE FROM event; DELETE FROM conversation; DELETE FROM meta WHERE key != ?; DELETE FROM summary_entry;",
-                           arguments: [Self.unmarkRetriesKey])
+            try db.execute(sql: "DELETE FROM event; DELETE FROM conversation; DELETE FROM meta WHERE key NOT IN (?, ?); DELETE FROM summary_entry;",
+                           arguments: [Self.unmarkRetriesKey, Self.unmarkRetryEchoesKey])
             // Tracker cache (item/item_comment only — NOT item_outbox, see
             // the doc comment above): cleared inline, in the same
             // transaction, rather than via `wipeItems()` — that helper
@@ -2749,7 +2749,8 @@ public final class JournalStore: @unchecked Sendable {
     public func wipeOutbox() throws {
         try metrics.measureWrite("wipeOutbox", on: db) { db in
             try db.execute(sql: "DELETE FROM outbox; DELETE FROM item_outbox;")
-            try db.execute(sql: "DELETE FROM meta WHERE key = ?", arguments: [Self.unmarkRetriesKey])
+            try db.execute(sql: "DELETE FROM meta WHERE key IN (?, ?)",
+                           arguments: [Self.unmarkRetriesKey, Self.unmarkRetryEchoesKey])
         }
     }
 
