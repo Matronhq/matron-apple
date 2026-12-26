@@ -954,6 +954,35 @@ private struct FullscreenImageBody: View {
                     .accessibilityLabel("Image \(counter)")
             }
         }
+        .overlay(alignment: .bottom) {
+            // Previous / Next, for anyone who doesn't know the sideways
+            // swipe. Greyed out at the ends, which are hard stops. Hidden
+            // while zoomed, where a drag pans the image instead. Side by
+            // side in the middle, clear of the corners: an animated image
+            // keeps its play/pause badge in the bottom-leading one.
+            if canPage, !isZoomed {
+                HStack(spacing: 24) {
+                    stepButton(-1, systemImage: "chevron.left", label: "Previous image", enabled: canGoPrevious)
+                    stepButton(1, systemImage: "chevron.right", label: "Next image", enabled: canGoNext)
+                }
+                .padding(.bottom, 8)
+            }
+        }
+    }
+
+    private func stepButton(_ delta: Int, systemImage: String, label: String, enabled: Bool) -> some View {
+        Button { onStep(delta) } label: {
+            ZStack {
+                Circle().fill(.black.opacity(0.4))
+                Image(systemName: systemImage)
+                    .font(.system(size: 17, weight: .semibold))
+                    .foregroundStyle(.white)
+            }
+            .frame(width: 44, height: 44)
+        }
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.35)
+        .accessibilityLabel(label)
     }
 
     @ViewBuilder
