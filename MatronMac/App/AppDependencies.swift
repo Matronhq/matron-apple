@@ -209,7 +209,7 @@ final class AppDependencies {
         // `store.pool` (off by default; `-store.pool YES`) opens the mirror
         // as a `DatabasePool`, so reads stop waiting behind sync writes.
         let store = try! JournalStore(
-            databaseURL: dbURL, ownSender: "user:\(session.userID)",
+            databaseURL: dbURL, ownSender: "user:\(session.userID)", ownDeviceID: Int64(session.deviceID),
             usesPool: JournalStore.usesPool(UserDefaults.standard, default: false))
         if live {
             LaunchTimeline.shared.endStoreOpen()

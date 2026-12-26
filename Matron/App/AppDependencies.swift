@@ -343,7 +343,7 @@ final class AppDependencies {
         // storage count held a main-thread read for seconds. `store.pool`
         // (`-store.pool NO`) can still turn it off.
         let store = try! JournalStore(
-            databaseURL: dbURL, ownSender: "user:\(session.userID)",
+            databaseURL: dbURL, ownSender: "user:\(session.userID)", ownDeviceID: Int64(session.deviceID),
             usesPool: JournalStore.usesPool(UserDefaults.standard, default: true))
         if live {
             LaunchTimeline.shared.endStoreOpen()

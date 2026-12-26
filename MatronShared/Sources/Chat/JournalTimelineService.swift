@@ -464,7 +464,11 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         /// failed echo").
         private var lastReconciledSeq: Int64 = 0
 
-        func reconcile(with events: [JournalEvent], ownSender: String) {
+        /// `isFromAnotherDevice`: whether the own row with that seq is known
+        /// to come from another of the user's devices, and so confirms none
+        /// of this one's sends (`JournalStore.isOwnRowFromAnotherDevice`).
+        func reconcile(with events: [JournalEvent], ownSender: String,
+                       isFromAnotherDevice: @Sendable (Int64) -> Bool = { _ in false }) {
             let newSeqFloor = lastReconciledSeq
             for event in events {
                 let payloadFields = fields(for: event)
@@ -503,8 +507,11 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
                 // matches, this own-row IS its successful retry landing.
                 // Gated on seq > newSeqFloor: only rows arriving in THIS
                 // reconcile may suppress — see `lastReconciledSeq`.
+                // A row known to come from another device is skipped, as in
+                // the engine's delete.
                 if event.seq > newSeqFloor,
                    event.sender == ownSender, event.type == JournalEventType.text,
+                   !isFromAnotherDevice(event.seq),
                    let body = payloadFields.body {
                     // `attempts > 0` mirrors outboxDeleteFirstMatching: a
                     // never-attempted row can't be the send this row
@@ -649,7 +656,8 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         return AsyncThrowingStream(bufferingPolicy: .unbounded) { (continuation: Continuation) in
             let emit: @Sendable () async -> Void = {
                 let events = await overlay.events
-                await overlay.reconcile(with: events, ownSender: ownSender)
+                await overlay.reconcile(with: events, ownSender: ownSender,
+                                        isFromAnotherDevice: { store.isOwnRowFromAnotherDevice(seq: $0) })
                 var items = await overlay.mappedItems(ownSender: ownSender, serverURL: serverURL)
                 let lastTS = items.last?.timestamp ?? Date()
                 for (ref, entry) in await overlay.streaming.sorted(by: { $0.key < $1.key }) {

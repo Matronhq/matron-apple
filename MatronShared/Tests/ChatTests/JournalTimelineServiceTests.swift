@@ -8,8 +8,9 @@ import MatronSearch
 final class JournalTimelineServiceTests: XCTestCase {
     // MARK: Fixtures
 
-    private func makeStore(convoID: String = "c1", metrics: StoreMetrics = .shared) throws -> JournalStore {
-        let store = try JournalStore(databaseURL: nil, ownSender: "user:alice", metrics: metrics)
+    private func makeStore(convoID: String = "c1", ownDeviceID: Int64? = nil,
+                           metrics: StoreMetrics = .shared) throws -> JournalStore {
+        let store = try JournalStore(databaseURL: nil, ownSender: "user:alice", ownDeviceID: ownDeviceID, metrics: metrics)
         try store.applyColdSnapshot([
             ConvoSummaryDTO(id: convoID, title: "", sessionState: "running",
                             lastSeq: 0, snippet: "", createdAt: 0),
@@ -33,11 +34,13 @@ final class JournalTimelineServiceTests: XCTestCase {
     }
 
     private func journalFrame(seq: Int64, convo: String = "c1", sender: String = "agent:a",
-                              type: String = "text", payload: [String: Any]) -> String {
-        let obj: [String: Any] = [
+                              type: String = "text", payload: [String: Any],
+                              senderDeviceID: Int64? = nil) -> String {
+        var obj: [String: Any] = [
             "kind": "journal", "seq": seq, "convo_id": convo, "ts": seq * 1000,
             "sender": sender, "type": type, "payload": payload,
         ]
+        if let senderDeviceID { obj["sender_device_id"] = senderDeviceID }
         let data = try! JSONSerialization.data(withJSONObject: obj)
         return String(decoding: data, as: UTF8.self)
     }
@@ -346,6 +349,39 @@ final class JournalTimelineServiceTests: XCTestCase {
         let reconciled = await collector.values.last!
         XCTAssertEqual(reconciled.first?.id, "1")
         XCTAssertTrue(reconciled.first?.isOwn ?? false)
+
+        task.cancel()
+        await engine.endSync()
+    }
+
+    /// The same words sent from another of the user's devices are not this
+    /// device's send landing: its echo stays until its own row arrives, and
+    /// no snapshot in between is without it.
+    func testAnotherDevicesRowWithTheSameTextKeepsTheEcho() async throws {
+        let store = try makeStore(ownDeviceID: 7)
+        let socket = FakeJournalSocket()
+        socket.serve(helloOK(0))
+        let api = JournalAPI(serverURL: URL(string: "https://x")!)
+        let engine = makeEngine(store: store, connector: FakeJournalConnector([socket]), api: api)
+        let service = JournalTimelineService(convoID: "c1", store: store, engine: engine, api: api, session: makeSession())
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        let (collector, task) = collectItems(service.items())
+        try await waitUntil { await collector.values.last != nil }
+        try await service.sendText("ok", inReplyTo: nil)
+        try await waitUntil { socket.lastSentObject?["op"] as? String == "send" }
+        try await waitUntil { await collector.values.last?.contains { $0.sendState == .sending } == true }
+
+        socket.serve(journalFrame(seq: 1, sender: "user:alice", payload: ["body": "ok"], senderDeviceID: 9))
+        socket.serve(journalFrame(seq: 2, payload: ["body": "noted"]))
+        try await waitUntil { await collector.values.last?.contains { $0.id == "2" } == true }
+        for snapshot in await collector.values where snapshot.contains(where: { $0.id == "1" }) {
+            XCTAssertTrue(snapshot.contains { $0.sendState == .sending }, "another device's row must not hide this device's send")
+        }
+        XCTAssertEqual(try store.outboxRows(convoID: "c1").count, 1, "the send is still unconfirmed")
+
+        socket.serve(journalFrame(seq: 3, sender: "user:alice", payload: ["body": "ok"], senderDeviceID: 7))
+        try await waitUntil { await collector.values.last?.map(\.id) == ["1", "2", "3"] }
 
         task.cancel()
         await engine.endSync()
@@ -1167,6 +1203,30 @@ final class JournalTimelineServiceTests: XCTestCase {
         await overlay.setOutbox([])
         let visible = await overlay.visibleSends
         XCTAssertEqual(visible.map(\.localID), ["sent"])
+    }
+
+    /// Another device's row releases no echo in any order: not one still in
+    /// the outbox, not a held one, and it is not remembered for a later one.
+    func testAnotherDevicesRowReleasesNoEcho() async throws {
+        let isOther: @Sendable (Int64) -> Bool = { $0 == 2 }
+        let events = [agentText(1), ownText(2, "ok")]
+        for order in ["inOutbox", "held", "later"] {
+            let overlay = JournalTimelineService.OverlayState(staleness: 30)
+            await overlay.setTail([agentText(1)], epoch: 0)
+            await overlay.reconcile(with: [agentText(1)], ownSender: "user:alice", isFromAnotherDevice: isOther)
+            if order != "later" { await overlay.setOutbox([outboxRow("mine", body: "ok")]) }
+            if order == "held" { await overlay.setOutbox([]) }
+            await overlay.reconcile(with: events, ownSender: "user:alice", isFromAnotherDevice: isOther)
+            if order == "later" {
+                await overlay.setOutbox([outboxRow("mine", body: "ok")])
+                await overlay.setOutbox([])
+            }
+            var visible = await overlay.visibleSends
+            XCTAssertEqual(visible.map(\.localID), ["mine"], order)
+            await overlay.reconcile(with: events + [ownText(3, "ok")], ownSender: "user:alice", isFromAnotherDevice: isOther)
+            visible = await overlay.visibleSends
+            XCTAssertTrue(visible.isEmpty, "\(order): its own row confirms it")
+        }
     }
 
     /// A remembered row is used once: a second send with the same words
