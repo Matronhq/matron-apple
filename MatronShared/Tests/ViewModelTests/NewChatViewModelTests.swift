@@ -863,9 +863,14 @@ final class NewChatViewModelTests: XCTestCase {
         let vm = NewChatViewModel(api: fake, capacityCache: InMemoryBoxCapacityCache())
         await vm.load()
         await vm.capacityFanOutForTesting?.value
-        fake.repliesByDevice[1] = .ok(resultData: Data(#"{"folders":[{"path":"/late","last_used":1}]}"#.utf8))
+        fake.repliesByDevice[1] = .ok(resultData: Data(#"""
+        {"folders":[{"path":"/late","last_used":1}],"default_effort":"high",
+         "effort_options":[{"value":"high","label":"High"},{"value":"max","label":"Max"}]}
+        """#.utf8))
         await vm.select(agent: agents[0])
         XCTAssertEqual(vm.folders.map(\.path), ["/late"], "live RPC fallback after failed fan-out")
+        XCTAssertEqual(vm.effortOptions.map(\.value), ["high", "max"], "the live reply's effort offer comes too")
+        XCTAssertEqual(vm.defaultEffortRowTitle, "Default (High)")
     }
 
     func test_reload_keepsLastKnownCapacityWhileTheRefreshIsInFlight() async {

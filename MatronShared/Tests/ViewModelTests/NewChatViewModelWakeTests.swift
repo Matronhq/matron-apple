@@ -118,6 +118,20 @@ final class NewChatViewModelWakeTests: XCTestCase {
         XCTAssertEqual(sleeper.delays, [NewChatViewModel.wakeRetryDelay, NewChatViewModel.wakeRetryDelay])
     }
 
+    func test_selectAsleepBox_takesTheEffortOfferItWakesWith() async {
+        let fake = FakeAgentRPCProvider()
+        fake.replySequences["recent_folders"] = [unreachable, .success(.ok(resultData: Data(#"""
+        {"folders":[],"default_effort":"high",
+         "effort_options":[{"value":"high","label":"High"},{"value":"max","label":"Max"}]}
+        """#.utf8)))]
+        let (vm, box) = await makeAsleepVM(fake: fake, sleeper: SleepRecorder())
+        XCTAssertFalse(vm.effortPickerVisible)
+        await vm.select(agent: box)
+        XCTAssertTrue(vm.effortPickerVisible)
+        XCTAssertEqual(vm.effortOptions.map(\.value), ["high", "max"])
+        XCTAssertEqual(vm.defaultEffortRowTitle, "Default (High)")
+    }
+
     func test_selectAsleepBox_givesUpAfterAttemptLimit() async {
         let fake = FakeAgentRPCProvider()
         let sleeper = SleepRecorder()
