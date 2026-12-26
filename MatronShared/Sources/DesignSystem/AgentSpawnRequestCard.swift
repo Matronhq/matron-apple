@@ -102,8 +102,8 @@ public struct AgentSpawnRequestCard: View {
             }
             // What the child will run, when the journal says (only newer
             // cards carry it — older ones draw exactly as before).
-            if let runs = request.runsLine {
-                detail(label: "Runs", value: runs)
+            if request.runsLine != nil || request.fallbackLine != nil {
+                runs
             }
 
             // The seed prompt, verbatim and monospaced: approving this card
@@ -198,6 +198,25 @@ struct AgentSpawnAnswerControls: View {
 }
 
 private extension AgentSpawnRequestCard {
+    /// What the child will run. A fallback model is a chip of its own rather
+    /// than one more word in the line: it is not what the ask or the box
+    /// chose, and the user should see that before approving.
+    var runs: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text("Runs").font(.caption).foregroundStyle(.matronSecondary)
+            if let line = request.runsLine {
+                Text(line).font(.callout)
+            }
+            if let fallback = request.fallbackLine {
+                Text(fallback)
+                    .font(.caption)
+                    .padding(.horizontal, 8).padding(.vertical, 3)
+                    .background(Color.orange.opacity(0.18), in: Capsule())
+                    .padding(.top, 2)
+            }
+        }
+    }
+
     func detail(label: String, value: String) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text(label).font(.caption).foregroundStyle(.matronSecondary)

@@ -311,6 +311,15 @@ struct NewChatSheet: View {
                         }
                     }
                 }
+                // Same rules as the model row above it.
+                if viewModel.effortPickerVisible {
+                    Picker("Effort", selection: $viewModel.selectedEffort) {
+                        Text(viewModel.defaultEffortRowTitle).tag(String?.none)
+                        ForEach(viewModel.effortOptions) { option in
+                            Text(option.label).tag(Optional(option.value))
+                        }
+                    }
+                }
                 Button {
                     Task { await viewModel.start(workdir: viewModel.customPath) }
                 } label: {
