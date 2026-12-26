@@ -474,14 +474,15 @@ final class NewChatViewModelTests: XCTestCase {
         XCTAssertEqual(fake.requests.last?.params["agent"] as? String, "codex")
     }
 
-    func test_start_onAProtectedBox_signsTheAgentModelAndBrowserItSends() async throws {
+    func test_start_onAProtectedBox_signsTheAgentModelEffortAndBrowserItSends() async throws {
         let fake = FakeAgentRPCProvider()
         fake.devicesResult = .success([DeviceDTO(id: 9, kind: "agent", name: "box-a", createdAt: 0, cursor: 0, lag: 0,
                                                  lastSeenAt: nil, isSelf: false, connected: true, isProtected: true)])
         fake.replies["recent_folders"] = foldersReply(#"""
         {"folders":[],"default_agent":"claude",
          "agent_options":[{"value":"claude","label":"Claude Code"},{"value":"codex","label":"Codex"}],
-         "model_options":[{"value":"opus","label":"Opus"}]}
+         "model_options":[{"value":"opus","label":"Opus"}],
+         "effort_options":[{"value":"max","label":"Max"}]}
         """#)
         fake.replies["start"] = .ok(resultData: Data(#"{"convo_id":"c-new"}"#.utf8))
         let vm = NewChatViewModel(api: fake, capacityCache: InMemoryBoxCapacityCache())
@@ -492,12 +493,14 @@ final class NewChatViewModelTests: XCTestCase {
         }
         await vm.load()
         vm.selectedModel = "opus"
+        vm.selectedEffort = "max"
         vm.browserEnabled = true
         await vm.start(workdir: "~/dev/app")
 
         let sent = try XCTUnwrap(fake.requests.last?.params)
         XCTAssertEqual(sent["agent"] as? String, "claude")
         XCTAssertEqual(sent["model"] as? String, "opus")
+        XCTAssertEqual(sent["effort"] as? String, "max")
         XCTAssertEqual(sent["browser"] as? Bool, true)
         XCTAssertEqual((sent["approval"] as? [String: String])?["statement"], "st")
         let subjects = await signed.subjects
@@ -505,7 +508,7 @@ final class NewChatViewModelTests: XCTestCase {
         // What is signed is the hash of what is sent, as the box will
         // compute it from the params it receives.
         XCTAssertEqual(subject["params_sha256"],
-                       ApprovalSubjects.sha256(#"{"agent":"claude","browser":true,"model":"opus"}"#))
+                       ApprovalSubjects.sha256(#"{"agent":"claude","browser":true,"effort":"max","model":"opus"}"#))
         XCTAssertEqual(subject["params_sha256"],
                        ApprovalSubjects.sha256(try XCTUnwrap(ApprovalSubjects.startParamsCanonical(sent))))
         XCTAssertEqual(subject["box"], "box-a")
@@ -562,6 +565,113 @@ final class NewChatViewModelTests: XCTestCase {
     func test_startErrorCopy_badAgent() {
         XCTAssertEqual(NewChatViewModel.startErrorCopy(code: "bad_agent", detail: "codex"),
                        "That box can't start that agent — pick another.")
+    }
+
+    // MARK: Effort picker
+
+    private static let effortReply = #"""
+    {"folders":[],"default_agent":"claude","default_effort":"high",
+     "agent_options":[{"value":"claude","label":"Claude Code"},{"value":"codex","label":"Codex"}],
+     "effort_options":[{"value":"low","label":"Low"},{"value":"high","label":"High"},{"value":"max","label":"Max"}]}
+    """#
+
+    func test_start_sendsSelectedEffort_andOmitsItWhenDefaultPicked() async {
+        let fake = FakeAgentRPCProvider()
+        fake.devicesResult = .success([agent(9, connected: true)])
+        fake.replies["recent_folders"] = foldersReply(Self.effortReply)
+        fake.replies["start"] = .failure(code: "spawn_failed", detail: nil)
+        let vm = NewChatViewModel(api: fake, capacityCache: InMemoryBoxCapacityCache())
+        await vm.load()
+        XCTAssertTrue(vm.effortPickerVisible)
+        XCTAssertNil(vm.selectedEffort, "the picker opens on the default")
+        await vm.start(workdir: "~/dev/app")
+        XCTAssertNil(fake.requests.last?.params["effort"], "no pick means the box decides — omit the key")
+
+        vm.selectedEffort = "max"
+        await vm.start(workdir: "~/dev/app")
+        XCTAssertEqual(fake.requests.last?.params["effort"] as? String, "max")
+    }
+
+    func test_effortOptions_parsedFromRecentFolders() async {
+        let fake = FakeAgentRPCProvider()
+        fake.devicesResult = .success([agent(9, connected: true)])
+        fake.replies["recent_folders"] = foldersReply(#"""
+        {"folders":[],"effort_options":[
+          {"value":"default","label":"Default"},{"value":"high","label":"High"},
+          {"value":"max"},{"value":"high","label":"High again"},{"label":"nameless"},{"value":""}]}
+        """#)
+        let vm = NewChatViewModel(api: fake, capacityCache: InMemoryBoxCapacityCache())
+        await vm.load()
+        XCTAssertEqual(vm.effortOptions, [EffortOption(value: "high", label: "High"),
+                                          EffortOption(value: "max", label: "max")])
+        XCTAssertEqual(vm.defaultEffortRowTitle, "Default")
+    }
+
+    func test_effortOptions_absentKeyHidesThePicker() async {
+        let fake = FakeAgentRPCProvider()
+        fake.devicesResult = .success([agent(9, connected: true)])
+        fake.replies["recent_folders"] = foldersReply(
+            #"{"folders":[],"model_options":[{"value":"opus","label":"Opus"}]}"#)
+        let vm = NewChatViewModel(api: fake, capacityCache: InMemoryBoxCapacityCache())
+        await vm.load()
+        XCTAssertTrue(vm.modelPickerVisible)
+        XCTAssertFalse(vm.effortPickerVisible, "an older bridge omits the key")
+    }
+
+    func test_codexPick_hidesTheEffortPicker_andOmitsTheEffort() async {
+        let fake = FakeAgentRPCProvider()
+        fake.devicesResult = .success([agent(9, connected: true)])
+        fake.replies["recent_folders"] = foldersReply(Self.effortReply)
+        fake.replies["start"] = .failure(code: "spawn_failed", detail: nil)
+        let vm = NewChatViewModel(api: fake, capacityCache: InMemoryBoxCapacityCache())
+        await vm.load()
+        vm.selectedEffort = "max"
+
+        vm.selectedAgent = "codex"
+        XCTAssertFalse(vm.effortPickerVisible)
+        await vm.start(workdir: "~/dev/app")
+        XCTAssertNil(fake.requests.last?.params["effort"], "a Codex start never carries a Claude level")
+
+        vm.selectedAgent = "claude"
+        XCTAssertTrue(vm.effortPickerVisible)
+        XCTAssertEqual(vm.selectedEffort, "max", "the pick was parked, not thrown away")
+    }
+
+    /// The offer and its default come from the roster prefetch, follow the
+    /// box, and a pick the next box doesn't list is dropped.
+    func test_switchingBoxes_followsTheEffortOfferAndDropsAnUnlistedPick() async {
+        let fake = FakeAgentRPCProvider()
+        let a = agent(1, name: "a", connected: true), b = agent(2, name: "b", connected: true)
+        fake.devicesResult = .success([a, b])
+        fake.repliesByDevice[1] = .ok(resultData: Data(Self.effortReply.utf8))
+        fake.repliesByDevice[2] = .ok(resultData: Data(
+            #"{"folders":[],"effort_options":[{"value":"low","label":"Low"}]}"#.utf8))
+        let vm = NewChatViewModel(api: fake, capacityCache: InMemoryBoxCapacityCache())
+        await vm.load()
+        await vm.capacityFanOutForTesting?.value
+
+        await vm.select(agent: a)
+        XCTAssertEqual(vm.defaultEffortRowTitle, "Default (High)")
+        vm.selectedEffort = "low"
+        await vm.select(agent: b)
+        XCTAssertEqual(vm.selectedEffort, "low", "a level the new box also offers survives")
+        XCTAssertEqual(vm.defaultEffortRowTitle, "Default", "box b declares no default")
+
+        await vm.select(agent: a)
+        vm.selectedEffort = "max"
+        await vm.select(agent: b)
+        XCTAssertNil(vm.selectedEffort, "box b doesn't offer max — carrying it over would earn a bad_effort")
+    }
+
+    /// The Coordinator's sheet pins a model, which says nothing about effort.
+    func test_pinnedModel_keepsTheEffortPicker() async {
+        let fake = FakeAgentRPCProvider()
+        fake.devicesResult = .success([agent(9, connected: true)])
+        fake.replies["recent_folders"] = foldersReply(Self.effortReply)
+        let vm = NewChatViewModel(api: fake, capacityCache: InMemoryBoxCapacityCache(), pinnedModel: "opus[1m]")
+        await vm.load()
+        XCTAssertFalse(vm.modelPickerVisible)
+        XCTAssertTrue(vm.effortPickerVisible)
     }
 
     // MARK: Default model
@@ -639,6 +749,7 @@ final class NewChatViewModelTests: XCTestCase {
             (.failure(code: "not_ready", detail: nil), "The agent didn't answer — is the box awake?"),
             (.failure(code: "bad_workdir", detail: "/nope"), "That folder doesn't exist on the box."),
             (.failure(code: "bad_model", detail: "opus"), "That box doesn't offer that model — pick another."),
+            (.failure(code: "bad_effort", detail: "max"), "That box doesn't offer that effort — pick another."),
             (.failure(code: "spawn_failed", detail: "boom"), "Couldn't start — boom."),
             (.failure(code: "unsupported_mode", detail: nil), "Couldn't start — unsupported_mode."),
         ]
@@ -752,9 +863,14 @@ final class NewChatViewModelTests: XCTestCase {
         let vm = NewChatViewModel(api: fake, capacityCache: InMemoryBoxCapacityCache())
         await vm.load()
         await vm.capacityFanOutForTesting?.value
-        fake.repliesByDevice[1] = .ok(resultData: Data(#"{"folders":[{"path":"/late","last_used":1}]}"#.utf8))
+        fake.repliesByDevice[1] = .ok(resultData: Data(#"""
+        {"folders":[{"path":"/late","last_used":1}],"default_effort":"high",
+         "effort_options":[{"value":"high","label":"High"},{"value":"max","label":"Max"}]}
+        """#.utf8))
         await vm.select(agent: agents[0])
         XCTAssertEqual(vm.folders.map(\.path), ["/late"], "live RPC fallback after failed fan-out")
+        XCTAssertEqual(vm.effortOptions.map(\.value), ["high", "max"], "the live reply's effort offer comes too")
+        XCTAssertEqual(vm.defaultEffortRowTitle, "Default (High)")
     }
 
     func test_reload_keepsLastKnownCapacityWhileTheRefreshIsInFlight() async {

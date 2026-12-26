@@ -18,9 +18,21 @@ final class AgentSpawnRequestCardSnapshotTests: XCTestCase {
         workdir: "~/acme-app", task: "Run the failing spec and report back.",
         topic: "ci triage")
 
-    private func card(state: AgentSpawnCardState) -> some View {
+    /// The same ask onto a box that is out of Fable: no model named, so the
+    /// child starts on the fallback.
+    private static let fallbackRequest = AgentSpawnRequest(
+        requestID: "spawn-1", fromDeviceID: 4, fromName: "lab-mac",
+        fromConvoID: "69abc", fromConvoTitle: "69 text carry and fitting parity",
+        targetDeviceID: 9, targetName: "box-2",
+        workdir: "~/acme-app", task: "Run the failing spec and report back.",
+        topic: "ci triage",
+        agent: "claude", agentSource: .boxDefault,
+        effort: "high", effortSource: .boxDefault,
+        fallbackModel: "opus", fallbackReason: "fable_limit")
+
+    private func card(_ request: AgentSpawnRequest = request, state: AgentSpawnCardState) -> some View {
         AgentSpawnRequestCard(
-            request: Self.request, state: state, onApprove: {}, onDeny: {},
+            request: request, state: state, onApprove: {}, onDeny: {},
             onOpen: { _ in }
         )
         .frame(width: 360)
@@ -29,6 +41,10 @@ final class AgentSpawnRequestCardSnapshotTests: XCTestCase {
 
     func test_idle() {
         assertVariants(of: card(state: .idle), named: "spawnCard_idle")
+    }
+
+    func test_fallbackModel() {
+        assertVariants(of: card(Self.fallbackRequest, state: .idle), named: "spawnCard_fallback")
     }
 
     func test_started() {

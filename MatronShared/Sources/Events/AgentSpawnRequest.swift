@@ -147,20 +147,15 @@ public struct AgentSpawnRequest: Equatable, Sendable {
     }
 
     /// The card's "Runs" line — "Codex (box default) · gpt-5.1-codex ·
-    /// high" — or nil when the card names none of agent, model, effort or a
-    /// fallback (an older journal's card, which then draws no row). A value
-    /// the box supplied says so; when every value shown came from the box,
-    /// that is said once, on the first. A Fable-limit fallback stands in for
-    /// a missing model.
+    /// high" — or nil when the card names none of agent, model and effort
+    /// (an older journal's card). A value the box supplied says so; when
+    /// every value shown came from the box, that is said once, on the first.
+    /// A fallback model is not in the line: it has its own chip
+    /// (`fallbackLine`).
     public var runsLine: String? {
         var parts: [(text: String, source: Source?)] = []
         if let agent { parts.append((Self.agentNames[agent] ?? agent, agentSource)) }
-        if let model {
-            parts.append((model, modelSource))
-        } else if let fallbackModel {
-            let reason = fallbackReason == "fable_limit" ? " (Fable limit)" : ""
-            parts.append((fallbackModel + reason, nil))
-        }
+        if let model { parts.append((model, modelSource)) }
         if let effort { parts.append((effort, effortSource)) }
         guard !parts.isEmpty else { return nil }
         let allFromBox = parts.allSatisfy { $0.source == .boxDefault }
@@ -168,6 +163,15 @@ public struct AgentSpawnRequest: Equatable, Sendable {
             let marked = part.source == .boxDefault && (!allFromBox || index == 0)
             return marked ? "\(part.text) (box default)" : part.text
         }.joined(separator: " · ")
+    }
+
+    /// The chip under the "Runs" line — "opus — Fable limit reached" — when
+    /// the child will start on a fallback model, else nil. A named model
+    /// always wins over the fallback. A reason this app doesn't know is left
+    /// out: the model is still what will run.
+    public var fallbackLine: String? {
+        guard model == nil, let fallbackModel else { return nil }
+        return fallbackReason == "fable_limit" ? "\(fallbackModel) — Fable limit reached" : fallbackModel
     }
 
     private static let agentNames = ["claude": "Claude", "codex": "Codex"]

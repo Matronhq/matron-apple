@@ -182,14 +182,37 @@ final class AgentSpawnRequestTests: XCTestCase {
                        "a missing source is the ask's own value, as before sources existed")
     }
 
-    func test_runsLineShowsTheFableFallbackWhenNoModelIsNamed() throws {
+    func test_fallbackLineSaysWhichModelAndWhy() throws {
         var card = payload
         card["agent"] = "claude"
         card["agent_source"] = "box_default"
+        card["effort"] = "high"
+        card["effort_source"] = "box_default"
         card["fallback_model"] = "opus"
         card["fallback_reason"] = "fable_limit"
-        XCTAssertEqual(AgentSpawnRequest.parse(payload: card)?.runsLine,
-                       "Claude (box default) · opus (Fable limit)")
+        let request = try XCTUnwrap(AgentSpawnRequest.parse(payload: card))
+        XCTAssertEqual(request.fallbackLine, "opus — Fable limit reached")
+        XCTAssertEqual(request.runsLine, "Claude (box default) · high",
+                       "the fallback is a chip, not part of the line")
+    }
+
+    func test_fallbackLineGivesWayToANamedModel() throws {
+        var card = payload
+        card["model"] = "fable"
+        card["fallback_model"] = "opus"
+        card["fallback_reason"] = "fable_limit"
+        let request = try XCTUnwrap(AgentSpawnRequest.parse(payload: card))
+        XCTAssertNil(request.fallbackLine)
+        XCTAssertEqual(request.runsLine, "fable")
+    }
+
+    func test_fallbackLineLeavesOutAReasonItDoesNotKnow() throws {
+        XCTAssertNil(AgentSpawnRequest.parse(payload: payload)?.fallbackLine)
+        var card = payload
+        card["fallback_model"] = "opus"
+        XCTAssertEqual(AgentSpawnRequest.parse(payload: card)?.fallbackLine, "opus")
+        card["fallback_reason"] = "something_new"
+        XCTAssertEqual(AgentSpawnRequest.parse(payload: card)?.fallbackLine, "opus")
     }
 
     func test_unknownAgentAndSourceDegrade() throws {

@@ -344,6 +344,17 @@ struct MacNewChatSheet: View {
             .pickerStyle(.menu)
             .fixedSize()
         }
+        // Same rules as the model menu above it.
+        if viewModel.effortPickerVisible {
+            Picker("Effort", selection: $viewModel.selectedEffort) {
+                Text(viewModel.defaultEffortRowTitle).tag(String?.none)
+                ForEach(viewModel.effortOptions) { option in
+                    Text(option.label).tag(Optional(option.value))
+                }
+            }
+            .pickerStyle(.menu)
+            .fixedSize()
+        }
         Text("Blank starts in the agent's default folder — pick a recent one above, or type a path.")
             .font(.caption)
             .foregroundStyle(.matronSecondary)

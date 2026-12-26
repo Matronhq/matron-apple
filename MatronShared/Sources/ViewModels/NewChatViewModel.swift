@@ -100,6 +100,22 @@ public struct ModelOption: Equatable, Sendable, Identifiable {
     }
 }
 
+/// One effort level a bridge offers on its `recent_folders` reply
+/// (`effort_options`): `value` is what the `start` RPC's `effort` param
+/// takes, `label` is what the picker shows. Same shape and rules as
+/// `ModelOption`; a separate type so the two picks can't be mixed up.
+public struct EffortOption: Equatable, Sendable, Identifiable {
+    public var id: String { value }
+    public let value: String
+    /// Never empty — the parser falls back to `value`.
+    public let label: String
+
+    public init(value: String, label: String) {
+        self.value = value
+        self.label = label
+    }
+}
+
 /// One coding agent a bridge offers on its `recent_folders` reply
 /// (`agent_options`): `value` is what the `start` RPC's `agent` param takes,
 /// `label` is what the switch shows. Same shape and rules as `ModelOption`;
@@ -204,6 +220,18 @@ public final class NewChatViewModel {
     /// offered option's label when the value is listed, the raw alias
     /// otherwise; nil for a bridge that doesn't say.
     public private(set) var defaultModelLabel: String?
+    /// The effort level `start` will carry, or nil for the default — the
+    /// picker's "Default" row. Only ever set to a value the current box
+    /// listed (see `adoptEffortOptions`).
+    public var selectedEffort: String?
+    /// The effort levels the box on the folder step offers, in bridge order.
+    /// Empty for a bridge that doesn't send `effort_options`, which hides
+    /// the picker.
+    public private(set) var effortOptions: [EffortOption] = []
+    /// What the effort picker's nil row will run at, when the box says
+    /// (`default_effort`). Display only, by the same rules as
+    /// `defaultModelLabel`.
+    public private(set) var defaultEffortLabel: String?
     /// Which coding agents the box on the folder step can start, in bridge
     /// order. Empty for a bridge that doesn't send `agent_options` (older
     /// than the switch), which hides the switch AND keeps `agent` off the
@@ -232,6 +260,12 @@ public final class NewChatViewModel {
     /// (and the pick parked, not dropped) while Codex is selected.
     public var modelPickerVisible: Bool {
         pinnedModel == nil && !modelOptions.isEmpty && selectedAgent == AgentOption.claude
+    }
+    /// The effort picker is Claude-only too: the offered levels are Claude's,
+    /// and the bridge answers `bad_effort` to one on a Codex start. A pinned
+    /// model doesn't hide it — it says nothing about effort.
+    public var effortPickerVisible: Bool {
+        !effortOptions.isEmpty && selectedAgent == AgentOption.claude
     }
     /// Per-box capacity blocks. The journal is the source (journal PR #82):
     /// every box is seeded from its last `status` report on `GET /devices`
@@ -301,6 +335,9 @@ public final class NewChatViewModel {
     /// The `default_model` learned alongside `modelOptionsCache`, same
     /// lifetime; absent for a box that doesn't send one.
     private var defaultModelCache: [Int64: String] = [:]
+    /// The `effort_options` / `default_effort` learned alongside, same lifetime.
+    private var effortOptionsCache: [Int64: [EffortOption]] = [:]
+    private var defaultEffortCache: [Int64: String] = [:]
     /// The `agent_options` / `default_agent` learned alongside, same lifetime.
     private var agentOptionsCache: [Int64: [AgentOption]] = [:]
     private var defaultAgentCache: [Int64: String] = [:]
@@ -527,6 +564,7 @@ public final class NewChatViewModel {
         // Model offers are per-box, so the step opens on what this box is
         // known to offer — nothing, until its own reply lands.
         adoptModelOptions(modelOptionsCache[agent.id] ?? [], defaultModel: defaultModelCache[agent.id])
+        adoptEffortOptions(effortOptionsCache[agent.id] ?? [], defaultEffort: defaultEffortCache[agent.id])
         adoptAgentOptions(agentOptionsCache[agent.id] ?? [], defaultAgent: defaultAgentCache[agent.id])
         // The roster fan-out already asked this box for its folders — render
         // them instantly rather than paying for the same round-trip twice.
@@ -544,6 +582,8 @@ public final class NewChatViewModel {
             recordCapacity(from: reply, agentID: agent.id)
             let offered = Self.parseModelOptions(from: reply)
             let boxDefault = Self.parseDefaultModel(from: reply)
+            let efforts = Self.parseEffortOptions(from: reply)
+            let boxDefaultEffort = Self.parseDefaultEffort(from: reply)
             let agents = Self.parseAgentOptions(from: reply)
             let boxDefaultAgent = Self.parseDefaultAgent(from: reply)
             guard Self.sameFolderAgent(phase, agent) else { return } // switched away meanwhile
@@ -551,6 +591,7 @@ public final class NewChatViewModel {
             case .ok(let resultData):
                 folders = Self.parseFolders(resultData)
                 adoptModelOptions(offered, defaultModel: boxDefault)
+                adoptEffortOptions(efforts, defaultEffort: boxDefaultEffort)
                 adoptAgentOptions(agents, defaultAgent: boxDefaultAgent)
             case .failure(let code, _) where code == "agent_unreachable":
                 // The roster's `connected` was a snapshot; the refusal says
@@ -649,6 +690,8 @@ public final class NewChatViewModel {
                     folders = Self.parseFolders(resultData)
                     adoptModelOptions(Self.parseModelOptions(from: reply),
                                       defaultModel: Self.parseDefaultModel(from: reply))
+                    adoptEffortOptions(Self.parseEffortOptions(from: reply),
+                                       defaultEffort: Self.parseDefaultEffort(from: reply))
                     adoptAgentOptions(Self.parseAgentOptions(from: reply),
                                       defaultAgent: Self.parseDefaultAgent(from: reply))
                     return
@@ -726,12 +769,15 @@ public final class NewChatViewModel {
         // picker, and is sent even when this box's `model_options` don't
         // list it — the bridge accepts `opus[1m]` regardless.
         if selectedAgent == AgentOption.claude, let model = pinnedModel ?? selectedModel { params["model"] = model }
+        // The same for effort: no pick omits the key, and a Codex session is
+        // never sent a Claude level (`bad_effort`).
+        if selectedAgent == AgentOption.claude, let selectedEffort { params["effort"] = selectedEffort }
         // Starting a session on a protected box is an account action once
         // the account has an approval key: the box (and the journal) check
         // a signature over the box, the folder and the prompt's hash, and
-        // over the agent, the model and browser tools as they are sent
-        // here. Without that last part the box refuses a start that names
-        // an agent and starts its own default model.
+        // over the agent, the model, the effort and browser tools as they
+        // are sent here. Without that last part the box refuses a start that
+        // names an agent and starts its own default model.
         if agent.isProtected, let approvalSigner {
             do {
                 let subject = try ApprovalSubjects.start(box: agent.name, workdir: trimmed.isEmpty ? nil : trimmed,
@@ -972,6 +1018,8 @@ public final class NewChatViewModel {
         folderCache.removeAll()
         modelOptionsCache.removeAll()
         defaultModelCache.removeAll()
+        effortOptionsCache.removeAll()
+        defaultEffortCache.removeAll()
         agentOptionsCache.removeAll()
         defaultAgentCache.removeAll()
         // Capacity, unlike folders, is deliberately stale-while-revalidate:
@@ -1103,6 +1151,8 @@ public final class NewChatViewModel {
         folderCache[agentID] = Self.parseFolders(resultData)
         modelOptionsCache[agentID] = Self.parseModelOptions(obj)
         defaultModelCache[agentID] = Self.parseDefaultModel(obj)
+        effortOptionsCache[agentID] = Self.parseEffortOptions(obj)
+        defaultEffortCache[agentID] = Self.parseDefaultEffort(obj)
         agentOptionsCache[agentID] = Self.parseAgentOptions(obj)
         defaultAgentCache[agentID] = Self.parseDefaultAgent(obj)
     }
@@ -1132,6 +1182,18 @@ public final class NewChatViewModel {
         }
     }
 
+    /// Points the effort picker at one box's offer, and drops a pick that
+    /// offer doesn't contain, as `adoptModelOptions` does for the model.
+    private func adoptEffortOptions(_ options: [EffortOption], defaultEffort: String?) {
+        effortOptions = options
+        defaultEffortLabel = defaultEffort.map { value in
+            options.first(where: { $0.value == value })?.label ?? value
+        }
+        if let selectedEffort, !options.contains(where: { $0.value == selectedEffort }) {
+            self.selectedEffort = nil
+        }
+    }
+
     /// Points the switch at one box's offer. A pick this box doesn't list is
     /// dropped (a `bad_agent` waiting to happen, same as a carried-over
     /// model), and `selectedAgent` falls back to the box's own default.
@@ -1148,6 +1210,12 @@ public final class NewChatViewModel {
     /// than in each sheet so the two platforms can't drift.
     public var defaultRowTitle: String {
         defaultModelLabel.map { "Default (\($0))" } ?? "Default"
+    }
+
+    /// The effort picker's nil row: "Default (High)", or plain "Default"
+    /// when the box doesn't say.
+    public var defaultEffortRowTitle: String {
+        defaultEffortLabel.map { "Default (\($0))" } ?? "Default"
     }
 
     // MARK: Helpers
@@ -1231,6 +1299,42 @@ public final class NewChatViewModel {
         return value
     }
 
+    /// Reads `effort_options`: the effort levels a `start` there may name.
+    /// Optional; the same rules as `parseModelOptions`, including dropping a
+    /// `default` entry, which the picker already has as its nil row.
+    static func parseEffortOptions(from reply: RPCReply) -> [EffortOption] {
+        guard case .ok(let resultData) = reply,
+              let object = (try? JSONSerialization.jsonObject(with: resultData)) as? [String: Any]
+        else { return [] }
+        return parseEffortOptions(object)
+    }
+
+    static func parseEffortOptions(_ replyObject: [String: Any]) -> [EffortOption] {
+        guard let raw = replyObject["effort_options"] as? [[String: Any]] else { return [] }
+        var seen = Set<String>()
+        return raw.compactMap { entry -> EffortOption? in
+            guard let value = entry["value"] as? String, !value.isEmpty, value != "default",
+                  seen.insert(value).inserted
+            else { return nil }
+            let label = (entry["label"] as? String).flatMap { $0.isEmpty ? nil : $0 }
+            return EffortOption(value: value, label: label ?? value)
+        }
+    }
+
+    /// Reads `default_effort`: the level a start with no `effort` runs at.
+    /// Optional; nil reads plain "Default".
+    static func parseDefaultEffort(from reply: RPCReply) -> String? {
+        guard case .ok(let resultData) = reply,
+              let object = (try? JSONSerialization.jsonObject(with: resultData)) as? [String: Any]
+        else { return nil }
+        return parseDefaultEffort(object)
+    }
+
+    static func parseDefaultEffort(_ replyObject: [String: Any]) -> String? {
+        guard let value = replyObject["default_effort"] as? String, !value.isEmpty else { return nil }
+        return value
+    }
+
     /// Reads `agent_options` out of a `recent_folders` reply: the coding
     /// agents a `start` there may name. Optional like every block a bridge
     /// attaches — absent on a bridge older than the switch. Bridge order is
@@ -1279,6 +1383,8 @@ public final class NewChatViewModel {
             // The offer came from this box's own reply, so this means it has
             // changed its mind since — the default always works.
             return "That box doesn't offer that model — pick another."
+        case "bad_effort":
+            return "That box doesn't offer that effort — pick another."
         case "bad_agent":
             // Same story: the switch only ever shows what this box's own
             // reply offered, so the box has changed since (Codex uninstalled).
