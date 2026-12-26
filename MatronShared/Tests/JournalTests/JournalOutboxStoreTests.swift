@@ -53,6 +53,26 @@ final class JournalOutboxStoreTests: XCTestCase {
         XCTAssertEqual(try store.outboxRows(convoID: "c1").map(\.localID), ["A"])
     }
 
+    /// Which own rows confirm this device's send: not one another device
+    /// sent, but one it sent itself or one that names no device (a replay).
+    func testOnlyAnotherDevicesLiveRowKeepsTheOutboxRow() throws {
+        for (ownDevice, sentBy, confirms) in [
+            (7, 9, false), (7, 7, true), (7, nil, true), (nil, 9, true),
+        ] as [(Int64?, Int64?, Bool)] {
+            for batch in [false, true] {
+                let store = try JournalStore(databaseURL: nil, ownSender: "user:alice", ownDeviceID: ownDevice)
+                try store.outboxInsert(localID: "A", convoID: "c1", body: "ok")
+                try store.outboxMarkAttempt(localID: "A")
+                let row = JournalEvent(seq: 2, convoID: "c1", ts: Date(), sender: "user:alice", type: "text",
+                                       payloadData: Data(#"{"body":"ok"}"#.utf8), senderDeviceID: sentBy)
+                if batch { _ = try store.applyJournalBatch([row]) } else { try store.applyJournal(row) }
+                let label = "own \(String(describing: ownDevice)), sent by \(String(describing: sentBy)), batch \(batch)"
+                XCTAssertEqual(try store.outboxRows(convoID: "c1").map(\.localID), confirms ? [] : ["A"], label)
+                XCTAssertEqual(store.isOwnRowFromAnotherDevice(seq: 2), !confirms, label)
+            }
+        }
+    }
+
     func testInsertHistoryFlaggedFallbackTextKeepsOutboxRow() throws {
         // Old-client fallback (spec 2026-09-08, "Old-client fallback"): the
         // journal mirrors an item marker as an own-sender `text` flagged

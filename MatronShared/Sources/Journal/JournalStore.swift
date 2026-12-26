@@ -383,6 +383,11 @@ public final class JournalStore: @unchecked Sendable {
     // Module-internal (not private): JournalStore+Voice.swift tells the
     // user's own events from an agent's.
     let ownSender: String
+    /// This device's id in the journal, nil when unknown.
+    private let ownDeviceID: Int64?
+    /// Seqs of the user's own rows that arrived live from another of their
+    /// devices. In memory only: the sending device is on live frames alone.
+    private let otherDeviceSeqs = OSAllocatedUnfairLock<Set<Int64>>(initialState: [])
 
     /// Row-level change sets for `conversation`, `item`, `item_comment`
     /// and `event`, from one transaction observer installed on the writer
@@ -486,6 +491,9 @@ public final class JournalStore: @unchecked Sendable {
     public static let observesSuspensionByDefault = false
     #endif
 
+    /// - Parameter ownDeviceID: this device's id in the journal. An own row
+    ///   that arrives live from another device then confirms no send of
+    ///   this one; with nil, every own row is matched by its text.
     /// - Parameter observesSuspension: opt the file-backed database into
     ///   `Database.suspendNotification` / `resumeNotification`. Defaults to
     ///   the platform rule above; tests pass `true` to exercise suspension
@@ -495,12 +503,13 @@ public final class JournalStore: @unchecked Sendable {
     ///   waiting for it, rather than a `DatabaseQueue`. An in-memory store
     ///   is always a queue: a pool's readers are separate connections to a
     ///   file. The apps pass the `store.pool` user default.
-    public init(databaseURL: URL?, ownSender: String,
+    public init(databaseURL: URL?, ownSender: String, ownDeviceID: Int64? = nil,
                 observesSuspension: Bool = JournalStore.observesSuspensionByDefault,
                 metrics: StoreMetrics = .shared,
                 usesPool: Bool = false) throws {
         self.metrics = metrics
         self.ownSender = ownSender
+        self.ownDeviceID = ownDeviceID
         self.databaseURL = databaseURL
         self.changeFeed = StoreChangeFeed(metrics: metrics)
         if let url = databaseURL {
@@ -1678,6 +1687,22 @@ public final class JournalStore: @unchecked Sendable {
         }
     }
 
+    /// Whether `seq` is an own row known to come from another of the user's
+    /// devices, so it confirms no send of this one. False for a row that
+    /// named no device, which is matched by its text.
+    public func isOwnRowFromAnotherDevice(seq: Int64) -> Bool {
+        otherDeviceSeqs.withLock { $0.contains(seq) }
+    }
+
+    /// Remembers `event` if it is an own row from another device. Called
+    /// before the row is written, so a reader that sees the row finds it
+    /// noted.
+    private func noteSenderDevice(of event: JournalEvent) {
+        guard event.sender == ownSender, event.type == JournalEventType.text,
+              let ownDeviceID, let device = event.senderDeviceID, device != ownDeviceID else { return }
+        _ = otherDeviceSeqs.withLock { $0.insert(event.seq) }
+    }
+
     /// Shared per-event apply body, called inside a `db.write`
     /// transaction by both `applyJournal` (own transaction per event) and
     /// `applyJournalBatch` (one transaction for the run). Returns `false`
@@ -1685,6 +1710,7 @@ public final class JournalStore: @unchecked Sendable {
     private func applyOne(_ db: Database, _ event: JournalEvent, now: Date) throws -> Bool {
             let current = try Int64.fetchOne(db, sql: "SELECT value FROM meta WHERE key = 'cursor'") ?? 0
             guard event.seq > current else { return false }
+            noteSenderDevice(of: event)
             // Stored tombstoned when it is already past a cutoff — see
             // `tombstonedForStorage`. Everything below reads `stored`, so the
             // conversation's snippet and columns describe what is on disk.
@@ -1822,9 +1848,11 @@ public final class JournalStore: @unchecked Sendable {
             // (spec 2026-09-08, "Old-client fallback"): it is a synthetic
             // echo of a card the user never typed into the composer, so a
             // coincidental body match must not confirm an unrelated queued
-            // outbox row.
+            // outbox row. Skip a row another of the user's devices sent too:
+            // the same words from there say nothing about this send.
             if event.sender == ownSender, event.type == JournalEventType.text,
                payload["fallback_for"] == nil,
+               !isOwnRowFromAnotherDevice(seq: event.seq),
                let body = payload["body"] as? String {
                 try Self.outboxDeleteFirstMatching(db, convoID: event.convoID, body: body)
             }

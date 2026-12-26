@@ -16,6 +16,15 @@ final class WireModelsTests: XCTestCase {
         XCTAssertEqual(event.payload["body"] as? String, "hi")
     }
 
+    func testDecodeJournalFrameSenderDevice() throws {
+        let live = #"{"kind":"journal","seq":43,"convo_id":"c1","ts":1,"sender":"user:alice","type":"text","payload":{"body":"hi"},"sender_device_id":7}"#
+        guard case let .journal(event)? = ServerFrame.decode(live) else { return XCTFail("expected journal frame") }
+        XCTAssertEqual(event.senderDeviceID, 7)
+        let replayed = #"{"kind":"journal","seq":43,"convo_id":"c1","ts":1,"sender":"user:alice","type":"text","payload":{"body":"hi"}}"#
+        guard case let .journal(old)? = ServerFrame.decode(replayed) else { return XCTFail("expected journal frame") }
+        XCTAssertNil(old.senderDeviceID, "a replayed row names no device")
+    }
+
     func testDecodeControlAndEphemeralFrames() throws {
         guard case let .helloOK(head, coordinator, archive, _, _)? = ServerFrame.decode(#"{"kind":"control","op":"hello_ok","seq":42}"#) else {
             return XCTFail("expected hello_ok")

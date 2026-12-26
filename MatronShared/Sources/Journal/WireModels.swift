@@ -131,18 +131,24 @@ public struct JournalEvent: Equatable, Sendable {
     public let sender: String
     public let type: String
     public let payloadData: Data
+    /// The numeric id of the device that sent the row (`sender_device_id`).
+    /// Only on live frames: nil on a replayed or paginated row, on one no
+    /// device sent, and on every row read back from the store.
+    public let senderDeviceID: Int64?
 
     public var payload: [String: Any] {
         (try? JSONSerialization.jsonObject(with: payloadData)) as? [String: Any] ?? [:]
     }
 
-    public init(seq: Int64, convoID: String, ts: Date, sender: String, type: String, payloadData: Data) {
+    public init(seq: Int64, convoID: String, ts: Date, sender: String, type: String, payloadData: Data,
+                senderDeviceID: Int64? = nil) {
         self.seq = seq
         self.convoID = convoID
         self.ts = ts
         self.sender = sender
         self.type = type
         self.payloadData = payloadData
+        self.senderDeviceID = senderDeviceID
     }
 
     /// Builds from a decoded `{seq, convo_id, ts, sender, type, payload}`
@@ -158,7 +164,8 @@ public struct JournalEvent: Equatable, Sendable {
         guard let payloadData = try? JSONSerialization.data(withJSONObject: payload) else { return nil }
         self.init(
             seq: seq, convoID: convoID, ts: Date(timeIntervalSince1970: ts / 1000),
-            sender: sender, type: type, payloadData: payloadData
+            sender: sender, type: type, payloadData: payloadData,
+            senderDeviceID: (obj["sender_device_id"] as? NSNumber)?.int64Value
         )
     }
 }
