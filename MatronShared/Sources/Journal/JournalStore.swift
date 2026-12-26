@@ -2019,8 +2019,10 @@ public final class JournalStore: @unchecked Sendable {
         // mirror of an item marker is a synthetic own-sender text the
         // user never typed, so it must not confirm a queued send either
         // (Bugbot PR #185, "History path still confirms fallback texts").
+        // A page names no sending device, but a row whose live frame named
+        // another one is still known here, and confirms nothing.
         for e in events where e.sender == ownSender && e.type == JournalEventType.text
-            && e.payload["fallback_for"] == nil {
+            && e.payload["fallback_for"] == nil && !isOwnRowFromAnotherDevice(seq: e.seq) {
             guard let body = e.payload["body"] as? String else { continue }
             try Self.outboxDeleteFirstMatching(
                 db, convoID: e.convoID, body: body,

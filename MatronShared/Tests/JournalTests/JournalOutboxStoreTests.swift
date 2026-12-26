@@ -73,6 +73,22 @@ final class JournalOutboxStoreTests: XCTestCase {
         }
     }
 
+    /// A history page names no device, but a row already known from its live
+    /// frame to be another device's still confirms nothing when it comes
+    /// back in one. This device's own row in the page does.
+    func testInsertHistoryOfAnotherDevicesKnownRowKeepsOutboxRow() throws {
+        let store = try JournalStore(databaseURL: nil, ownSender: "user:alice", ownDeviceID: 7)
+        try store.outboxInsert(localID: "A", convoID: "c1", body: "ok", now: Date(timeIntervalSince1970: 1))
+        try store.outboxMarkAttempt(localID: "A")
+        try store.applyJournal(JournalEvent(
+            seq: 2, convoID: "c1", ts: Date(timeIntervalSince1970: 2), sender: "user:alice", type: "text",
+            payloadData: Data(#"{"body":"ok"}"#.utf8), senderDeviceID: 9))
+        try store.insertHistory([ownText(2, body: "ok")])
+        XCTAssertEqual(try store.outboxRows(convoID: "c1").map(\.localID), ["A"])
+        try store.insertHistory([ownText(3, body: "ok")])
+        XCTAssertTrue(try store.outboxRows(convoID: "c1").isEmpty)
+    }
+
     func testInsertHistoryFlaggedFallbackTextKeepsOutboxRow() throws {
         // Old-client fallback (spec 2026-09-08, "Old-client fallback"): the
         // journal mirrors an item marker as an own-sender `text` flagged
