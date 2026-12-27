@@ -17,7 +17,7 @@ xcodebuild build-for-testing -project Matron.xcodeproj -scheme Matron \
 # A matron-journal checkout of master with its own `npm ci`.
 RIG_CLOCK=now RIG_UDID=$RIG_UDID RIG_JOURNAL=<matron-journal checkout> \
   MatronUITests/rig/store/rig.sh
-TEST_RUNNER_SCREENSHOT_DIR=/tmp/shots-out \
+TEST_RUNNER_STORE_SHOTS=1 TEST_RUNNER_SCREENSHOT_DIR=/tmp/shots-out \
 xcodebuild test-without-building -project Matron.xcodeproj -scheme Matron \
   -destination "id=$RIG_UDID" -derivedDataPath /tmp/matron-shots-dd \
   -only-testing:MatronUITests/StoreScreenshots
@@ -50,4 +50,7 @@ Notes that cost time to learn:
   milestones by `created_at`, never by id.
 - The seed's agent comments aren't real turns, so `backdate.py` clears the
   items' pending turn; otherwise the item thread shows "Starting…".
-- `mac-shots.sh` takes the Mac listing's pictures from the same rig.
+- The test skips unless `STORE_SHOTS=1`: other rigs answer on the same
+  port, and a full UI-test run against them must not try these captures.
+- This rig covers the iPhone listing only. The Mac pictures need debug
+  hooks in the Mac app that aren't on main.

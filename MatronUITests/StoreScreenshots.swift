@@ -9,9 +9,10 @@ import XCTest
 /// accessibility labels next to each so selector drift can be read instead
 /// of guessed. Skips itself when the rig isn't running, so a normal
 /// full-scheme test run is unaffected. `RIG_PORT` (as `TEST_RUNNER_RIG_PORT`)
-/// points it at a rig on another port. See `rig/store/README.md`.
+/// points it at a rig on another port. Runs only with `STORE_SHOTS=1`
+/// (as `TEST_RUNNER_STORE_SHOTS`). See `rig/store/README.md`.
 ///
-///   xcodebuild test-without-building -project Matron.xcodeproj -scheme Matron \
+///   TEST_RUNNER_STORE_SHOTS=1 xcodebuild test-without-building -project Matron.xcodeproj -scheme Matron \
 ///     -destination "id=$RIG_UDID" -derivedDataPath /tmp/matron-shots-dd \
 ///     -only-testing:MatronUITests/StoreScreenshots
 final class StoreScreenshots: XCTestCase {
@@ -21,6 +22,11 @@ final class StoreScreenshots: XCTestCase {
     var port: String { env["RIG_PORT"] ?? "9810" }
 
     override func setUpWithError() throws {
+        // Opt-in: other rigs answer on the same port, and these captures
+        // expect the store rig's screens.
+        guard env["STORE_SHOTS"] == "1" else {
+            throw XCTSkip("store captures run only with STORE_SHOTS=1 (TEST_RUNNER_STORE_SHOTS=1)")
+        }
         guard let url = URL(string: "http://127.0.0.1:\(port)/snapshot"),
               (try? Data(contentsOf: url)) != nil else {
             throw XCTSkip("store rig not running (127.0.0.1:\(port))")

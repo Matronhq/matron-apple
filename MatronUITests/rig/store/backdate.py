@@ -25,6 +25,12 @@ def at(days_ago, minutes_before):
     """A moment `minutes_before` the clock, `days_ago` days back."""
     return int((base - timedelta(days=days_ago, minutes=minutes_before)).timestamp() * 1000)
 
+def yesterday(hh, mm):
+    """A fixed time of day yesterday, so the chat stays under Yesterday
+    whatever the clock (an offset from an evening clock would cross midnight)."""
+    t = (base - timedelta(days=1)).replace(hour=hh, minute=mm)
+    return int(t.timestamp() * 1000)
+
 # convo -> (end time, span minutes)
 plan = {
     'mk-auth-sub':  (at(0, 1), 3),
@@ -33,8 +39,8 @@ plan = {
     'mk-release':   (at(0, 5), 30),
     'mk-flaky':     (at(0, 29), 8),
     'mk-checkout':  (at(0, 50), 20),
-    'mk-docs':      (at(1, -400), 40),   # yesterday afternoon
-    'mk-nightly':   (at(1, 220), 2),    # yesterday, early morning
+    'mk-docs':      (yesterday(15, 40), 40),   # yesterday afternoon
+    'mk-nightly':   (yesterday(5, 20), 2),     # yesterday, early morning
 }
 cols = {t: [r[1] for r in db.execute(f'PRAGMA table_info({t})')] for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
 

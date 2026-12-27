@@ -1,7 +1,7 @@
 #!/bin/bash
-# Marketing screenshot rig: a throwaway local matron-journal seeded with
-# invented work for a demo user, the iOS simulator app signed in to it, and
-# a Mac home directory ready for the Mac captures. Nothing real is touched.
+# App Store screenshot rig: a throwaway local matron-journal seeded with
+# invented work for a demo user, and the iOS simulator app signed in to it.
+# Nothing real is touched.
 #
 #   RIG_UDID=<iPhone 17 Pro Max sim>  RIG_JOURNAL=<matron-journal checkout> \
 #     MatronUITests/rig/store/rig.sh
@@ -39,7 +39,7 @@ sleep 1
 if curl -s -m 1 "http://127.0.0.1:$PORT/snapshot" >/dev/null 2>&1; then
   echo "rig: something else is already listening on $PORT" >&2; exit 1
 fi
-rm -rf "${DEMO:?}/matron.db" "${DEMO:?}/matron.db-shm" "${DEMO:?}/matron.db-wal" "${DEMO:?}/media" "${DEMO:?}/mac-home"
+rm -rf "${DEMO:?}/matron.db" "${DEMO:?}/matron.db-shm" "${DEMO:?}/matron.db-wal" "${DEMO:?}/media"
 cp "$HERE/seed.mjs" "$HERE/responder.mjs" "$DEMO/"
 ln -sfn "$JOURNAL/node_modules" "$DEMO/node_modules"
 
@@ -57,19 +57,19 @@ curl -s -X POST "http://127.0.0.1:$PORT/login" -H 'content-type: application/jso
 cd "$DEMO"
 node seed.mjs
 # Back-date so every time on screen reads before the 9:41 status bar.
-python3 "$HERE/backdate.py" "$DEMO/matron.db" "${RIG_CLOCK:-9:41}"
+# The clock resolved once above, so message times and the status bar agree
+# even when seeding crosses a minute.
+python3 "$HERE/backdate.py" "$DEMO/matron.db" "$CLOCK"
 nohup node responder.mjs > "$DEMO/responder.log" 2>&1 &
 echo $! > "$DEMO/responder.pid"
 sleep 2; grep -q connected "$DEMO/responder.log"
 
-# Session files: the iOS app group container and a Mac home.
+# The session file for the iOS app group container.
 python3 - "$DEMO" "$PORT" <<'PY'
 import json, sys, os
 d = sys.argv[1]
 l = json.load(open(f'{d}/login-client.json'))
 s = {'userID': 'demo', 'deviceID': str(l['device_id']), 'homeserverURL': f'http://127.0.0.1:{sys.argv[2]}', 'accessToken': l['token']}
-os.makedirs(f'{d}/mac-home/sessions', exist_ok=True)
-json.dump(s, open(f'{d}/mac-home/sessions/matron.journal.session.json', 'w'))
 json.dump(s, open(f'{d}/session.json', 'w'))
 PY
 xcrun simctl boot "$UDID" 2>/dev/null || true
