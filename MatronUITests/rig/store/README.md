@@ -42,7 +42,7 @@ Settings:
 
 `rig.sh` only stops the journal and responder it started itself (tracked by
 pidfile), so it never touches another local journal. Stop it afterwards with
-`D="${RIG_DEMO:-/tmp/shots-demo}"; kill "$(cat "$D/journal.pid")" "$(cat "$D/responder.pid")"`.
+`D="${RIG_DEMO:-/tmp/shots-demo}"; kill "$(cat "$D/journal.pid")" "$(cat "$D/responder.pid")" && rm -f "$D/journal.pid" "$D/responder.pid"`.
 
 Notes that cost time to learn:
 

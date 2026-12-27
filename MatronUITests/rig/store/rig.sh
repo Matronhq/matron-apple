@@ -39,9 +39,11 @@ for p in journal responder; do
   if [[ -f "${DEMO:?}/${p:?}.pid" ]]; then
     pid="$(cat "${DEMO:?}/${p:?}.pid")"
     # Only if that pid is still this rig's process: a pid left by an
-    # earlier run may since belong to something else.
-    if ps -o command= -p "$pid" 2>/dev/null | grep -Eq 'node (src/server\.js|responder\.mjs)' &&
-       ps eww -o command= -p "$pid" 2>/dev/null | grep -q "$DEMO"; then
+    # earlier run may since belong to something else. Both processes are
+    # started with RIG_DEMO set to exactly this folder, so match that whole
+    # variable, not the path somewhere in the command line.
+    if ps -o command= -p "$pid" 2>/dev/null | grep -Eq '^node (src/server\.js|responder\.mjs)' &&
+       ps eww -o command= -p "$pid" 2>/dev/null | tr ' ' '\n' | grep -Fxq "RIG_DEMO=$DEMO"; then
       kill "$pid" 2>/dev/null || true
     fi
     rm -f "${DEMO:?}/${p:?}.pid"
