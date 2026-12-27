@@ -2052,25 +2052,26 @@ public final class JournalStore: @unchecked Sendable {
         // (Bugbot PR #185, "History path still confirms fallback texts").
         // A page names no sending device, but a row whose live frame named
         // another one is still known here, and confirms nothing.
-        // The set is not part of the transaction: a failure below undoes the
-        // outbox deletes, so it must take these back too.
+        // The set is not part of the transaction: a rollback, here or in the
+        // caller's later writes, undoes the outbox deletes, so it must take
+        // back the ones this call added (and only those).
         var confirmedHere: Set<Int64> = []
-        var finished = false
-        defer {
-            if !finished, !confirmedHere.isEmpty {
-                historyConfirmedSeqs.withLock { $0.subtract(confirmedHere) }
-            }
-        }
         for e in events where e.sender == ownSender && e.type == JournalEventType.text
             && e.payload["fallback_for"] == nil && !isOwnRowFromAnotherDevice(seq: e.seq) {
             guard let body = e.payload["body"] as? String else { continue }
             let confirmed = try Self.outboxDeleteFirstMatching(
                 db, convoID: e.convoID, body: body,
                 journaledAtMs: Int64(e.ts.timeIntervalSince1970 * 1000))
-            if confirmed != nil {
+            if confirmed != nil, historyConfirmedSeqs.withLock({ $0.insert(e.seq).inserted }) {
                 confirmedHere.insert(e.seq)
-                _ = historyConfirmedSeqs.withLock { $0.insert(e.seq) }
             }
+        }
+        if !confirmedHere.isEmpty {
+            let confirmedSeqs = historyConfirmedSeqs
+            let added = confirmedHere
+            db.afterNextTransaction(onCommit: { _ in }, onRollback: { _ in
+                confirmedSeqs.withLock { $0.subtract(added) }
+            })
         }
         // Paginated rows can include unread messages (e.g. the refill
         // after a snapshot_required wipe re-fetches the newest page).
@@ -2093,7 +2094,6 @@ public final class JournalStore: @unchecked Sendable {
             convo.expiredSnippet = columns.expiredSnippet
             try convo.updateChanges(db, from: original)
         }
-        finished = true
     }
 
     // MARK: Reads
