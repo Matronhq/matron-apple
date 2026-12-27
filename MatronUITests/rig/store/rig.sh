@@ -27,7 +27,13 @@ export RIG_PORT="$PORT" RIG_DEMO="$DEMO"
 CLOCK="${RIG_CLOCK:-9:41}"
 # RIG_APPEARANCE=light|dark sets the simulator appearance (the app follows it).
 APPEARANCE="${RIG_APPEARANCE:-light}"
-[[ "$CLOCK" == now ]] && CLOCK="$(date +%-H:%M)"
+# The date goes with the clock, resolved once, so a setup that crosses
+# midnight doesn't stamp messages on the wrong day.
+DAY="$(date +%Y-%m-%d)"
+if [[ "$CLOCK" == now ]]; then
+  STAMP="$(date +%Y-%m-%d\ %-H:%M)"
+  DAY="${STAMP% *}"; CLOCK="${STAMP#* }"
+fi
 mkdir -p "$DEMO"
 for p in journal responder; do
   if [[ -f "${DEMO:?}/${p:?}.pid" ]]; then
@@ -65,7 +71,7 @@ node seed.mjs
 # Back-date so every time on screen reads before the 9:41 status bar.
 # The clock resolved once above, so message times and the status bar agree
 # even when seeding crosses a minute.
-python3 "$HERE/backdate.py" "$DEMO/matron.db" "$CLOCK"
+python3 "$HERE/backdate.py" "$DEMO/matron.db" "$CLOCK" "$DAY"
 nohup node responder.mjs > "$DEMO/responder.log" 2>&1 &
 echo $! > "$DEMO/responder.pid"
 sleep 2; grep -q connected "$DEMO/responder.log"

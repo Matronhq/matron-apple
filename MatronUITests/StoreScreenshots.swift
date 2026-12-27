@@ -38,6 +38,15 @@ final class StoreScreenshots: XCTestCase {
         if allow.waitForExistence(timeout: 3) { allow.tap() }
         XCTAssertTrue(app.tabBars.buttons["More"].waitForExistence(timeout: 20))
         wait(2)
+        // Only ever photograph the seeded demo: a simulator still signed in
+        // to a real journal must not end up in the listing pictures.
+        continueAfterFailure = false
+        app.tabBars.buttons["Projects"].tap()
+        for title in ["Release 2.4", "Docs site refresh"] {
+            XCTAssertTrue(app.staticTexts[title].firstMatch.waitForExistence(timeout: 15),
+                          "not the store rig's demo journal (no \"\(title)\" project); run rig.sh on this simulator first")
+        }
+        continueAfterFailure = true
     }
 
     func wait(_ s: Double) { RunLoop.current.run(until: Date().addingTimeInterval(s)) }

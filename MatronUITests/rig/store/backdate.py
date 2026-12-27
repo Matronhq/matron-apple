@@ -14,6 +14,10 @@ from datetime import datetime, timedelta
 db = sqlite3.connect(sys.argv[1])
 clock = sys.argv[2] if len(sys.argv) > 2 else '9:41'
 now = datetime.now()
+# Optional third argument: the date the clock belongs to (YYYY-MM-DD), so a
+# run that crosses midnight keeps the day rig.sh resolved.
+if len(sys.argv) > 3:
+    now = datetime.strptime(sys.argv[3], '%Y-%m-%d').replace(hour=now.hour, minute=now.minute)
 if clock == 'now':
     base = now.replace(second=0, microsecond=0)
 else:
