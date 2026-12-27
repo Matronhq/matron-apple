@@ -437,14 +437,51 @@ final class MacItemThreadControllerTests: XCTestCase {
         for _ in 0..<40 where c.staleRowCountForTesting == 0 { settle(0.05) }
         XCTAssertGreaterThan(c.staleRowCountForTesting, 0, "nothing was left to measure")
         c.widthCatchUpDelay = 0.05
-        let size = c.view.frame.size
-        c.view.setFrameSize(NSSize(width: 0, height: size.height))
-        c.catchUpWidth()
-        XCTAssertGreaterThan(c.staleRowCountForTesting, 0, "measured with no width")
-        c.view.setFrameSize(size)
+        whileCollapsed(c) {
+            c.catchUpWidth()
+            XCTAssertGreaterThan(c.staleRowCountForTesting, 0, "measured with no width")
+        }
         for _ in 0..<40 where c.staleRowCountForTesting > 0 { settle(0.05) }
         XCTAssertEqual(c.staleRowCountForTesting, 0)
         XCTAssertEqual(try onScreenY(c, row: "comment:c40"), 0, accuracy: 2)
+    }
+
+    /// A reply that lands while the pane is collapsed is followed when it
+    /// opens again, as it would have been on screen.
+    func test_replyThatLandsWhileThePaneIsCollapsedIsFollowedWhenItReopens() {
+        let c = mount(MacItemThreadFixtures.model(comments: 0), height: 700)
+        XCTAssertTrue(c.geometry.atBottom)
+        XCTAssertFalse(c.geometry.scrollable)
+        var model = MacItemThreadFixtures.model(comments: 1)
+        model.comments[0] = MacItemThreadFixtures.comment(0, body: String(repeating: "A long reply. ", count: 400))
+        model.loadedCommentCount = 0
+        whileCollapsed(c) { c.update(factory: factory(model)) }
+        for _ in 0..<40 where !c.geometry.scrollable { settle(0.05) }
+        XCTAssertTrue(c.geometry.scrollable)
+        XCTAssertTrue(c.geometry.atBottom, "the reply is below the fold")
+    }
+
+    /// Comments that arrive with the opening load are not new replies: a
+    /// reader at the foot of what was there keeps their place.
+    func test_loadThatLandsWhileThePaneIsCollapsedKeepsTheReadersPlace() throws {
+        var model = MacItemThreadFixtures.model(comments: 30)
+        model.loadedCommentCount = nil
+        let c = mount(model)
+        c.scrollToBottom()
+        XCTAssertTrue(c.geometry.atBottom)
+        let before = try onScreenY(c, row: "comment:c29")
+        whileCollapsed(c) { c.update(factory: factory(MacItemThreadFixtures.model(comments: 35))) }
+        for _ in 0..<40 where c.rowIndex(of: "comment:c34") == nil { settle(0.05) }
+        settle(0.2)
+        XCTAssertNotNil(c.rowIndex(of: "comment:c34"))
+        XCTAssertEqual(try onScreenY(c, row: "comment:c29"), before, accuracy: 2)
+    }
+
+    private func whileCollapsed(_ c: MacItemThreadController, _ work: () -> Void) {
+        let size = c.view.frame.size
+        c.view.setFrameSize(NSSize(width: 0, height: size.height))
+        work()
+        c.view.setFrameSize(size)
     }
 
     /// Once dismantled, the controller stops listening to its scroll view:

@@ -82,9 +82,10 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
     /// cross-card selection over rows that are not on screen.
     private var sourceBySelectionID: [String: (source: String, links: TrackerLinkLookups?)] = [:]
     private var measuredWidth: CGFloat = 0
-    /// A layout was asked for while the pane was collapsed to no width: it
-    /// is due when the pane opens again, even at the width it had.
-    private var layoutIsDue = false
+    /// The layout asked for while the pane was collapsed to no width, and
+    /// where it was to leave the reader: due when the pane opens again,
+    /// even at the width it had.
+    private var dueLayout: Keep?
     private var shownItemID: String?
     private var threadWasLoaded = false
     private var isInSwiftUIUpdate = false
@@ -179,7 +180,7 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
     override func viewDidLayout() {
         super.viewDidLayout()
         let width = scrollView.contentView.bounds.width
-        guard width > 0, width != measuredWidth || layoutIsDue else { return }
+        guard width > 0, width != measuredWidth || dueLayout != nil else { return }
         if measuredWidth == 0 {
             tableView.sizeLastColumnToFit()
             relayout(keeping: .nothing)
@@ -207,7 +208,7 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
     /// the rest as they were, off screen, until the width holds still.
     private func widthSettled() {
         tableView.sizeLastColumnToFit()
-        relayout(keeping: currentKeep, onlyNearScreen: true)
+        relayout(keeping: dueLayout ?? currentKeep, onlyNearScreen: true)
         catchUp?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.catchUpWidth() }
         catchUp = work
@@ -236,6 +237,7 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
         if swapped {
             // Decisions swaps items under one controller: start over.
             geometry = Geometry()
+            dueLayout = nil
             cache.removeAll()
             screenHeights.removeAll()
             cardIDs.removeAll()
@@ -283,7 +285,7 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
     /// the rows is also what asks again about a tracker link whose lookup
     /// failed, so with links to ask about they are never older than that.
     private var rowsAreUpToDate: Bool {
-        guard isViewLoaded, !isApplying, !layoutIsDue, geometry.placed, let builtFrom, let laidOutInputs,
+        guard isViewLoaded, !isApplying, dueLayout == nil, geometry.placed, let builtFrom, let laidOutInputs,
               scrollView.contentView.bounds.width == measuredWidth else { return false }
         if factory.environment.trackerNumberLinks?.titles != nil,
            Date().timeIntervalSince(builtFrom.at) >= TrackerLinkTitles.failureRetry { return false }
@@ -317,12 +319,15 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
 
     private func relayout(keeping keep: Keep, onlyNearScreen: Bool = false) {
         let width = scrollView.contentView.bounds.width
+        // A new reply followed while the pane was collapsed is still
+        // followed, whatever has asked for a layout since.
+        let keep = dueLayout == .tail ? .tail : keep
         guard width > 0 else {
-            layoutIsDue = true
+            dueLayout = keep
             return
         }
         guard !isApplying else { return }
-        layoutIsDue = false
+        dueLayout = nil
         isApplying = true
         defer { isApplying = false }
         if width != measuredWidth {
