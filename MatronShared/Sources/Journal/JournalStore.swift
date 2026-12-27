@@ -1880,7 +1880,7 @@ public final class JournalStore: @unchecked Sendable {
             // outbox row. Skip a row another of the user's devices sent too:
             // the same words from there say nothing about this send.
             // Not when the same event already confirmed one as history.
-            let confirmedAsHistory = historyConfirmedSeqs.withLock { $0.contains(event.seq) }
+            let confirmedAsHistory = alreadyStored && historyConfirmedSeqs.withLock { $0.contains(event.seq) }
             if !confirmedAsHistory, event.sender == ownSender, event.type == JournalEventType.text,
                payload["fallback_for"] == nil,
                !isOwnRowFromAnotherDevice(seq: event.seq),
@@ -2055,23 +2055,22 @@ public final class JournalStore: @unchecked Sendable {
         // The set is not part of the transaction: a rollback, here or in the
         // caller's later writes, undoes the outbox deletes, so it must take
         // back the ones this call added (and only those).
-        var confirmedHere: Set<Int64> = []
+        let confirmedSeqs = historyConfirmedSeqs
         for e in events where e.sender == ownSender && e.type == JournalEventType.text
             && e.payload["fallback_for"] == nil && !isOwnRowFromAnotherDevice(seq: e.seq) {
             guard let body = e.payload["body"] as? String else { continue }
+            // Fetched again (a chat opened twice): it confirmed its send the
+            // first time, and must not take a second one with the same words.
+            if confirmedSeqs.withLock({ $0.contains(e.seq) }) { continue }
             let confirmed = try Self.outboxDeleteFirstMatching(
                 db, convoID: e.convoID, body: body,
                 journaledAtMs: Int64(e.ts.timeIntervalSince1970 * 1000))
-            if confirmed != nil, historyConfirmedSeqs.withLock({ $0.insert(e.seq).inserted }) {
-                confirmedHere.insert(e.seq)
+            if confirmed != nil, confirmedSeqs.withLock({ $0.insert(e.seq).inserted }) {
+                let seq = e.seq
+                db.afterNextTransaction(onCommit: { _ in }, onRollback: { _ in
+                    _ = confirmedSeqs.withLock { $0.remove(seq) }
+                })
             }
-        }
-        if !confirmedHere.isEmpty {
-            let confirmedSeqs = historyConfirmedSeqs
-            let added = confirmedHere
-            db.afterNextTransaction(onCommit: { _ in }, onRollback: { _ in
-                confirmedSeqs.withLock { $0.subtract(added) }
-            })
         }
         // Paginated rows can include unread messages (e.g. the refill
         // after a snapshot_required wipe re-fetches the newest page).

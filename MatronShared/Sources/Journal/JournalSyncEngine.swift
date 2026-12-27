@@ -1287,14 +1287,11 @@ public actor JournalSyncEngine {
             if syncScope == .forYou, scopedReplayDone { return }
             let ahead = fetched.filter { $0.seq > floor }
             guard !ahead.isEmpty else { return }
+            // Not indexed for search here: the replay indexes these events
+            // when it brings them (on `forYou`, the fetch that follows it
+            // does), and an index write from here could land after that
+            // fetch dropped an event, or after a sign-out.
             try store.insertHistory(ahead)
-            // Shown now, so findable now. The replay indexes them again when
-            // it brings them, which writes over the same entries.
-            if let search {
-                let indexedAt = Date()
-                let entries = ahead.compactMap { $0.searchIndexEntry(now: indexedAt) }
-                if !entries.isEmpty { Task { try? await search.indexBatch(entries) } }
-            }
         } catch {
             // The replay brings the same events; nothing is owed.
             Self.logger.info("open-screen fetch failed: \(String(describing: error), privacy: .public)")

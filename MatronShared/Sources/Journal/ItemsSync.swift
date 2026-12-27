@@ -862,6 +862,9 @@ public actor ItemsSync {
             refetchMissions(Set([previousMissionID, r.item.missionID].compactMap { $0 }))
         } catch {
             failedRefetches.insert(id)
+            // The page still shows the old thread: the list read at the end
+            // of the catch-up names the item again.
+            namedCopies[id] = nil
             Self.logger.warning("item refetch \(id, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
         }
     }
