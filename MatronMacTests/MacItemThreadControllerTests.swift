@@ -314,10 +314,9 @@ final class MacItemThreadControllerTests: XCTestCase {
         XCTAssertEqual(c.contentBuildCount, built + 2, "a comment changed")
     }
 
-    /// Rows built while the pane had no width were never laid out. Going
-    /// back to what the table does show builds its rows again, rather than
-    /// drawing the table from the ones it never took.
-    func test_rowsBuiltWithoutAWidthAreNotTakenForTheTablesOwn() {
+    /// A pane collapsed to no width builds no rows. The next update after it
+    /// opens builds them, though it changes nothing itself.
+    func test_updateWhileThePaneIsCollapsedIsTakenWhenItReopens() {
         let now = Date(timeIntervalSince1970: 1_700_100_000)
         let shown = MacItemThreadFixtures.model(comments: 3)
         var edited = shown
@@ -331,12 +330,12 @@ final class MacItemThreadControllerTests: XCTestCase {
         c.view.setFrameSize(NSSize(width: 0, height: size.height))
         let built = c.contentBuildCount
         c.update(factory: factory(edited))
-        XCTAssertEqual(c.contentBuildCount, built + 1)
+        XCTAssertEqual(c.contentBuildCount, built, "rows were built for a pane that shows none")
         c.view.setFrameSize(size)
-        c.update(factory: factory(shown))
-        XCTAssertEqual(c.contentBuildCount, built + 2, "the table is drawn from rows it never laid out")
-        c.update(factory: factory(shown))
-        XCTAssertEqual(c.contentBuildCount, built + 2)
+        c.update(factory: factory(edited))
+        XCTAssertEqual(c.contentBuildCount, built + 1, "the update that came while collapsed is lost")
+        c.update(factory: factory(edited))
+        XCTAssertEqual(c.contentBuildCount, built + 1)
     }
 
     /// Clicking the blank space below a short thread leaves a half-typed
@@ -455,14 +454,18 @@ final class MacItemThreadControllerTests: XCTestCase {
         var model = MacItemThreadFixtures.model(comments: 1)
         model.comments[0] = MacItemThreadFixtures.comment(0, body: String(repeating: "A long reply. ", count: 400))
         model.loadedCommentCount = 0
-        whileCollapsed(c) { c.update(factory: factory(model)) }
+        whileCollapsed(c) {
+            c.update(factory: factory(model))
+            c.update(factory: factory(model))
+        }
         for _ in 0..<40 where !c.geometry.scrollable { settle(0.05) }
         XCTAssertTrue(c.geometry.scrollable)
         XCTAssertTrue(c.geometry.atBottom, "the reply is below the fold")
     }
 
     /// Comments that arrive with the opening load are not new replies: a
-    /// reader at the foot of what was there keeps their place.
+    /// reader at the foot of what was there keeps their place, however many
+    /// updates came while the pane was collapsed.
     func test_loadThatLandsWhileThePaneIsCollapsedKeepsTheReadersPlace() throws {
         var model = MacItemThreadFixtures.model(comments: 30)
         model.loadedCommentCount = nil
@@ -470,7 +473,13 @@ final class MacItemThreadControllerTests: XCTestCase {
         c.scrollToBottom()
         XCTAssertTrue(c.geometry.atBottom)
         let before = try onScreenY(c, row: "comment:c29")
-        whileCollapsed(c) { c.update(factory: factory(MacItemThreadFixtures.model(comments: 35))) }
+        let loaded = MacItemThreadFixtures.model(comments: 35)
+        var edited = loaded
+        edited.comments[34] = MacItemThreadFixtures.comment(34, body: "Edited")
+        whileCollapsed(c) {
+            c.update(factory: factory(loaded))
+            c.update(factory: factory(edited))
+        }
         for _ in 0..<40 where c.rowIndex(of: "comment:c34") == nil { settle(0.05) }
         settle(0.2)
         XCTAssertNotNil(c.rowIndex(of: "comment:c34"))
