@@ -1880,7 +1880,7 @@ public final class JournalStore: @unchecked Sendable {
             // outbox row. Skip a row another of the user's devices sent too:
             // the same words from there say nothing about this send.
             // Not when the same event already confirmed one as history.
-            let confirmedAsHistory = historyConfirmedSeqs.withLock { $0.remove(event.seq) != nil }
+            let confirmedAsHistory = historyConfirmedSeqs.withLock { $0.contains(event.seq) }
             if !confirmedAsHistory, event.sender == ownSender, event.type == JournalEventType.text,
                payload["fallback_for"] == nil,
                !isOwnRowFromAnotherDevice(seq: event.seq),

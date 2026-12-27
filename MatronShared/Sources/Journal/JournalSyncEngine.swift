@@ -1288,6 +1288,13 @@ public actor JournalSyncEngine {
             let ahead = fetched.filter { $0.seq > floor }
             guard !ahead.isEmpty else { return }
             try store.insertHistory(ahead)
+            // Shown now, so findable now. The replay indexes them again when
+            // it brings them, which writes over the same entries.
+            if let search {
+                let indexedAt = Date()
+                let entries = ahead.compactMap { $0.searchIndexEntry(now: indexedAt) }
+                if !entries.isEmpty { Task { try? await search.indexBatch(entries) } }
+            }
         } catch {
             // The replay brings the same events; nothing is owed.
             Self.logger.info("open-screen fetch failed: \(String(describing: error), privacy: .public)")
