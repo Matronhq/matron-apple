@@ -44,7 +44,11 @@ final class StoreScreenshots: XCTestCase {
 
     func shot(_ name: String) {
         wait(1.2)
-        try? XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "\(out)/\(name).png"))
+        do {
+            try XCUIScreen.main.screenshot().pngRepresentation.write(to: URL(fileURLWithPath: "\(out)/\(name).png"))
+        } catch {
+            XCTFail("couldn't write \(name).png: \(error)")
+        }
         let labels = app.descendants(matching: .any).matching(NSPredicate(format: "label != ''"))
             .allElementsBoundByIndex.prefix(60).map { "\($0.elementType.rawValue):\($0.label.prefix(40))" }
         try? labels.joined(separator: "\n").write(toFile: "\(out)/\(name).txt", atomically: true, encoding: .utf8)

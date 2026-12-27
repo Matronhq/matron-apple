@@ -12,7 +12,7 @@ const pub=(ws,id,type,payload)=>frame(ws,{op:'publish',convo_id:id,type,payload,
 const text=(ws,id,body)=>pub(ws,id,'text',{body});
 const say=(id,body)=>frame(app,{op:'send',convo_id:id,type:'text',payload:{body},local_id:`mk-${id}-${n}`});
 const read=(id)=>frame(app,{op:'read_marker',convo_id:id,up_to_seq:null});
-const http=async(method,path,token,body)=>{const r=await fetch(HTTP+path,{method,headers:{Authorization:`Bearer ${token}`,'content-type':'application/json'},body:body?JSON.stringify(body):undefined});const t=await r.text();if(r.status>=300)console.error(method,path,r.status,t.slice(0,160));await sleep(120);try{return JSON.parse(t)}catch{return {}}};
+const http=async(method,path,token,body)=>{const r=await fetch(HTTP+path,{method,headers:{Authorization:`Bearer ${token}`,'content-type':'application/json'},body:body?JSON.stringify(body):undefined});const t=await r.text();if(r.status>=300)throw new Error(`${method} ${path} -> ${r.status}: ${t.slice(0,160)}`);await sleep(120);try{return JSON.parse(t)}catch{return {}}};
 const A=tok('mac-studio'), U=client.token;
 
 // ---- older conversations (link targets, list filler) ----
