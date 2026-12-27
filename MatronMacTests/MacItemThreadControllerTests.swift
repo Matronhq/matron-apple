@@ -427,6 +427,26 @@ final class MacItemThreadControllerTests: XCTestCase {
         XCTAssertEqual(try onScreenY(c, row: "comment:c40"), 0, accuracy: 2)
     }
 
+    /// The pane can collapse before the rows a width step left are measured.
+    /// They are measured when it opens again, at the width it had.
+    func test_rowsLeftByAWidthStepAreMeasuredWhenACollapsedPaneReopens() throws {
+        let c = mount(MacItemThreadFixtures.model(comments: 80))
+        c.widthCatchUpDelay = 60
+        try scroll(c, toTopOf: "comment:c40")
+        window.setContentSize(NSSize(width: 560, height: 500))
+        for _ in 0..<40 where c.staleRowCountForTesting == 0 { settle(0.05) }
+        XCTAssertGreaterThan(c.staleRowCountForTesting, 0, "nothing was left to measure")
+        c.widthCatchUpDelay = 0.05
+        let size = c.view.frame.size
+        c.view.setFrameSize(NSSize(width: 0, height: size.height))
+        c.catchUpWidth()
+        XCTAssertGreaterThan(c.staleRowCountForTesting, 0, "measured with no width")
+        c.view.setFrameSize(size)
+        for _ in 0..<40 where c.staleRowCountForTesting > 0 { settle(0.05) }
+        XCTAssertEqual(c.staleRowCountForTesting, 0)
+        XCTAssertEqual(try onScreenY(c, row: "comment:c40"), 0, accuracy: 2)
+    }
+
     /// Once dismantled, the controller stops listening to its scroll view:
     /// scrolling what is left of it reports nothing.
     func test_tearDownStopsScrollReports() throws {

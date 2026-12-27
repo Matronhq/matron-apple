@@ -82,6 +82,9 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
     /// cross-card selection over rows that are not on screen.
     private var sourceBySelectionID: [String: (source: String, links: TrackerLinkLookups?)] = [:]
     private var measuredWidth: CGFloat = 0
+    /// A layout was asked for while the pane was collapsed to no width: it
+    /// is due when the pane opens again, even at the width it had.
+    private var layoutIsDue = false
     private var shownItemID: String?
     private var threadWasLoaded = false
     private var isInSwiftUIUpdate = false
@@ -176,7 +179,7 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
     override func viewDidLayout() {
         super.viewDidLayout()
         let width = scrollView.contentView.bounds.width
-        guard width > 0, width != measuredWidth else { return }
+        guard width > 0, width != measuredWidth || layoutIsDue else { return }
         if measuredWidth == 0 {
             tableView.sizeLastColumnToFit()
             relayout(keeping: .nothing)
@@ -280,7 +283,7 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
     /// the rows is also what asks again about a tracker link whose lookup
     /// failed, so with links to ask about they are never older than that.
     private var rowsAreUpToDate: Bool {
-        guard isViewLoaded, !isApplying, geometry.placed, let builtFrom, let laidOutInputs,
+        guard isViewLoaded, !isApplying, !layoutIsDue, geometry.placed, let builtFrom, let laidOutInputs,
               scrollView.contentView.bounds.width == measuredWidth else { return false }
         if factory.environment.trackerNumberLinks?.titles != nil,
            Date().timeIntervalSince(builtFrom.at) >= TrackerLinkTitles.failureRetry { return false }
@@ -314,7 +317,12 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
 
     private func relayout(keeping keep: Keep, onlyNearScreen: Bool = false) {
         let width = scrollView.contentView.bounds.width
-        guard width > 0, !isApplying else { return }
+        guard width > 0 else {
+            layoutIsDue = true
+            return
+        }
+        guard !isApplying else { return }
+        layoutIsDue = false
         isApplying = true
         defer { isApplying = false }
         if width != measuredWidth {
