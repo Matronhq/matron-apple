@@ -54,18 +54,14 @@ final class MacItemThreadSelectionTests: XCTestCase {
         }
     }
 
-    /// From the body's first character to the middle of comment 30, with
-    /// the body and most comments between scrolled off and unmounted: the
-    /// copy is the SwiftUI thread's transcript of those spans, every card
-    /// between included.
-    func test_dragAcrossUnmountedCardsCopiesTranscript() throws {
-        let model = MacItemThreadFixtures.model(comments: 40)
-        let c = mount(model)
-        let bodyID = ItemDetailView.bodySelectionID(for: model.item.id)
-        XCTAssertTrue(selection.beginCrossMessage(anchorID: bodyID, charIndex: 0))
-
-        let index = try XCTUnwrap(c.rowIndex(of: "comment:c30"))
-        // Cards measured as they mount on the way move comment 30 down, so
+    /// Selects from the item body's first character to the middle of a
+    /// comment, scrolling there first as a drag does.
+    /// - Returns: what the drag landed on, for a failure to say why.
+    private func drag(fromBodyOf model: ItemDetailView.Model, toMiddleOf commentID: String,
+                      in c: MacItemThreadController) throws -> String {
+        XCTAssertTrue(selection.beginCrossMessage(anchorID: ItemDetailView.bodySelectionID(for: model.item.id), charIndex: 0))
+        let index = try XCTUnwrap(c.rowIndex(of: "comment:" + commentID))
+        // Cards measured as they mount on the way move the comment down, so
         // scroll again until its row stays put: a point taken from a row
         // still moving lands on the card above it.
         var rowTop: CGFloat = -1
@@ -87,10 +83,9 @@ final class MacItemThreadSelectionTests: XCTestCase {
         while (card()?.visibleBodies.first?.bounds.height ?? 0) == 0, Date() < deadline { settle() }
         let cell = try XCTUnwrap(card())
         let body = try XCTUnwrap(cell.visibleBodies.first)
-        XCTAssertGreaterThan(body.bounds.height, 0, "comment 30's body was never laid out")
+        XCTAssertGreaterThan(body.bounds.height, 0, "\(commentID)'s body was never laid out")
         let frame = body.convert(body.bounds, to: nil)
         let point = NSPoint(x: frame.midX, y: frame.midY)
-        // What the drag lands on, for a failure to say why.
         let hit = selection.hitTester(point, window)
         let others = c.tableView.subviews.compactMap { rowView -> String? in
             guard let card = (rowView as? NSTableRowView)?.view(atColumn: 0) as? MacItemCardCell else { return nil }
@@ -101,20 +96,62 @@ final class MacItemThreadSelectionTests: XCTestCase {
             + "hit \(hit?.selectionItemID ?? "nil"), window \(window.contentView?.bounds ?? .zero), cards \(others)"
         selection.extend(toWindowPoint: point, window: window)
         selection.finish()
+        return landing
+    }
+
+    /// From the body's first character to the middle of comment 30, with
+    /// the body and most comments between scrolled off and unmounted: the
+    /// copy is every card between, whole and in order, under who wrote it
+    /// and when, then the part of comment 30 above the pointer.
+    func test_dragAcrossUnmountedCardsCopiesTranscript() throws {
+        let model = MacItemThreadFixtures.model(comments: 40)
+        let c = mount(model)
+        let landing = try drag(fromBodyOf: model, toMiddleOf: "c30", in: c)
 
         let spans = selection.selectedSpans()
-        XCTAssertEqual(spans.first?.id, bodyID)
+        XCTAssertEqual(spans.first?.id, ItemDetailView.bodySelectionID(for: model.item.id))
         XCTAssertEqual(spans.last?.id, "c30", landing)
-        // The body and comments 0–29 are off screen: whole, from their source.
-        XCTAssertEqual(spans.first?.text, model.item.body)
-        XCTAssertEqual(spans.first(where: { $0.id == "c1" })?.text, model.comments[1].body)
-        XCTAssertFalse(try XCTUnwrap(spans.last?.text).isEmpty)
 
+        // Written out here from the model, not asked of `transcript` with
+        // the selection's own spans: that is what the copy does itself.
+        func entry(_ comment: TrackerComment) -> TranscriptEntry {
+            TranscriptEntry(timestamp: comment.createdAt, name: comment.author == .user ? "Me" : "Agent", text: comment.body)
+        }
+        let whole = [TranscriptEntry(timestamp: model.item.createdAt, name: "Agent", text: model.item.body)]
+            + model.comments[0..<30].map(entry)
         let copied = try XCTUnwrap(selection.transcriptProvider?())
-        let expected = ItemDetailView.transcript(item: model.item, comments: model.comments, spans: spans)
-        XCTAssertEqual(copied.text, expected.text)
+        let expected = TranscriptFormatter.format(whole) + "\n"
+        XCTAssertTrue(copied.text.hasPrefix(expected), "\(copied.text.commonPrefix(with: expected).suffix(120))")
         XCTAssertEqual(copied.messageCount, 32)
-        for i in 1...29 { XCTAssertTrue(copied.text.contains("Comment \(i). "), "comment \(i) missing") }
+        let last = copied.text.dropFirst(expected.count)
+        let lastWhole = TranscriptFormatter.format([entry(model.comments[30])])
+        XCTAssertTrue(last.contains("Me: Comment 30. **Done.**"), "\(last)")
+        XCTAssertLessThan(last.count, lastWhole.count, "only the part above the pointer is selected")
+    }
+
+    /// A card off screen whose text goes round an inline picture has one
+    /// text view per stretch of text when it is built, and none here: both
+    /// stretches are still copied, as one entry, with its attachments.
+    func test_dragAcrossAnUnmountedCardWithInlineAttachmentsCopiesAllItsText() throws {
+        var model = MacItemThreadFixtures.model(comments: 30)
+        model.comments[3] = MacItemThreadFixtures.comment(
+            3, body: "Before the picture.\n\n![A login page](attachment:b1)\n\nAfter **the** picture.",
+            attachments: [MacItemThreadFixtures.image("b1"),
+                          TrackerAttachment(blobRef: "b2", mime: "text/plain", name: "log.txt", size: 10)])
+        let c = mount(model)
+        let landing = try drag(fromBodyOf: model, toMiddleOf: "c20", in: c)
+        let row = try XCTUnwrap(c.rowIndex(of: "comment:c3"))
+        XCTAssertNil(c.tableView.view(atColumn: 0, row: row, makeIfNecessary: false), "the card is built; the test proves nothing")
+
+        let spans = selection.selectedSpans()
+        XCTAssertEqual(spans.last?.id, "c20", landing)
+        XCTAssertEqual(spans.map(\.id).filter { $0.hasPrefix("c3") }, ["c3", "c3#seg1"])
+        let copied = try XCTUnwrap(selection.transcriptProvider?())
+        let card = TranscriptFormatter.format([TranscriptEntry(
+            timestamp: model.comments[3].createdAt, name: "Me",
+            text: "Before the picture.\nAfter **the** picture.\n[Photo]\n[File: log.txt]")])
+        XCTAssertTrue(copied.text.contains("\n" + card + "\n"), copied.text)
+        XCTAssertEqual(copied.messageCount, 22)
     }
 
     func test_selectionOrderFollowsModel() {

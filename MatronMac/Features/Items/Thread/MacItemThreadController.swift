@@ -47,6 +47,21 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
 
     private enum Keep { case nothing, position, tail }
 
+    /// Everything the thread's rows are built from. Building them reads
+    /// every card's text, and SwiftUI updates the thread for much that
+    /// changes no row (an image arriving, the jump button showing), so the
+    /// rows are built again only when one of these is different.
+    private struct RowInputs: Equatable {
+        let rows: [ItemThreadRow]
+        let model: ItemDetailView.Model
+        let answersCommentActions: Bool
+        let now: Date
+        let expandedFences: Set<String>
+        let linkOrigin: TrackerLinkOrigin?
+        let linkAnswers: [TrackerLinkTarget: TrackerLinkLookup]
+        let fillsTitleBar: Bool
+    }
+
     private(set) var factory: MacItemPieceFactory
     var onGeometryChange: (Geometry) -> Void = { _ in }
 
@@ -55,6 +70,10 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
     private var coalescer: MacFrameCoalescer?
     private let sizer = MacItemPieceSizer()
     private var contents: [ItemThreadRowContent] = []
+    /// What `contents` was built from and when, and the same once the table
+    /// has laid it out (`nil` until then).
+    private var builtFrom: (inputs: RowInputs, at: Date)?
+    private var laidOutInputs: RowInputs?
     private var measured: [Measured] = []
     private var rowIDs: [String] = []
     private var cache: [String: CacheEntry] = [:]
@@ -63,6 +82,11 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
     /// cross-card selection over rows that are not on screen.
     private var sourceBySelectionID: [String: (source: String, links: TrackerLinkLookups?)] = [:]
     private var measuredWidth: CGFloat = 0
+    /// An update or a layout came while the pane was collapsed to no width.
+    /// Its rows stay the ones the reader last saw; when it opens again,
+    /// even at the width it had, it takes the thread as it is by then, and
+    /// what changed is judged against those rows, as one update.
+    private var rowsAreDue = false
     private var shownItemID: String?
     private var threadWasLoaded = false
     private var isInSwiftUIUpdate = false
@@ -79,6 +103,8 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
     /// which can differ from what it takes on screen.
     var measurePieceForTesting: ((ItemDetailView.Piece, CGFloat) -> CGSize?)?
     private(set) var measureCount = 0
+    /// How many times the whole thread's rows were built from the model.
+    private(set) var contentBuildCount = 0
     private(set) var builtCellCount = 0
     var rowCount: Int { rowIDs.count }
     func rowIndex(of id: String) -> Int? { rowIDs.firstIndex(of: id) }
@@ -155,10 +181,10 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
     override func viewDidLayout() {
         super.viewDidLayout()
         let width = scrollView.contentView.bounds.width
-        guard width > 0, width != measuredWidth else { return }
+        guard width > 0, width != measuredWidth || rowsAreDue else { return }
         if measuredWidth == 0 {
             tableView.sizeLastColumnToFit()
-            relayout(keeping: .nothing)
+            layOut()
         } else {
             // A window or split-view drag steps the width once per pixel:
             // one relayout per frame, keeping the reader's row.
@@ -183,11 +209,19 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
     /// the rest as they were, off screen, until the width holds still.
     private func widthSettled() {
         tableView.sizeLastColumnToFit()
-        relayout(keeping: currentKeep, onlyNearScreen: true)
+        layOut(onlyNearScreen: true)
         catchUp?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.catchUpWidth() }
         catchUp = work
         DispatchQueue.main.asyncAfter(deadline: .now() + widthCatchUpDelay, execute: work)
+    }
+
+    private func layOut(onlyNearScreen: Bool = false) {
+        if rowsAreDue {
+            takeRows(onlyNearScreen: onlyNearScreen)
+        } else {
+            relayout(keeping: currentKeep, onlyNearScreen: onlyNearScreen)
+        }
     }
 
     // MARK: Updates
@@ -198,7 +232,14 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
         isInSwiftUIUpdate = inSwiftUIUpdate
         defer { isInSwiftUIUpdate = false }
         let swapped = shownItemID != nil && shownItemID != factory.detail.threadModel.item.id
+        let sameSelection = self.factory.selection === factory.selection
         self.factory = factory
+        if !swapped, sameSelection, rowsAreUpToDate {
+            // No row changed, so none is built or measured; the ones on
+            // screen take the new view, whose images and actions may differ.
+            withoutAnimation { reconfigureMountedRows() }
+            return
+        }
         installSelection()
         guard isViewLoaded else { return }
         applyInsets()
@@ -210,22 +251,32 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
             cardIDs.removeAll()
             expandedFences.removeAll()
             contents = []
+            laidOutInputs = nil
             rowIDs = []
             measured = []
             tableView.reloadData()
         }
+        takeRows(onlyNearScreen: catchUp != nil)
+    }
+
+    /// Builds the rows from the thread as it is now and lays them out,
+    /// following a new reply where the reader was at the tail.
+    private func takeRows(onlyNearScreen: Bool) {
+        guard scrollView.contentView.bounds.width > 0 else {
+            rowsAreDue = true
+            return
+        }
+        rowsAreDue = false
         let oldCount = rowCountForFollowing
         let showedWorking = contents.last?.row == .working
         let wasLoaded = threadWasLoaded
         let detail = factory.detail
         threadWasLoaded = detail.threadModel.loadedCommentCount != nil
         contents = buildContents()
-        guard measuredWidth > 0 || scrollView.contentView.bounds.width > 0 else { return }
         if !geometry.placed {
             relayout(keeping: .nothing)
             return
         }
-        let widthDragging = catchUp != nil
         let follow = ItemDetailView.shouldFollowTail(
             loadedCount: detail.threadModel.loadedCommentCount, startsAtBottom: detail.threadStartsAtBottom,
             placed: geometry.placed, atBottom: geometry.atBottom, oldCount: oldCount, newCount: rowCountForFollowing)
@@ -235,10 +286,34 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
         let followWorking = ItemDetailView.shouldFollowWorking(
             appeared: contents.last?.row == .working && !showedWorking, startsAtBottom: detail.threadStartsAtBottom,
             placed: geometry.placed, atBottom: geometry.atBottom, wasLoaded: wasLoaded)
-        relayout(keeping: follow || pinned || followWorking ? .tail : .position, onlyNearScreen: widthDragging)
+        relayout(keeping: follow || pinned || followWorking ? .tail : .position, onlyNearScreen: onlyNearScreen)
+    }
+
+    private var rowInputs: RowInputs {
+        let detail = factory.detail
+        let titles = factory.environment.trackerNumberLinks?.titles
+        return RowInputs(rows: detail.threadRows, model: detail.threadModel,
+                         answersCommentActions: detail.answersCommentActions, now: detail.threadNow,
+                         expandedFences: expandedFences, linkOrigin: titles?.origin, linkAnswers: titles?.answers ?? [:],
+                         fillsTitleBar: factory.environment.fillsTitleBar)
+    }
+
+    /// Whether the table already shows what `factory` would build. Building
+    /// the rows is also what asks again about a tracker link whose lookup
+    /// failed, so with links to ask about they are never older than that.
+    private var rowsAreUpToDate: Bool {
+        guard isViewLoaded, !isApplying, !rowsAreDue, geometry.placed, let builtFrom, let laidOutInputs,
+              scrollView.contentView.bounds.width == measuredWidth else { return false }
+        if factory.environment.trackerNumberLinks?.titles != nil,
+           Date().timeIntervalSince(builtFrom.at) >= TrackerLinkTitles.failureRetry { return false }
+        return laidOutInputs == rowInputs
     }
 
     private func buildContents() -> [ItemThreadRowContent] {
+        contentBuildCount += 1
+        builtFrom = (rowInputs, Date())
+        // Not laid out until `relayout` takes them.
+        laidOutInputs = nil
         let detail = factory.detail
         commentsByID = Dictionary(detail.threadModel.comments.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let linkTitles = factory.environment.trackerNumberLinks?.titles
@@ -260,7 +335,11 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
 
     private func relayout(keeping keep: Keep, onlyNearScreen: Bool = false) {
         let width = scrollView.contentView.bounds.width
-        guard width > 0, !isApplying else { return }
+        guard width > 0 else {
+            rowsAreDue = true
+            return
+        }
+        guard !isApplying else { return }
         isApplying = true
         defer { isApplying = false }
         if width != measuredWidth {
@@ -286,20 +365,20 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
         screenHeights = screenHeights.filter { ids.contains($0.key) }
         indexSources()
         shownItemID = factory.detail.threadModel.item.id
+        laidOutInputs = builtFrom?.inputs
 
         scrollView.isApplyingProgrammaticScroll = true
         defer { scrollView.isApplyingProgrammaticScroll = false }
-        NSAnimationContext.beginGrouping()
-        NSAnimationContext.current.duration = 0
-        if oldIDs == rowIDs {
-            var changed = IndexSet()
-            for index in rowIDs.indices where oldMeasured[index] != measured[index] { changed.insert(index) }
-            if !changed.isEmpty { tableView.noteHeightOfRows(withIndexesChanged: changed) }
-            reconfigureMountedRows()
-        } else {
-            tableView.reloadData()
+        withoutAnimation {
+            if oldIDs == rowIDs {
+                var changed = IndexSet()
+                for index in rowIDs.indices where oldMeasured[index] != measured[index] { changed.insert(index) }
+                if !changed.isEmpty { tableView.noteHeightOfRows(withIndexesChanged: changed) }
+                reconfigureMountedRows()
+            } else {
+                tableView.reloadData()
+            }
         }
-        NSAnimationContext.endGrouping()
         tableView.layoutSubtreeIfNeeded()
 
         switch keep {
@@ -315,6 +394,13 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
         placeInitiallyIfNeeded()
         isApplying = false
         reportGeometry()
+    }
+
+    private func withoutAnimation(_ work: () -> Void) {
+        NSAnimationContext.beginGrouping()
+        NSAnimationContext.current.duration = 0
+        work()
+        NSAnimationContext.endGrouping()
     }
 
     private func indexSources() {
@@ -371,25 +457,21 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
 
     // MARK: Hosted height reports
 
-    /// A hosted row settled at a height other than measured: what is on
-    /// screen is what the reader sees, so the row is laid out again with it,
-    /// for as long as its content stays the same.
-    func hostedRowReported(rowID: String, height: CGFloat) {
-        guard let entry = cache[rowID] else { return }
-        var known = screenHeights[rowID].flatMap { $0.content == entry.content ? $0 : nil }
-            ?? ScreenHeights(content: entry.content)
-        known.row = height
-        screenHeights[rowID] = known
-        cache[rowID] = nil
-        relayout(keeping: geometry.atBottom && geometry.scrollable ? .tail : .position, onlyNearScreen: catchUp != nil)
-    }
-
-    /// The same for one hosted piece of a card.
-    func hostedPieceReported(rowID: String, piece: ItemDetailView.Piece, height: CGFloat) {
-        guard let entry = cache[rowID] else { return }
-        var known = screenHeights[rowID].flatMap { $0.content == entry.content ? $0 : nil }
-            ?? ScreenHeights(content: entry.content)
-        known.pieces[piece] = height
+    /// A hosted row, or one hosted piece of a card, settled at a height
+    /// other than measured: what is on screen is what the reader sees, so
+    /// the row is laid out again with it, for as long as its content stays
+    /// the same.
+    ///
+    /// `content` and `width` are what the cell was showing when it
+    /// measured. A report lands a turn later, when its row can hold
+    /// something else: the header, body and divider keep their row ids when
+    /// Decisions swaps items in place. The cell measures again for what it
+    /// shows now, so a report about anything else is dropped.
+    private func reported(_ height: CGFloat, rowID: String, piece: ItemDetailView.Piece? = nil,
+                          content: ItemThreadRowContent, width: CGFloat) {
+        guard let entry = cache[rowID], entry.content == content, width == measuredWidth else { return }
+        var known = screenHeights[rowID].flatMap { $0.content == content ? $0 : nil } ?? ScreenHeights(content: content)
+        if let piece { known.pieces[piece] = height } else { known.row = height }
         screenHeights[rowID] = known
         cache[rowID] = nil
         relayout(keeping: geometry.atBottom && geometry.scrollable ? .tail : .position, onlyNearScreen: catchUp != nil)
@@ -591,9 +673,6 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
         builtCellCount += 1
         let cell = MacItemCardCell(frame: .zero)
         cell.identifier = MacItemCardCell.identifier
-        cell.onHeightChange = { [weak self] id, piece, height in
-            self?.hostedPieceReported(rowID: id, piece: piece, height: height)
-        }
         return cell
     }
 
@@ -601,18 +680,24 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
         builtCellCount += 1
         let cell = MacItemHostedCell(frame: .zero)
         cell.identifier = MacItemHostedCell.identifier
-        cell.onHeightChange = { [weak self] id, height in self?.hostedRowReported(rowID: id, height: height) }
         return cell
     }
 
     private func configure(_ view: NSView, row: Int) {
         let id = rowIDs[row]
-        switch (measured[row], contents[row], view) {
+        let (content, width) = (contents[row], measuredWidth)
+        switch (measured[row], content, view) {
         case (.card(let layout), .card(let card), let cell as MacItemCardCell):
+            cell.onHeightChange = { [weak self] id, piece, height in
+                self?.reported(height, rowID: id, piece: piece, content: content, width: width)
+            }
             cell.configure(rowID: id, layout: layout, copyText: card.copyText, mine: card.mine,
                            dimmed: card.hasDelivery, factory: factory,
                            selection: factory.selection, routing: routing)
         case (.hosted(let height), .hosted(let threadRow, _), let cell as MacItemHostedCell):
+            cell.onHeightChange = { [weak self] id, height in
+                self?.reported(height, rowID: id, content: content, width: width)
+            }
             cell.configure(rowID: id, expectedHeight: height, view: factory.view(.row(threadRow)))
         default:
             break

@@ -6,6 +6,12 @@ import MatronDesignSystem
 import MatronModels
 @testable import MatronMac
 
+@MainActor private final class FrameObserver: NSObject {
+    private let onChange: () -> Void
+    init(onChange: @escaping () -> Void) { self.onChange = onChange }
+    @objc func changed() { onChange() }
+}
+
 /// The native item thread's table in a real window.
 @MainActor
 final class MacItemThreadControllerTests: XCTestCase {
@@ -18,11 +24,12 @@ final class MacItemThreadControllerTests: XCTestCase {
         super.tearDown()
     }
 
-    private func detail(_ model: ItemDetailView.Model, startsAtBottom: Bool = false) -> ItemDetailView {
-        ItemDetailView(model: model, draft: ItemReplyDraft(get: { "" }, set: { _ in }), image: { _ in nil },
+    private func detail(_ model: ItemDetailView.Model, startsAtBottom: Bool = false, now: Date = Date(),
+                        image: @escaping (TrackerAttachment) -> Image? = { _ in nil }) -> ItemDetailView {
+        ItemDetailView(model: model, draft: ItemReplyDraft(get: { "" }, set: { _ in }), image: image,
                        onOpenAttachment: { _ in }, onOpenLink: { _ in }, onOpenConversation: { _ in },
                        onSubmit: {}, onAttach: {}, onVoiceNote: {}, onClose: { _ in },
-                       startsAtBottom: startsAtBottom,
+                       now: now, startsAtBottom: startsAtBottom,
                        onBottomVisibilityChange: { [weak self] in self?.bottomReports.append($0) })
     }
 
@@ -225,6 +232,145 @@ final class MacItemThreadControllerTests: XCTestCase {
         XCTAssertNil(c.rowIndex(of: "comment:c20"))
     }
 
+    /// The header's row id is the same for every item. A height the old
+    /// item's header reported just before the swap, landing after it, is not
+    /// the new header's: crediting it drew the new thread at the wrong
+    /// height for a frame.
+    func test_heightReportedBeforeAnItemSwapIsNotTheNewItems() throws {
+        let c = mount(MacItemThreadFixtures.model(id: "it_a", comments: 2))
+        let row = try XCTUnwrap(c.rowIndex(of: ItemThreadRow.header.id))
+        let cell = try XCTUnwrap(c.tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? MacItemHostedCell)
+        // The old header grows to 333 points, and its cell queues that report.
+        cell.configure(rowID: ItemThreadRow.header.id, expectedHeight: 5, view: AnyView(Color.clear.frame(height: 333)))
+        cell.layoutSubtreeIfNeeded()
+
+        c.update(factory: factory(MacItemThreadFixtures.model(id: "it_b", comments: 2, title: "Another title")))
+        let header = c.tableView.rect(ofRow: row).height
+        var heights: [CGFloat] = []
+        c.tableView.postsFrameChangedNotifications = true
+        let observer = FrameObserver { heights.append(c.tableView.rect(ofRow: row).height) }
+        NotificationCenter.default.addObserver(observer, selector: #selector(FrameObserver.changed),
+                                               name: NSView.frameDidChangeNotification, object: c.tableView)
+        defer { NotificationCenter.default.removeObserver(observer) }
+        settle(0.2)
+        XCTAssertFalse(heights.contains { $0 > 300 }, "the new header took the old one's height: \(heights)")
+        XCTAssertEqual(c.tableView.rect(ofRow: row).height, header, accuracy: 0.5)
+    }
+
+    /// The same for a piece of the body card, whose row id is shared too,
+    /// and for a report made at a width the thread no longer has.
+    func test_lateReportForOtherContentOrWidthIsDropped() throws {
+        let c = mount(MacItemThreadFixtures.model(id: "it_a", comments: 2))
+        let row = try XCTUnwrap(c.rowIndex(of: ItemThreadRow.body.id))
+        func card() throws -> MacItemCardCell {
+            try XCTUnwrap(c.tableView.view(atColumn: 0, row: row, makeIfNecessary: false) as? MacItemCardCell)
+        }
+        let caption = ItemDetailView.Piece.caption(.body)
+        let beforeSwap = try XCTUnwrap(try card().onHeightChange)
+        c.update(factory: factory(MacItemThreadFixtures.model(id: "it_b", comments: 2, body: "Another body")))
+        let swapped = c.tableView.rect(ofRow: row).height
+        beforeSwap(ItemThreadRow.body.id, caption, 400)
+        XCTAssertEqual(c.tableView.rect(ofRow: row).height, swapped, accuracy: 0.5, "a report from the old item")
+
+        let beforeResize = try XCTUnwrap(try card().onHeightChange)
+        window.setContentSize(NSSize(width: 500, height: 500))
+        settle(0.3)
+        let resized = c.tableView.rect(ofRow: row).height
+        beforeResize(ItemThreadRow.body.id, caption, 400)
+        XCTAssertEqual(c.tableView.rect(ofRow: row).height, resized, accuracy: 0.5, "a report from the old width")
+
+        // One for what the row shows now is still taken.
+        let current = try XCTUnwrap(try card().onHeightChange)
+        current(ItemThreadRow.body.id, caption, 400)
+        XCTAssertGreaterThan(c.tableView.rect(ofRow: row).height, 400)
+    }
+
+    /// SwiftUI updates the thread for reasons that change no row (an image
+    /// arriving, the jump button showing). Those must not build every row
+    /// again, but the rows on screen still draw from the new view.
+    func test_updateThatChangesNoRowBuildsNoneAndRedrawsThoseOnScreen() throws {
+        let now = Date(timeIntervalSince1970: 1_700_100_000)
+        var model = MacItemThreadFixtures.model(comments: 40)
+        model.comments[0] = MacItemThreadFixtures.comment(0, attachments: [MacItemThreadFixtures.image("b1")])
+        func factory(_ model: ItemDetailView.Model, now: Date = now, asked: @escaping (String) -> Void = { _ in }) -> MacItemPieceFactory {
+            MacItemPieceFactory(detail: detail(model, now: now, image: { asked($0.blobRef); return nil }),
+                                environment: MacItemThreadEnvironment(), selection: selection)
+        }
+        let c = mount(model, height: 900)
+        c.update(factory: factory(model))
+        settle()
+        let built = c.contentBuildCount
+        var asked: [String] = []
+        c.update(factory: factory(model) { asked.append($0) })
+        settle()
+        XCTAssertEqual(c.contentBuildCount, built, "nothing changed, yet every row was built again")
+        XCTAssertTrue(asked.contains("b1"), "the card on screen still draws through the old view")
+
+        // Anything a row draws from builds them again.
+        c.update(factory: factory(model, now: now.addingTimeInterval(60)))
+        XCTAssertEqual(c.contentBuildCount, built + 1, "the captions' dates moved on")
+        model.comments[3] = MacItemThreadFixtures.comment(3, body: "Edited")
+        c.update(factory: factory(model, now: now.addingTimeInterval(60)))
+        XCTAssertEqual(c.contentBuildCount, built + 2, "a comment changed")
+    }
+
+    /// A pane collapsed to no width builds no rows. The next update after it
+    /// opens builds them, though it changes nothing itself.
+    func test_updateWhileThePaneIsCollapsedIsTakenWhenItReopens() {
+        let now = Date(timeIntervalSince1970: 1_700_100_000)
+        let shown = MacItemThreadFixtures.model(comments: 3)
+        var edited = shown
+        edited.comments[0] = MacItemThreadFixtures.comment(0, body: "Edited")
+        func factory(_ model: ItemDetailView.Model) -> MacItemPieceFactory {
+            MacItemPieceFactory(detail: detail(model, now: now), environment: MacItemThreadEnvironment(), selection: selection)
+        }
+        let c = mount(shown)
+        c.update(factory: factory(shown))
+        let size = c.view.frame.size
+        c.view.setFrameSize(NSSize(width: 0, height: size.height))
+        let built = c.contentBuildCount
+        c.update(factory: factory(edited))
+        XCTAssertEqual(c.contentBuildCount, built, "rows were built for a pane that shows none")
+        c.view.setFrameSize(size)
+        c.update(factory: factory(edited))
+        XCTAssertEqual(c.contentBuildCount, built + 1, "the update that came while collapsed is lost")
+        c.update(factory: factory(edited))
+        XCTAssertEqual(c.contentBuildCount, built + 1)
+    }
+
+    /// Clicking the blank space below a short thread leaves a half-typed
+    /// reply the keyboard. With nothing typed the thread takes it, so its
+    /// keys scroll.
+    func test_clickOnBlankSpaceKeepsAHalfTypedReplyFocused() {
+        let c = mount(MacItemThreadFixtures.model(comments: 0))
+        let reply = ComposerTextView(frame: NSRect(x: 0, y: 0, width: 80, height: 20))
+        c.view.addSubview(reply)
+        let point = NSPoint(x: 300, y: 30)
+        XCTAssertTrue(window.contentView?.superview?.hitTest(point) === c.tableView, "the click is not on blank space")
+
+        reply.string = "Half a rep"
+        XCTAssertTrue(window.makeFirstResponder(reply))
+        click(at: point)
+        XCTAssertTrue(window.firstResponder === reply, "the click took the keyboard from the reply")
+
+        reply.string = ""
+        click(at: point)
+        XCTAssertTrue(window.firstResponder === c.tableView)
+    }
+
+    private func click(at point: NSPoint) {
+        func event(_ type: NSEvent.EventType) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                               windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1)!
+        }
+        // The up waits in the queue for the tracking loop the down starts.
+        NSApp.postEvent(event(.leftMouseUp), atStart: false)
+        window.sendEvent(event(.leftMouseDown))
+        while let up = NSApp.nextEvent(matching: .leftMouseUp, until: Date(), inMode: .default, dequeue: true) {
+            window.sendEvent(up)
+        }
+    }
+
     /// A title long enough to wrap: the hosted header keeps the height the
     /// sizer measured at the row's width, not one measured unwrapped.
     func test_wrappedTitleKeepsItsMeasuredHeight() throws {
@@ -278,6 +424,73 @@ final class MacItemThreadControllerTests: XCTestCase {
         XCTAssertEqual(c.staleRowCountForTesting, 0)
         XCTAssertLessThanOrEqual(c.measureCount - before, c.rowCount)
         XCTAssertEqual(try onScreenY(c, row: "comment:c40"), 0, accuracy: 2)
+    }
+
+    /// The pane can collapse before the rows a width step left are measured.
+    /// They are measured when it opens again, at the width it had.
+    func test_rowsLeftByAWidthStepAreMeasuredWhenACollapsedPaneReopens() throws {
+        let c = mount(MacItemThreadFixtures.model(comments: 80))
+        c.widthCatchUpDelay = 60
+        try scroll(c, toTopOf: "comment:c40")
+        window.setContentSize(NSSize(width: 560, height: 500))
+        for _ in 0..<40 where c.staleRowCountForTesting == 0 { settle(0.05) }
+        XCTAssertGreaterThan(c.staleRowCountForTesting, 0, "nothing was left to measure")
+        c.widthCatchUpDelay = 0.05
+        whileCollapsed(c) {
+            c.catchUpWidth()
+            XCTAssertGreaterThan(c.staleRowCountForTesting, 0, "measured with no width")
+        }
+        for _ in 0..<40 where c.staleRowCountForTesting > 0 { settle(0.05) }
+        XCTAssertEqual(c.staleRowCountForTesting, 0)
+        XCTAssertEqual(try onScreenY(c, row: "comment:c40"), 0, accuracy: 2)
+    }
+
+    /// A reply that lands while the pane is collapsed is followed when it
+    /// opens again, as it would have been on screen.
+    func test_replyThatLandsWhileThePaneIsCollapsedIsFollowedWhenItReopens() {
+        let c = mount(MacItemThreadFixtures.model(comments: 0), height: 700)
+        XCTAssertTrue(c.geometry.atBottom)
+        XCTAssertFalse(c.geometry.scrollable)
+        var model = MacItemThreadFixtures.model(comments: 1)
+        model.comments[0] = MacItemThreadFixtures.comment(0, body: String(repeating: "A long reply. ", count: 400))
+        model.loadedCommentCount = 0
+        whileCollapsed(c) {
+            c.update(factory: factory(model))
+            c.update(factory: factory(model))
+        }
+        for _ in 0..<40 where !c.geometry.scrollable { settle(0.05) }
+        XCTAssertTrue(c.geometry.scrollable)
+        XCTAssertTrue(c.geometry.atBottom, "the reply is below the fold")
+    }
+
+    /// Comments that arrive with the opening load are not new replies: a
+    /// reader at the foot of what was there keeps their place, however many
+    /// updates came while the pane was collapsed.
+    func test_loadThatLandsWhileThePaneIsCollapsedKeepsTheReadersPlace() throws {
+        var model = MacItemThreadFixtures.model(comments: 30)
+        model.loadedCommentCount = nil
+        let c = mount(model)
+        c.scrollToBottom()
+        XCTAssertTrue(c.geometry.atBottom)
+        let before = try onScreenY(c, row: "comment:c29")
+        let loaded = MacItemThreadFixtures.model(comments: 35)
+        var edited = loaded
+        edited.comments[34] = MacItemThreadFixtures.comment(34, body: "Edited")
+        whileCollapsed(c) {
+            c.update(factory: factory(loaded))
+            c.update(factory: factory(edited))
+        }
+        for _ in 0..<40 where c.rowIndex(of: "comment:c34") == nil { settle(0.05) }
+        settle(0.2)
+        XCTAssertNotNil(c.rowIndex(of: "comment:c34"))
+        XCTAssertEqual(try onScreenY(c, row: "comment:c29"), before, accuracy: 2)
+    }
+
+    private func whileCollapsed(_ c: MacItemThreadController, _ work: () -> Void) {
+        let size = c.view.frame.size
+        c.view.setFrameSize(NSSize(width: 0, height: size.height))
+        work()
+        c.view.setFrameSize(size)
     }
 
     /// Once dismantled, the controller stops listening to its scroll view:

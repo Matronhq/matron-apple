@@ -130,6 +130,53 @@ final class MacItemCellsTests: XCTestCase {
         XCTAssertNil(cell.menu(for: try rightClick(cell, at: pictureGround)))
     }
 
+    /// A card's cell reused for another card starts clean, even when the two
+    /// read the same: no text selected, no tick on a copy button.
+    func test_cardCell_reusedForAnotherCard_dropsSelectionAndCopyTick() throws {
+        let layout = layout([.markdown("Run this:\n\n```\nmake test\n```")])
+        let cell = MacItemCardCell(frame: .zero)
+        let window = host(cell, height: layout.height)
+        defer { window.close() }
+        let selection = MessageSelectionController()
+        func configure(_ id: String) {
+            cell.configure(rowID: "comment:" + id, layout: layout, copyText: nil, mine: false, dimmed: false,
+                           factory: factory, selection: selection, routing: MacTimelineLinkRouting())
+            cell.layoutSubtreeIfNeeded()
+        }
+        func copyButton() throws -> NSButton {
+            try XCTUnwrap(cell.visibleBodies.first?.subviews.compactMap { $0 as? NSButton }.first)
+        }
+        configure("c1")
+        let text = try XCTUnwrap(cell.visibleBodies.first?.textView)
+        text.setSelectedRange(NSRange(location: 0, length: 4))
+        try copyButton().performClick(nil)
+        XCTAssertEqual(try copyButton().contentTintColor, .systemGreen, "the click shows no tick; the test proves nothing")
+
+        cell.prepareForReuse()
+        configure("c2")
+        XCTAssertEqual(cell.visibleBodies.count, 1)
+        XCTAssertEqual(cell.visibleBodies.first?.textView.selectedRange().length, 0)
+        XCTAssertEqual(try copyButton().contentTintColor, .secondaryLabelColor)
+    }
+
+    /// A report goes to whoever the cell was reporting to when it measured,
+    /// not to the row it has been given since.
+    func test_hostedCell_reportGoesWhereItWasMeasuredFor() {
+        let cell = MacItemHostedCell(frame: .zero)
+        let window = host(cell, height: 100)
+        defer { window.close() }
+        var first: [CGFloat] = [], second: [CGFloat] = []
+        cell.onHeightChange = { first.append($1) }
+        cell.configure(rowID: "header", expectedHeight: 100, view: AnyView(Color.red.frame(height: 37)))
+        cell.layoutSubtreeIfNeeded()
+        cell.onHeightChange = { second.append($1) }
+        cell.configure(rowID: "header", expectedHeight: 52, view: AnyView(Color.red.frame(height: 52)))
+        cell.layoutSubtreeIfNeeded()
+        RunLoop.main.run(until: Date().addingTimeInterval(0.05))
+        XCTAssertEqual(first, [37])
+        XCTAssertEqual(second, [])
+    }
+
     func test_hostedCell_reportsAHeightOtherThanExpected() {
         let cell = MacItemHostedCell(frame: .zero)
         let window = host(cell, height: 100)

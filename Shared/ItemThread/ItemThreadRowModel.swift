@@ -103,10 +103,6 @@ enum ItemThreadContentBuilder {
         }
     }
 
-    /// `card` with each part's `collapsed` code blocks folded, or open when
-    /// their id is in `expanded` (`CollapsedFences`). A part's key is the
-    /// row's id and the part's place in the card, so the same block stays
-    /// open while the thread updates around it.
     /// The code, as written, of the folded block `id` names in `contents`:
     /// what its Copy link copies. Read from the part's original text, since
     /// the drawn text holds only the "Show" line.
@@ -122,6 +118,10 @@ enum ItemThreadContentBuilder {
         return nil
     }
 
+    /// `card` with each part's `collapsed` code blocks folded, or open when
+    /// their id is in `expanded` (`CollapsedFences`). A part's key is the
+    /// row's id and the part's place in the card, so the same block stays
+    /// open while the thread updates around it.
     static func folded(_ card: ItemCardContent, expanded: Set<String>) -> ItemCardContent {
         var unfolded = card.unfolded
         var changed = false
