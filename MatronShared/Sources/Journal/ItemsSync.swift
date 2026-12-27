@@ -151,9 +151,10 @@ public actor ItemsSync {
     /// item that moved or left a mission changes that mission's counts too.
     private var deferredItemMissionIDs: Set<String> = []
     private var deferredWatchers: [UUID: AsyncStream<Set<String>>.Continuation] = [:]
-    /// The items the list read now running in `readDeferredChanges` has
-    /// already told the open pages about, so it does not name them twice.
-    private var listReadNewer: Set<String> = []
+    /// The copy (`updatedAt`) of each item a list read last told the open
+    /// pages about. An item whose marker is replayed after that is named
+    /// again only if a newer copy has arrived since.
+    private var namedCopies: [String: Date] = [:]
     /// Spec 2026-09-28 missions dashboard §3.7: an item change on a mission
     /// changes that mission's `needs_you` / `open_items`, which live on the
     /// mission row. The `item` marker carries no `mission_id`, so the
@@ -525,7 +526,7 @@ public actor ItemsSync {
             // of a catch-up, or on return to the front, is how the page on
             // screen gets ahead of everything else this device missed.
             if scope == .all, !newer.isEmpty {
-                listReadNewer.formUnion(newer)
+                for id in newer { namedCopies[id] = (try? store.item(id: id))?.updatedAt }
                 for watcher in deferredWatchers.values { watcher.yield(newer) }
             }
             // A successful refresh is also what proves the tracker routes
@@ -697,6 +698,7 @@ public actor ItemsSync {
     /// recently: a socket that was already caught up never catches up.
     private func endCatchUp() async {
         catchingUp = false
+        defer { namedCopies.removeAll() }
         if listChanged {
             _ = listPacer.take(changed: true)
             await readDeferredChanges()
@@ -727,13 +729,17 @@ public actor ItemsSync {
         deferredItemIDs.removeAll()
         deferredItemMissionIDs.removeAll()
         if let running = inFlightRefreshes[.all] { _ = await running.value }
-        listReadNewer.removeAll()
         switch await refreshList() {
         case .succeeded:
             guard !ids.isEmpty else { return }
-            // The read itself named the items it brought a newer copy of.
-            let unnamed = ids.subtracting(listReadNewer)
-            if !unnamed.isEmpty { for watcher in deferredWatchers.values { watcher.yield(unnamed) } }
+            // A list read (this one, or the one at the start of the
+            // catch-up) has already named the items whose stored copy is
+            // the one it brought.
+            let unnamed = ids.filter { id in
+                guard let named = namedCopies[id] else { return true }
+                return (try? store.item(id: id))?.updatedAt != named
+            }
+            if !unnamed.isEmpty { for watcher in deferredWatchers.values { watcher.yield(Set(unnamed)) } }
             // A mission's counts (needs you, open items) follow its items:
             // refetch, once each, every mission the changed items belong
             // to now or belonged to before.

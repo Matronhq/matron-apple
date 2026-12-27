@@ -32,6 +32,40 @@ final class JournalOutboxStoreTests: XCTestCase {
         XCTAssertTrue(try store.outboxRows(convoID: "c1").isEmpty)
     }
 
+    func testAnEventStoredAheadOfTheReplayConfirmsOneSendOnly() throws {
+        // Two sends of the same words wait. The first one's event is
+        // fetched ahead of the replay and confirms it; when the replay
+        // brings that event again, the second send must stay queued.
+        let store = try makeStore()
+        try store.applyColdSnapshot([ConvoSummaryDTO(id: "c1", title: "", sessionState: "done", lastSeq: 0,
+                                                     snippet: "", createdAt: 0)], headSeq: 1)
+        for id in ["A", "B"] {
+            try store.outboxInsert(localID: id, convoID: "c1", body: "yes", now: Date(timeIntervalSince1970: 1))
+            try store.outboxMarkAttempt(localID: id)
+        }
+        try store.insertHistory([ownText(5, body: "yes")])
+        XCTAssertEqual(try store.outboxRows(convoID: "c1").map(\.localID), ["B"])
+        XCTAssertTrue(try store.applyJournal(ownText(5, body: "yes")))
+        XCTAssertEqual(try store.outboxRows(convoID: "c1").map(\.localID), ["B"], "the replay of the same event")
+        XCTAssertTrue(try store.applyJournal(ownText(6, body: "yes")))
+        XCTAssertTrue(try store.outboxRows(convoID: "c1").isEmpty)
+    }
+
+    func testTheReplayConfirmsASendItsEventDidNotConfirmAsHistory() throws {
+        // This device's clock runs ahead: the send is stamped after the
+        // journal's time for its own event, so the event confirms nothing
+        // when it is stored as history. The replay still confirms it.
+        let store = try makeStore()
+        try store.applyColdSnapshot([ConvoSummaryDTO(id: "c1", title: "", sessionState: "done", lastSeq: 0,
+                                                     snippet: "", createdAt: 0)], headSeq: 1)
+        try store.outboxInsert(localID: "A", convoID: "c1", body: "hello", now: Date(timeIntervalSince1970: 9))
+        try store.outboxMarkAttempt(localID: "A")
+        try store.insertHistory([ownText(5, body: "hello")])
+        XCTAssertEqual(try store.outboxRows(convoID: "c1").count, 1)
+        XCTAssertTrue(try store.applyJournal(ownText(5, body: "hello")))
+        XCTAssertTrue(try store.outboxRows(convoID: "c1").isEmpty)
+    }
+
     func testOldHistoryEventDoesNotConfirmFreshSend() throws {
         // An identical body sent LONG AGO and replayed by pagination must
         // not eat a fresh queued send: a confirming event can't predate

@@ -181,6 +181,9 @@ public actor JournalSyncEngine {
     /// A replay shorter than this many events is over before a fetch of the
     /// open chat would answer, so none is sent.
     static let openScreenFetchMinGap: Int64 = 500
+    /// The fetch ahead of the replay reads at most this many pages. If they
+    /// do not reach back to the stored events, nothing is stored.
+    static let openScreenMaxPages = 5
     /// Per-day counts of sync work, shown in Settings.
     public nonisolated let stats: SyncStatsRecorder?
     /// Times the current catch-up for `stats`, leaving out one the process
@@ -1241,18 +1244,20 @@ public actor JournalSyncEngine {
         Task { await self.fetchOpenScreen(convoID, on: connection) }
     }
 
-    /// Fetches `convoID`'s newest events, back to what the mirror already
-    /// holds or for at most `conversationMaxPages` pages, and stores them
-    /// ahead of the replay.
+    /// Fetches `convoID`'s newest events back to what the mirror already
+    /// holds, and stores them ahead of the replay.
     ///
     /// The rows are written as history: the cursor stays where the replay
     /// has reached, so the replay still brings every event, these included
     /// (`JournalStore.applyJournal` writes over them without counting them
     /// again). On `forYou` the replay never carries the chat, and its own
     /// fetch after the replay (`catchUpConversation`) settles how far the
-    /// conversation is complete; this one only shows it sooner. If the
-    /// pages do not reach back to the stored events, the ones between are
-    /// missing until the replay (or that fetch) lands them.
+    /// conversation is complete; this one only shows it sooner.
+    ///
+    /// Nothing is stored when `openScreenMaxPages` pages do not reach back
+    /// to the stored events: the newest ones would sit right under the old
+    /// ones in the timeline, as if nothing came between. The chat then
+    /// waits for the replay (or that fetch), as it did before.
     private func fetchOpenScreen(_ convoID: String, on connection: JournalConnection) async {
         defer { if openScreenFetches[convoID] == connection.id { openScreenFetches[convoID] = nil } }
         let epoch = storeEpoch
@@ -1260,17 +1265,26 @@ public actor JournalSyncEngine {
             let floor = syncScope == .forYou ? try store.syncedSeq(convoID: convoID) : store.cursor
             var fetched: [JournalEvent] = []
             var before: Int64?
-            for _ in 0..<Self.conversationMaxPages {
+            var reaches = false
+            for _ in 0..<Self.openScreenMaxPages {
                 let page = try await api.messages(convoID: convoID, beforeSeq: before,
                                                   limit: Self.conversationPageSize)
                 fetched.insert(contentsOf: page, at: 0)
                 guard let oldest = page.first, page.count >= Self.conversationPageSize,
-                      oldest.seq > floor + 1 else { break }
+                      oldest.seq > floor + 1 else {
+                    reaches = true
+                    break
+                }
                 before = oldest.seq
             }
+            guard reaches else { return }
             // A wipe or a newer socket since: these rows answer an older
             // question.
             guard epoch == storeEpoch, liveConnection?.id == connection.id else { return }
+            // `forYou`, and the replay ended while this ran: the fetch that
+            // follows it decides what is stored from here, and may already
+            // have dropped events these rows would put back.
+            if syncScope == .forYou, scopedReplayDone { return }
             let ahead = fetched.filter { $0.seq > floor }
             guard !ahead.isEmpty else { return }
             try store.insertHistory(ahead)

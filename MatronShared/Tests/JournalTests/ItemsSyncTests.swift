@@ -371,6 +371,30 @@ class ItemsSyncTests: XCTestCase {
         XCTAssertEqual(api.listQueries.count, 1)
     }
 
+    func testAnItemNamedAtTheStartOfACatchUpIsNotNamedAgainForItsMarker() async throws {
+        let api = FakeItems()
+        let (sync, store, markers, states) = try make(api: api, reconcileInterval: nil)
+        try store.upsertItems([item("it_1", num: 1, updated: 5), item("it_2", num: 2, updated: 5)])
+        // The read at the start brings a newer it_1.
+        api.listResponses = [ItemsPage(items: [item("it_1", num: 1, updated: 9)], nextCursor: nil)]
+        await sync.start()
+        let stream = await sync.deferredItemsRead()
+        let heard = Atomic<[Set<String>]>([])
+        let listening = Task { for await ids in stream { heard.set(heard.get() + [ids]) } }
+        defer { listening.cancel() }
+        states.yield(.catchingUp)
+        try await waitUntil { heard.get().count == 1 }
+        // The replay then brings both items' markers; the read at the end
+        // brings nothing newer.
+        markers.yield(marker("it_1"))
+        markers.yield(marker("it_2"))
+        try await waitUntilAsync { await sync.hasDeferredChangesForTesting }
+        states.yield(.running)
+        try await waitUntil { heard.get().count == 2 }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(heard.get(), [["it_1"], ["it_2"]], "it_1's page already has the copy its marker stands for")
+    }
+
     func testAnItemNamedByTheListReadIsNotNamedAgainForItsMarker() async throws {
         let api = FakeItems()
         let (sync, store, markers, states) = try make(api: api, reconcileInterval: nil)

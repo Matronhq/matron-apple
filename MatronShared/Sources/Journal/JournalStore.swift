@@ -388,6 +388,12 @@ public final class JournalStore: @unchecked Sendable {
     /// Seqs of the user's own rows that arrived live from another of their
     /// devices. In memory only: the sending device is on live frames alone.
     private let otherDeviceSeqs = OSAllocatedUnfairLock<Set<Int64>>(initialState: [])
+    /// Own messages stored as history ahead of the replay that confirmed a
+    /// queued send there. The replay brings each again, and must not take a
+    /// second queued send with the same words for it. One that confirmed
+    /// nothing as history (its send was queued after the journal's stamp, by
+    /// this device's clock) is still confirmed by the replay.
+    private let historyConfirmedSeqs = OSAllocatedUnfairLock<Set<Int64>>(initialState: [])
 
     /// Row-level change sets for `conversation`, `item`, `item_comment`
     /// and `event`, from one transaction observer installed on the writer
@@ -1716,8 +1722,8 @@ public final class JournalStore: @unchecked Sendable {
             // conversation's snippet and columns describe what is on disk.
             let stored = Self.tombstonedForStorage(event, now: now)
             // Already stored when an open chat's newest events were fetched
-            // ahead of the replay (`insertHistory`), which counted it then:
-            // it must not be counted, or confirm a queued send, twice.
+            // ahead of the replay (`insertHistory`), which counted it as
+            // unread then: it must not be counted twice.
             let alreadyStored = try Bool.fetchOne(
                 db.cachedStatement(sql: "SELECT EXISTS(SELECT 1 FROM event WHERE seq = ?)"),
                 arguments: [event.seq]) ?? false
@@ -1838,6 +1844,12 @@ public final class JournalStore: @unchecked Sendable {
             if let original {
                 try convo.updateChanges(db, from: original)
             } else {
+                // Events stored ahead of the replay before this row existed
+                // were never counted (`insertHistory` counts only for a row
+                // that is there), and are not counted as the replay brings
+                // them: count what is stored, this event included.
+                convo.unreadCount = try Self.recountUnread(db, convoID: convo.id,
+                                                           after: convo.readUpToSeq, ownSender: ownSender)
                 try Self.takePendingUnreadMark(db, into: &convo)
                 try convo.insert(db)
             }
@@ -1856,7 +1868,9 @@ public final class JournalStore: @unchecked Sendable {
             // coincidental body match must not confirm an unrelated queued
             // outbox row. Skip a row another of the user's devices sent too:
             // the same words from there say nothing about this send.
-            if !alreadyStored, event.sender == ownSender, event.type == JournalEventType.text,
+            // Not when the same event already confirmed one as history.
+            let confirmedAsHistory = historyConfirmedSeqs.withLock { $0.remove(event.seq) != nil }
+            if !confirmedAsHistory, event.sender == ownSender, event.type == JournalEventType.text,
                payload["fallback_for"] == nil,
                !isOwnRowFromAnotherDevice(seq: event.seq),
                let body = payload["body"] as? String {
@@ -2030,9 +2044,10 @@ public final class JournalStore: @unchecked Sendable {
         for e in events where e.sender == ownSender && e.type == JournalEventType.text
             && e.payload["fallback_for"] == nil && !isOwnRowFromAnotherDevice(seq: e.seq) {
             guard let body = e.payload["body"] as? String else { continue }
-            try Self.outboxDeleteFirstMatching(
+            let confirmed = try Self.outboxDeleteFirstMatching(
                 db, convoID: e.convoID, body: body,
                 journaledAtMs: Int64(e.ts.timeIntervalSince1970 * 1000))
+            if confirmed != nil { _ = historyConfirmedSeqs.withLock { $0.insert(e.seq) } }
         }
         // Paginated rows can include unread messages (e.g. the refill
         // after a snapshot_required wipe re-fetches the newest page).

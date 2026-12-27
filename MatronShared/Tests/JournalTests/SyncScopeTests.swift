@@ -114,6 +114,16 @@ final class SyncScopeStoreTests: XCTestCase {
         XCTAssertEqual(store.cursor, 32)
     }
 
+    func testEventsStoredAheadForAConversationNotYetHereAreCountedWhenItArrives() throws {
+        let store = try seededStore(cursor: 10)
+        try store.insertHistory([event(30, "c9"), event(31, "c9")])
+        XCTAssertNil(try store.conversation(id: "c9"), "history makes no conversation")
+        XCTAssertTrue(try store.applyJournal(event(30, "c9")))
+        XCTAssertEqual(try store.conversation(id: "c9")?.unreadCount, 2)
+        XCTAssertTrue(try store.applyJournal(event(31, "c9")))
+        XCTAssertEqual(try store.conversation(id: "c9")?.unreadCount, 2)
+    }
+
     func testARefreshAdoptsTheJournalsUnreadCountsOnlyWhenAsked() throws {
         let store = try seededStore()
         let summary = ConvoSummaryDTO(id: "c1", title: "c1", sessionState: "done", lastSeq: 5, snippet: "hi",
@@ -943,6 +953,49 @@ final class SyncScopeEngineTests: XCTestCase {
         await engine.beginSync()
         try await until("the fetch") { try store.events(convoID: "c1").count == 251 }
         XCTAssertEqual(MessagesStubURLProtocol.messageRequests.count, 2, "the second page reached the cursor")
+        await engine.endSync()
+    }
+
+    func testAFetchAheadThatDoesNotReachTheMirrorStoresNothing() async throws {
+        let socket = FakeWebSocketConnection()
+        let store = try seededStore(cursor: 10)
+        try store.insertHistory([JournalEvent(frameObject: frame(5, "c1"))!])
+        let pages = Int64(JournalSyncEngine.openScreenMaxPages * JournalSyncEngine.conversationPageSize)
+        MessagesStubURLProtocol.events = [frame(5, "c1")] + (0..<(pages + 100)).map { frame(1000 + $0, "c1") }
+        let engine = JournalSyncEngine(api: stubbedAPI(), store: store, connector: FakeConnector([socket]), token: "t",
+                                       ownSender: "user:alice", search: nil, backoffBaseSeconds: 0.01)
+        socket.serve(#"{"kind":"control","op":"hello_ok","seq":5000}"#)
+        await engine.registerViewer(UUID(), convoID: "c1")
+        await engine.beginSync()
+        try await until("every page") {
+            MessagesStubURLProtocol.messageRequests.count == JournalSyncEngine.openScreenMaxPages
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(try store.events(convoID: "c1").map(\.seq), [5],
+                       "the newest events must not sit right under the old ones")
+        await engine.endSync()
+    }
+
+    func testOnForYouAnAnswerThatArrivesAfterTheReplayIsDropped() async throws {
+        let socket = FakeWebSocketConnection()
+        let store = try seededStore(cursor: 10)
+        try store.markForYouStart()
+        MessagesStubURLProtocol.events = [frame(1990, "c1")]
+        MessagesStubURLProtocol.holdNextFor = "c1"
+        let engine = JournalSyncEngine(api: stubbedAPI(), store: store, connector: FakeConnector([socket]), token: "t",
+                                       ownSender: "user:alice", search: nil, backoffBaseSeconds: 0.01,
+                                       syncScope: .forYou)
+        socket.serve(#"{"kind":"control","op":"hello_ok","seq":2000,"sync":"for_you"}"#)
+        await engine.registerViewer(UUID(), convoID: "c1")
+        await engine.beginSync()
+        try await until("the held fetch ahead") { MessagesStubURLProtocol.isHolding }
+        // The replay ends, and its own fetch finds the journal moved on.
+        MessagesStubURLProtocol.events = [frame(2001, "c1")]
+        socket.serve(#"{"kind":"control","op":"cursor","seq":2001}"#)
+        try await until("the fetch after the replay") { try store.syncedSeq(convoID: "c1") == 2001 }
+        MessagesStubURLProtocol.releaseHeld()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(try store.events(convoID: "c1").map(\.seq), [2001], "the late answer is not stored")
         await engine.endSync()
     }
 
