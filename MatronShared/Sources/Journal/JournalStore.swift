@@ -1523,7 +1523,8 @@ public final class JournalStore: @unchecked Sendable {
             for c in convos {
                 try self.throwIfSuspended()
                 stored[c.id] = try Self.upsertSummary(db, c, original: stored[c.id], resetLocalState: false,
-                                                      adoptUnread: adoptUnread)
+                                                      adoptUnread: adoptUnread,
+                                                      countingStoredFor: adoptUnread ? nil : self.ownSender)
                 afterSummaryRowForTesting?()
             }
         }
@@ -1549,8 +1550,14 @@ public final class JournalStore: @unchecked Sendable {
 
     /// `original`: the stored row for `c.id`, if there is one, from
     /// `storedConversations` read in the same transaction.
+    ///
+    /// `countingStoredFor` (the own sender) makes a new row count the events
+    /// already stored for it: an open chat's newest events can be stored
+    /// ahead of the replay before the conversation has a row, and the replay
+    /// does not count an event that is already stored.
     private static func upsertSummary(_ db: Database, _ c: ConvoSummaryDTO, original: ConversationRecord?,
-                                      resetLocalState: Bool, adoptUnread: Bool = false) throws -> ConversationRecord {
+                                      resetLocalState: Bool, adoptUnread: Bool = false,
+                                      countingStoredFor ownSender: String? = nil) throws -> ConversationRecord {
         if let original {
             var existing = original
             existing.title = c.title
@@ -1632,6 +1639,10 @@ public final class JournalStore: @unchecked Sendable {
                 system: c.system
             )
             var marked = record
+            if let ownSender {
+                marked.unreadCount = try Self.recountUnread(db, convoID: c.id, after: marked.readUpToSeq,
+                                                           ownSender: ownSender)
+            }
             try Self.takePendingUnreadMark(db, into: &marked)
             try marked.insert(db)
             return marked
@@ -2041,13 +2052,25 @@ public final class JournalStore: @unchecked Sendable {
         // (Bugbot PR #185, "History path still confirms fallback texts").
         // A page names no sending device, but a row whose live frame named
         // another one is still known here, and confirms nothing.
+        // The set is not part of the transaction: a failure below undoes the
+        // outbox deletes, so it must take these back too.
+        var confirmedHere: Set<Int64> = []
+        var finished = false
+        defer {
+            if !finished, !confirmedHere.isEmpty {
+                historyConfirmedSeqs.withLock { $0.subtract(confirmedHere) }
+            }
+        }
         for e in events where e.sender == ownSender && e.type == JournalEventType.text
             && e.payload["fallback_for"] == nil && !isOwnRowFromAnotherDevice(seq: e.seq) {
             guard let body = e.payload["body"] as? String else { continue }
             let confirmed = try Self.outboxDeleteFirstMatching(
                 db, convoID: e.convoID, body: body,
                 journaledAtMs: Int64(e.ts.timeIntervalSince1970 * 1000))
-            if confirmed != nil { _ = historyConfirmedSeqs.withLock { $0.insert(e.seq) } }
+            if confirmed != nil {
+                confirmedHere.insert(e.seq)
+                _ = historyConfirmedSeqs.withLock { $0.insert(e.seq) }
+            }
         }
         // Paginated rows can include unread messages (e.g. the refill
         // after a snapshot_required wipe re-fetches the newest page).
@@ -2070,6 +2093,7 @@ public final class JournalStore: @unchecked Sendable {
             convo.expiredSnippet = columns.expiredSnippet
             try convo.updateChanges(db, from: original)
         }
+        finished = true
     }
 
     // MARK: Reads

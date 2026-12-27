@@ -124,6 +124,17 @@ final class SyncScopeStoreTests: XCTestCase {
         XCTAssertEqual(try store.conversation(id: "c9")?.unreadCount, 2)
     }
 
+    func testEventsStoredAheadAreCountedWhenASummaryMakesTheConversation() throws {
+        let store = try seededStore(cursor: 10)
+        try store.insertHistory([event(30, "c9"), event(31, "c9")])
+        try store.refreshSummaries([ConvoSummaryDTO(id: "c9", title: "c9", sessionState: "done", lastSeq: 31,
+                                                    snippet: "", createdAt: 0)])
+        XCTAssertEqual(try store.conversation(id: "c9")?.unreadCount, 2)
+        XCTAssertTrue(try store.applyJournal(event(30, "c9")))
+        XCTAssertTrue(try store.applyJournal(event(31, "c9")))
+        XCTAssertEqual(try store.conversation(id: "c9")?.unreadCount, 2)
+    }
+
     func testARefreshAdoptsTheJournalsUnreadCountsOnlyWhenAsked() throws {
         let store = try seededStore()
         let summary = ConvoSummaryDTO(id: "c1", title: "c1", sessionState: "done", lastSeq: 5, snippet: "hi",
