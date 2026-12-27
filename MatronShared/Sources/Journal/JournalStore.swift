@@ -388,6 +388,12 @@ public final class JournalStore: @unchecked Sendable {
     /// Seqs of the user's own rows that arrived live from another of their
     /// devices. In memory only: the sending device is on live frames alone.
     private let otherDeviceSeqs = OSAllocatedUnfairLock<Set<Int64>>(initialState: [])
+    /// Own messages stored as history ahead of the replay that confirmed a
+    /// queued send there. The replay brings each again, and must not take a
+    /// second queued send with the same words for it. One that confirmed
+    /// nothing as history (its send was queued after the journal's stamp, by
+    /// this device's clock) is still confirmed by the replay.
+    private let historyConfirmedSeqs = OSAllocatedUnfairLock<Set<Int64>>(initialState: [])
 
     /// Row-level change sets for `conversation`, `item`, `item_comment`
     /// and `event`, from one transaction observer installed on the writer
@@ -1517,7 +1523,8 @@ public final class JournalStore: @unchecked Sendable {
             for c in convos {
                 try self.throwIfSuspended()
                 stored[c.id] = try Self.upsertSummary(db, c, original: stored[c.id], resetLocalState: false,
-                                                      adoptUnread: adoptUnread)
+                                                      adoptUnread: adoptUnread,
+                                                      countingStoredFor: adoptUnread ? nil : self.ownSender)
                 afterSummaryRowForTesting?()
             }
         }
@@ -1543,8 +1550,14 @@ public final class JournalStore: @unchecked Sendable {
 
     /// `original`: the stored row for `c.id`, if there is one, from
     /// `storedConversations` read in the same transaction.
+    ///
+    /// `countingStoredFor` (the own sender) makes a new row count the events
+    /// already stored for it: an open chat's newest events can be stored
+    /// ahead of the replay before the conversation has a row, and the replay
+    /// does not count an event that is already stored.
     private static func upsertSummary(_ db: Database, _ c: ConvoSummaryDTO, original: ConversationRecord?,
-                                      resetLocalState: Bool, adoptUnread: Bool = false) throws -> ConversationRecord {
+                                      resetLocalState: Bool, adoptUnread: Bool = false,
+                                      countingStoredFor ownSender: String? = nil) throws -> ConversationRecord {
         if let original {
             var existing = original
             existing.title = c.title
@@ -1626,6 +1639,10 @@ public final class JournalStore: @unchecked Sendable {
                 system: c.system
             )
             var marked = record
+            if let ownSender {
+                marked.unreadCount = try Self.recountUnread(db, convoID: c.id, after: marked.readUpToSeq,
+                                                           ownSender: ownSender)
+            }
             try Self.takePendingUnreadMark(db, into: &marked)
             try marked.insert(db)
             return marked
@@ -1715,6 +1732,12 @@ public final class JournalStore: @unchecked Sendable {
             // `tombstonedForStorage`. Everything below reads `stored`, so the
             // conversation's snippet and columns describe what is on disk.
             let stored = Self.tombstonedForStorage(event, now: now)
+            // Already stored when an open chat's newest events were fetched
+            // ahead of the replay (`insertHistory`), which counted it as
+            // unread then: it must not be counted twice.
+            let alreadyStored = try Bool.fetchOne(
+                db.cachedStatement(sql: "SELECT EXISTS(SELECT 1 FROM event WHERE seq = ?)"),
+                arguments: [event.seq]) ?? false
             try EventRecord(stored).save(db)
             if let entry = SummaryEntryRecord(event: event) {
                 try entry.insert(db, onConflict: .ignore)
@@ -1813,7 +1836,7 @@ public final class JournalStore: @unchecked Sendable {
                 convo.expiredSnippet = Self.expiredSnippet(type: event.type, payload: payload)
                 // A silent event is shown and never counted (protocol
                 // "Silent events"); `recountUnread` leaves it out too.
-                if event.sender != ownSender, event.seq > convo.readUpToSeq,
+                if !alreadyStored, event.sender != ownSender, event.seq > convo.readUpToSeq,
                    !JournalEventType.isSilent(payload: event.payload) {
                     convo.unreadCount += 1
                 }
@@ -1832,6 +1855,12 @@ public final class JournalStore: @unchecked Sendable {
             if let original {
                 try convo.updateChanges(db, from: original)
             } else {
+                // Events stored ahead of the replay before this row existed
+                // were never counted (`insertHistory` counts only for a row
+                // that is there), and are not counted as the replay brings
+                // them: count what is stored, this event included.
+                convo.unreadCount = try Self.recountUnread(db, convoID: convo.id,
+                                                           after: convo.readUpToSeq, ownSender: ownSender)
                 try Self.takePendingUnreadMark(db, into: &convo)
                 try convo.insert(db)
             }
@@ -1850,7 +1879,9 @@ public final class JournalStore: @unchecked Sendable {
             // coincidental body match must not confirm an unrelated queued
             // outbox row. Skip a row another of the user's devices sent too:
             // the same words from there say nothing about this send.
-            if event.sender == ownSender, event.type == JournalEventType.text,
+            // Not when the same event already confirmed one as history.
+            let confirmedAsHistory = alreadyStored && historyConfirmedSeqs.withLock { $0.contains(event.seq) }
+            if !confirmedAsHistory, event.sender == ownSender, event.type == JournalEventType.text,
                payload["fallback_for"] == nil,
                !isOwnRowFromAnotherDevice(seq: event.seq),
                let body = payload["body"] as? String {
@@ -2021,12 +2052,25 @@ public final class JournalStore: @unchecked Sendable {
         // (Bugbot PR #185, "History path still confirms fallback texts").
         // A page names no sending device, but a row whose live frame named
         // another one is still known here, and confirms nothing.
+        // The set is not part of the transaction: a rollback, here or in the
+        // caller's later writes, undoes the outbox deletes, so it must take
+        // back the ones this call added (and only those).
+        let confirmedSeqs = historyConfirmedSeqs
         for e in events where e.sender == ownSender && e.type == JournalEventType.text
             && e.payload["fallback_for"] == nil && !isOwnRowFromAnotherDevice(seq: e.seq) {
             guard let body = e.payload["body"] as? String else { continue }
-            try Self.outboxDeleteFirstMatching(
+            // Fetched again (a chat opened twice): it confirmed its send the
+            // first time, and must not take a second one with the same words.
+            if confirmedSeqs.withLock({ $0.contains(e.seq) }) { continue }
+            let confirmed = try Self.outboxDeleteFirstMatching(
                 db, convoID: e.convoID, body: body,
                 journaledAtMs: Int64(e.ts.timeIntervalSince1970 * 1000))
+            if confirmed != nil, confirmedSeqs.withLock({ $0.insert(e.seq).inserted }) {
+                let seq = e.seq
+                db.afterNextTransaction(onCommit: { _ in }, onRollback: { _ in
+                    _ = confirmedSeqs.withLock { $0.remove(seq) }
+                })
+            }
         }
         // Paginated rows can include unread messages (e.g. the refill
         // after a snapshot_required wipe re-fetches the newest page).

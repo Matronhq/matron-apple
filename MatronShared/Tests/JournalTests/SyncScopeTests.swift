@@ -101,6 +101,40 @@ final class SyncScopeStoreTests: XCTestCase {
         XCTAssertEqual(try store.minSeq(convoID: "c1"), 20, "scrolling back pages below the new oldest event")
     }
 
+    func testAnEventStoredAheadOfTheReplayIsCountedOnce() throws {
+        let store = try seededStore(cursor: 10)
+        try store.insertHistory([event(30), event(31)])
+        XCTAssertEqual(try store.conversation(id: "c1")?.unreadCount, 2)
+        XCTAssertEqual(store.cursor, 10, "history never moves the cursor")
+        XCTAssertTrue(try store.applyJournal(event(30)))
+        XCTAssertTrue(try store.applyJournal(event(31)))
+        XCTAssertTrue(try store.applyJournal(event(32)))
+        XCTAssertEqual(try store.conversation(id: "c1")?.unreadCount, 3)
+        XCTAssertEqual(try store.events(convoID: "c1").map(\.seq), [30, 31, 32])
+        XCTAssertEqual(store.cursor, 32)
+    }
+
+    func testEventsStoredAheadForAConversationNotYetHereAreCountedWhenItArrives() throws {
+        let store = try seededStore(cursor: 10)
+        try store.insertHistory([event(30, "c9"), event(31, "c9")])
+        XCTAssertNil(try store.conversation(id: "c9"), "history makes no conversation")
+        XCTAssertTrue(try store.applyJournal(event(30, "c9")))
+        XCTAssertEqual(try store.conversation(id: "c9")?.unreadCount, 2)
+        XCTAssertTrue(try store.applyJournal(event(31, "c9")))
+        XCTAssertEqual(try store.conversation(id: "c9")?.unreadCount, 2)
+    }
+
+    func testEventsStoredAheadAreCountedWhenASummaryMakesTheConversation() throws {
+        let store = try seededStore(cursor: 10)
+        try store.insertHistory([event(30, "c9"), event(31, "c9")])
+        try store.refreshSummaries([ConvoSummaryDTO(id: "c9", title: "c9", sessionState: "done", lastSeq: 31,
+                                                    snippet: "", createdAt: 0)])
+        XCTAssertEqual(try store.conversation(id: "c9")?.unreadCount, 2)
+        XCTAssertTrue(try store.applyJournal(event(30, "c9")))
+        XCTAssertTrue(try store.applyJournal(event(31, "c9")))
+        XCTAssertEqual(try store.conversation(id: "c9")?.unreadCount, 2)
+    }
+
     func testARefreshAdoptsTheJournalsUnreadCountsOnlyWhenAsked() throws {
         let store = try seededStore()
         let summary = ConvoSummaryDTO(id: "c1", title: "c1", sessionState: "done", lastSeq: 5, snippet: "hi",
@@ -851,6 +885,166 @@ final class SyncScopeEngineTests: XCTestCase {
         try await until("the live frame") { store.cursor == 45 }
         await engine.unregisterViewer(viewer)
         XCTAssertEqual(try store.syncedSeq(convoID: "c1"), 45)
+        await engine.endSync()
+    }
+
+    // MARK: Open screen first
+
+    private func unread(_ store: JournalStore, _ convoID: String) throws -> Int {
+        try XCTUnwrap(store.conversation(id: convoID)).unreadCount
+    }
+
+    func testAChatOnScreenIsFetchedAheadOfALongReplay() async throws {
+        let socket = FakeWebSocketConnection()
+        let store = try seededStore(cursor: 10)
+        MessagesStubURLProtocol.events = [frame(1500, "c1"), frame(1990, "c1")]
+        let engine = JournalSyncEngine(api: stubbedAPI(), store: store, connector: FakeConnector([socket]), token: "t",
+                                       ownSender: "user:alice", search: nil, backoffBaseSeconds: 0.01)
+        socket.serve(#"{"kind":"control","op":"hello_ok","seq":2000}"#)
+        await engine.registerViewer(UUID(), convoID: "c1")
+        await engine.beginSync()
+        try await until("the fetch") { try store.events(convoID: "c1").map(\.seq) == [1500, 1990] }
+        XCTAssertEqual(store.cursor, 10, "the replay has brought nothing yet")
+        XCTAssertEqual(MessagesStubURLProtocol.messageRequests.count, 1)
+        XCTAssertEqual(try unread(store, "c1"), 2)
+        // The replay then brings the same events, and everything else.
+        try serve(socket, frame(1500, "c1"))
+        try serve(socket, frame(1600, "coord"))
+        try serve(socket, frame(1990, "c1"))
+        try serve(socket, frame(2000, "coord"))
+        try await until("the replay") { store.cursor == 2000 }
+        XCTAssertEqual(try store.events(convoID: "c1").map(\.seq), [1500, 1990])
+        XCTAssertEqual(try unread(store, "c1"), 2, "an event fetched ahead is counted once")
+        XCTAssertEqual(try unread(store, "coord"), 2)
+        await engine.endSync()
+    }
+
+    func testAChatOpenedDuringALongReplayIsFetchedAtOnce() async throws {
+        let socket = FakeWebSocketConnection()
+        let store = try seededStore(cursor: 10)
+        MessagesStubURLProtocol.events = [frame(1990, "c1")]
+        let engine = JournalSyncEngine(api: stubbedAPI(), store: store, connector: FakeConnector([socket]), token: "t",
+                                       ownSender: "user:alice", search: nil, backoffBaseSeconds: 0.01)
+        socket.serve(#"{"kind":"control","op":"hello_ok","seq":2000}"#)
+        let states = engine.stateStream()
+        await engine.beginSync()
+        for await state in states { if case .catchingUp = state { break } }
+        XCTAssertEqual(MessagesStubURLProtocol.messageRequests.count, 0, "nothing is on screen")
+        await engine.registerViewer(UUID(), convoID: "c1")
+        try await until("the fetch") { try store.events(convoID: "c1").map(\.seq) == [1990] }
+        XCTAssertEqual(store.cursor, 10)
+        await engine.endSync()
+    }
+
+    func testAShortReplayFetchesNothing() async throws {
+        let socket = FakeWebSocketConnection()
+        let store = try seededStore(cursor: 10)
+        MessagesStubURLProtocol.events = [frame(30, "c1")]
+        let engine = JournalSyncEngine(api: stubbedAPI(), store: store, connector: FakeConnector([socket]), token: "t",
+                                       ownSender: "user:alice", search: nil, backoffBaseSeconds: 0.01)
+        socket.serve(#"{"kind":"control","op":"hello_ok","seq":40}"#)
+        let states = engine.stateStream()
+        await engine.registerViewer(UUID(), convoID: "c1")
+        await engine.beginSync()
+        for await state in states { if case .catchingUp = state { break } }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(MessagesStubURLProtocol.messageRequests.count, 0, "the replay is quicker than a fetch")
+        await engine.endSync()
+    }
+
+    func testTheFetchAheadStopsAtWhatTheMirrorHolds() async throws {
+        let socket = FakeWebSocketConnection()
+        let store = try seededStore(cursor: 10)
+        try store.insertHistory([JournalEvent(frameObject: frame(5, "c1"))!])
+        MessagesStubURLProtocol.events = [frame(5, "c1")] + (0..<250).map { frame(1000 + Int64($0), "c1") }
+        let engine = JournalSyncEngine(api: stubbedAPI(), store: store, connector: FakeConnector([socket]), token: "t",
+                                       ownSender: "user:alice", search: nil, backoffBaseSeconds: 0.01)
+        socket.serve(#"{"kind":"control","op":"hello_ok","seq":2000}"#)
+        await engine.registerViewer(UUID(), convoID: "c1")
+        await engine.beginSync()
+        try await until("the fetch") { try store.events(convoID: "c1").count == 251 }
+        XCTAssertEqual(MessagesStubURLProtocol.messageRequests.count, 2, "the second page reached the cursor")
+        await engine.endSync()
+    }
+
+    func testAFetchAheadThatDoesNotReachTheMirrorStoresNothing() async throws {
+        let socket = FakeWebSocketConnection()
+        let store = try seededStore(cursor: 10)
+        try store.insertHistory([JournalEvent(frameObject: frame(5, "c1"))!])
+        let pages = Int64(JournalSyncEngine.openScreenMaxPages * JournalSyncEngine.conversationPageSize)
+        MessagesStubURLProtocol.events = [frame(5, "c1")] + (0..<(pages + 100)).map { frame(1000 + $0, "c1") }
+        let engine = JournalSyncEngine(api: stubbedAPI(), store: store, connector: FakeConnector([socket]), token: "t",
+                                       ownSender: "user:alice", search: nil, backoffBaseSeconds: 0.01)
+        socket.serve(#"{"kind":"control","op":"hello_ok","seq":5000}"#)
+        await engine.registerViewer(UUID(), convoID: "c1")
+        await engine.beginSync()
+        try await until("every page") {
+            MessagesStubURLProtocol.messageRequests.count == JournalSyncEngine.openScreenMaxPages
+        }
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(try store.events(convoID: "c1").map(\.seq), [5],
+                       "the newest events must not sit right under the old ones")
+        await engine.endSync()
+    }
+
+    func testOnForYouAnAnswerThatArrivesAfterTheReplayIsDropped() async throws {
+        let socket = FakeWebSocketConnection()
+        let store = try seededStore(cursor: 10)
+        try store.markForYouStart()
+        MessagesStubURLProtocol.events = [frame(1990, "c1")]
+        MessagesStubURLProtocol.holdNextFor = "c1"
+        let engine = JournalSyncEngine(api: stubbedAPI(), store: store, connector: FakeConnector([socket]), token: "t",
+                                       ownSender: "user:alice", search: nil, backoffBaseSeconds: 0.01,
+                                       syncScope: .forYou)
+        socket.serve(#"{"kind":"control","op":"hello_ok","seq":2000,"sync":"for_you"}"#)
+        await engine.registerViewer(UUID(), convoID: "c1")
+        await engine.beginSync()
+        try await until("the held fetch ahead") { MessagesStubURLProtocol.isHolding }
+        // The replay ends, and its own fetch finds the journal moved on.
+        MessagesStubURLProtocol.events = [frame(2001, "c1")]
+        socket.serve(#"{"kind":"control","op":"cursor","seq":2001}"#)
+        try await until("the fetch after the replay") { try store.syncedSeq(convoID: "c1") == 2001 }
+        MessagesStubURLProtocol.releaseHeld()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(try store.events(convoID: "c1").map(\.seq), [2001], "the late answer is not stored")
+        await engine.endSync()
+    }
+
+    func testAnAnswerForASocketSinceClosedIsDropped() async throws {
+        let first = FakeWebSocketConnection()
+        let store = try seededStore(cursor: 10)
+        MessagesStubURLProtocol.events = [frame(1990, "c1")]
+        MessagesStubURLProtocol.holdNextFor = "c1"
+        let engine = JournalSyncEngine(api: stubbedAPI(), store: store, connector: FakeConnector([first]), token: "t",
+                                       ownSender: "user:alice", search: nil, backoffBaseSeconds: 0.01)
+        first.serve(#"{"kind":"control","op":"hello_ok","seq":2000}"#)
+        await engine.registerViewer(UUID(), convoID: "c1")
+        await engine.beginSync()
+        try await until("the held fetch") { MessagesStubURLProtocol.isHolding }
+        await engine.endSync()
+        MessagesStubURLProtocol.releaseHeld()
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(try store.events(convoID: "c1").map(\.seq), [], "its socket is gone")
+    }
+
+    func testOnForYouAChatOnScreenIsFetchedBeforeTheReplayEnds() async throws {
+        let socket = FakeWebSocketConnection()
+        let store = try seededStore(cursor: 10)
+        try store.markForYouStart()
+        MessagesStubURLProtocol.events = [frame(1990, "c1")]
+        let engine = JournalSyncEngine(api: stubbedAPI(), store: store, connector: FakeConnector([socket]), token: "t",
+                                       ownSender: "user:alice", search: nil, backoffBaseSeconds: 0.01,
+                                       syncScope: .forYou)
+        socket.serve(#"{"kind":"control","op":"hello_ok","seq":2000,"sync":"for_you"}"#)
+        await engine.registerViewer(UUID(), convoID: "c1")
+        await engine.beginSync()
+        try await until("the fetch ahead") { try store.events(convoID: "c1").map(\.seq) == [1990] }
+        XCTAssertEqual(try store.syncedSeq(convoID: "c1"), 10, "only the fetch after the replay says how far it is complete")
+        // The journal wrote one more before the replay ended.
+        MessagesStubURLProtocol.events = [frame(1990, "c1"), frame(2001, "c1")]
+        socket.serve(#"{"kind":"control","op":"cursor","seq":2001}"#)
+        try await until("the fetch after the replay") { try store.events(convoID: "c1").map(\.seq) == [1990, 2001] }
+        try await until("its record") { try store.syncedSeq(convoID: "c1") == 2001 }
         await engine.endSync()
     }
 
