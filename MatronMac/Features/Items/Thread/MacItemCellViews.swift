@@ -11,7 +11,9 @@ final class MacItemHostedCell: NSTableCellView {
     static let identifier = NSUserInterfaceItemIdentifier("item.hosted")
 
     /// `(rowID, newHeight)`, on a later main-queue turn — never from inside
-    /// `layout()`, so the receiver may touch the table.
+    /// `layout()`, so the receiver may touch the table. A report goes to the
+    /// closure set when the height was measured: the cell may show another
+    /// row, or the same row of another item, by the time it lands.
     var onHeightChange: ((String, CGFloat) -> Void)?
 
     private let host = ReportingHostingView<AnyView>(rootView: AnyView(EmptyView()))
@@ -66,8 +68,8 @@ final class MacItemHostedCell: NSTableCellView {
         guard abs(height - expectedHeight) > 0.5 else { return }
         // Once per change: the next layout at this height stays quiet.
         expectedHeight = height
-        let rowID = rowID
-        DispatchQueue.main.async { [weak self] in self?.onHeightChange?(rowID, height) }
+        let (rowID, report) = (rowID, onHeightChange)
+        DispatchQueue.main.async { report?(rowID, height) }
     }
 
     override func prepareForReuse() {
@@ -88,7 +90,8 @@ final class MacItemCardCell: NSTableCellView {
 
     /// `(rowID, piece, newHeight)`: a hosted piece settled at a height
     /// other than the layout's (a voice note's transcript arrived), on a
-    /// later main-queue turn.
+    /// later main-queue turn, to the closure set when it was measured (as
+    /// `MacItemHostedCell.onHeightChange`).
     var onHeightChange: ((String, ItemDetailView.Piece, CGFloat) -> Void)?
 
     private let ground = BubbleChromeView(cornerRadius: 10, shadowBlurRadius: 2)
@@ -214,8 +217,8 @@ final class MacItemCardCell: NSTableCellView {
             let height = ceil(host.fittingSize.height)
             guard abs(height - hostedPieces[index].height) > 0.5 else { continue }
             hostedPieces[index].height = height
-            let (rowID, piece) = (rowID, hostedPieces[index].piece)
-            DispatchQueue.main.async { [weak self] in self?.onHeightChange?(rowID, piece, height) }
+            let (rowID, piece, report) = (rowID, hostedPieces[index].piece, onHeightChange)
+            DispatchQueue.main.async { report?(rowID, piece, height) }
         }
     }
 
@@ -223,5 +226,12 @@ final class MacItemCardCell: NSTableCellView {
         super.prepareForReuse()
         rowID = ""
         copyText = nil
+        // The table calls this on the cell only, never on its subviews: a
+        // card that reads the same as the last one would otherwise keep its
+        // selected text, and any card its copy button's tick.
+        for body in bodies {
+            body.prepareForReuse()
+            body.isHidden = true
+        }
     }
 }

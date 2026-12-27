@@ -427,6 +427,16 @@ public struct ItemDetailView: View {
         return copy
     }
 
+    /// The same view with its captions drawn against `clock`, whenever it
+    /// was made: for a host whose clock ticks each time a caption is due.
+    /// The view is made afresh on every update; without this each one would
+    /// be drawn at an instant of its own, and no two would be the same.
+    public func captionsDrawn(asOf clock: Date) -> ItemDetailView {
+        var copy = self
+        copy.now = clock
+        return copy
+    }
+
     /// What a host that draws the thread itself reads back: the model, the
     /// rows, and the scroll behaviour the scrolling stack would have had.
     public var threadModel: Model { model }

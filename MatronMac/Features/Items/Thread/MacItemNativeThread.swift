@@ -28,7 +28,7 @@ struct MacItemNativeThread: View {
 
     private var factory: MacItemPieceFactory {
         MacItemPieceFactory(
-            detail: detail.captionsDrawn(at: clock),
+            detail: detail.captionsDrawn(asOf: clock),
             environment: MacItemThreadEnvironment(
                 openTrackerItem: openTrackerItem, openConversation: openConversation, openPageLink: openPageLink,
                 trackerNumberLinks: trackerNumberLinks, conversationLinkHost: conversationLinkHost,

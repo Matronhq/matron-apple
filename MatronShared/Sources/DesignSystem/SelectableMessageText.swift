@@ -424,8 +424,6 @@ final class MessageCopyTextView: MouseTrackingRescueTextView, CrossSelectionTarg
         }
     }
 
-    /// The boxes span the view's width, so a width change moves every edge.
-    /// Messages without code blocks are left alone.
     /// See `MessageBodyView.keepsScrollPositionOnResize`.
     var keepsScrollPositionOnResize = false
     /// Nesting depth: AppKit resizes a text view again from inside a resize.
@@ -439,6 +437,8 @@ final class MessageCopyTextView: MouseTrackingRescueTextView, CrossSelectionTarg
         return super.scrollToVisible(rect)
     }
 
+    /// The boxes span the view's width, so a width change moves every edge.
+    /// Messages without code blocks are left alone.
     override func setFrameSize(_ newSize: NSSize) {
         let widthChanged = newSize.width != frame.size.width
         resizeDepth += 1

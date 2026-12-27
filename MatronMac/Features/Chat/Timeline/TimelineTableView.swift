@@ -16,6 +16,14 @@ final class TimelineTableView: NSTableView {
 
     var isRestrictingPreparedContent: Bool { clock() < restrictedUntil }
 
+    /// A click on the blank space under a short thread or chat makes the
+    /// table first responder, so its keys scroll. Not while a message or
+    /// reply is half typed: what is typed next would go nowhere.
+    override var acceptsFirstResponder: Bool {
+        if let composer = window?.firstResponder as? ComposerTextView, !composer.string.isEmpty { return false }
+        return super.acceptsFirstResponder
+    }
+
     override func viewDidEndLiveResize() {
         super.viewDidEndLiveResize()
         onEndLiveResize?()
