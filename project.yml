@@ -485,6 +485,10 @@ targets:
     platform: iOS
     sources:
       - path: MatronUITests
+        # The rig scripts run on the host, not in the test bundle (and two
+        # rigs both have a seed.mjs, which the bundle can't hold twice).
+        excludes:
+          - "rig/**"
     settings:
       base:
         SUPPORTED_PLATFORMS: iphonesimulator
