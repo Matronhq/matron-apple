@@ -70,8 +70,8 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
     private var coalescer: MacFrameCoalescer?
     private let sizer = MacItemPieceSizer()
     private var contents: [ItemThreadRowContent] = []
-    /// What `contents` was built from and when, and what the table last
-    /// laid out.
+    /// What `contents` was built from and when, and the same once the table
+    /// has laid it out (`nil` until then).
     private var builtFrom: (inputs: RowInputs, at: Date)?
     private var laidOutInputs: RowInputs?
     private var measured: [Measured] = []
@@ -290,6 +290,9 @@ final class MacItemThreadController: NSViewController, NSTableViewDataSource, NS
     private func buildContents() -> [ItemThreadRowContent] {
         contentBuildCount += 1
         builtFrom = (rowInputs, Date())
+        // Not laid out until `relayout` takes them, which it can't while
+        // the pane has no width.
+        laidOutInputs = nil
         let detail = factory.detail
         commentsByID = Dictionary(detail.threadModel.comments.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let linkTitles = factory.environment.trackerNumberLinks?.titles

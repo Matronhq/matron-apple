@@ -314,6 +314,31 @@ final class MacItemThreadControllerTests: XCTestCase {
         XCTAssertEqual(c.contentBuildCount, built + 2, "a comment changed")
     }
 
+    /// Rows built while the pane had no width were never laid out. Going
+    /// back to what the table does show builds its rows again, rather than
+    /// drawing the table from the ones it never took.
+    func test_rowsBuiltWithoutAWidthAreNotTakenForTheTablesOwn() {
+        let now = Date(timeIntervalSince1970: 1_700_100_000)
+        let shown = MacItemThreadFixtures.model(comments: 3)
+        var edited = shown
+        edited.comments[0] = MacItemThreadFixtures.comment(0, body: "Edited")
+        func factory(_ model: ItemDetailView.Model) -> MacItemPieceFactory {
+            MacItemPieceFactory(detail: detail(model, now: now), environment: MacItemThreadEnvironment(), selection: selection)
+        }
+        let c = mount(shown)
+        c.update(factory: factory(shown))
+        let size = c.view.frame.size
+        c.view.setFrameSize(NSSize(width: 0, height: size.height))
+        let built = c.contentBuildCount
+        c.update(factory: factory(edited))
+        XCTAssertEqual(c.contentBuildCount, built + 1)
+        c.view.setFrameSize(size)
+        c.update(factory: factory(shown))
+        XCTAssertEqual(c.contentBuildCount, built + 2, "the table is drawn from rows it never laid out")
+        c.update(factory: factory(shown))
+        XCTAssertEqual(c.contentBuildCount, built + 2)
+    }
+
     /// Clicking the blank space below a short thread leaves a half-typed
     /// reply the keyboard. With nothing typed the thread takes it, so its
     /// keys scroll.
