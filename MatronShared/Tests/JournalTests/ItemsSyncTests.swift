@@ -353,6 +353,45 @@ class ItemsSyncTests: XCTestCase {
         XCTAssertEqual(api.listQueries.count, 2)
     }
 
+    func testAListReadNamesTheItemsItBroughtANewerCopyOf() async throws {
+        let api = FakeItems()
+        let (sync, store, _, states) = try make(api: api, reconcileInterval: nil)
+        try store.upsertItems([item("it_1", num: 1, updated: 5), item("it_2", num: 2, updated: 5)])
+        // The journal's copy of it_1 is newer; it_2 is as stored; it_3 is new.
+        api.listResponses = [ItemsPage(items: [item("it_1", num: 1, updated: 9), item("it_2", num: 2, updated: 5),
+                                               item("it_3", num: 3, updated: 8)], nextCursor: nil)]
+        await sync.start()
+        let stream = await sync.deferredItemsRead()
+        let named = Task { await firstValue(of: stream) }
+        // The read at the start of a catch-up: an open page for it_1 hears
+        // of it now, not when the replay reaches the item's marker.
+        states.yield(.catchingUp)
+        let ids = await named.value
+        XCTAssertEqual(ids, ["it_1", "it_3"])
+        XCTAssertEqual(api.listQueries.count, 1)
+    }
+
+    func testAnItemNamedByTheListReadIsNotNamedAgainForItsMarker() async throws {
+        let api = FakeItems()
+        let (sync, store, markers, states) = try make(api: api, reconcileInterval: nil)
+        try store.upsertItems([item("it_1", num: 1, updated: 5), item("it_2", num: 2, updated: 5)])
+        await sync.start()
+        let stream = await sync.deferredItemsRead()
+        let heard = Atomic<[Set<String>]>([])
+        let listening = Task { for await ids in stream { heard.set(heard.get() + [ids]) } }
+        defer { listening.cancel() }
+        states.yield(.catchingUp)
+        try await waitUntil { api.listQueries.count == 1 }
+        markers.yield(marker("it_1"))
+        markers.yield(marker("it_2"))
+        try await waitUntilAsync { await sync.hasDeferredChangesForTesting }
+        // The read at the end brings a newer it_1 only.
+        api.listResponses = [ItemsPage(items: [item("it_1", num: 1, updated: 9)], nextCursor: nil)]
+        states.yield(.running)
+        try await waitUntil { heard.get().count == 2 }
+        XCTAssertEqual(heard.get(), [["it_1"], ["it_2"]])
+    }
+
     func testACatchUpsChangesAreNotCoveredByAReadThatStartedBeforeThem() async throws {
         let api = FakeItems()
         let (sync, _, markers, states) = try make(api: api, reconcileInterval: nil)

@@ -172,6 +172,15 @@ public actor JournalSyncEngine {
     /// before it are dropped, and scrolling back fetches them again.
     static let conversationPageSize = 200
     static let conversationMaxPages = 3
+    /// The head the current socket's replay is heading for, kept while the
+    /// socket lives: how far behind a chat opened mid-replay still is.
+    private var replayHead: (socket: UUID, seq: Int64)?
+    /// Conversation → the socket whose replay its open-screen fetch is
+    /// running ahead of. One at a time per conversation and socket.
+    private var openScreenFetches: [String: UUID] = [:]
+    /// A replay shorter than this many events is over before a fetch of the
+    /// open chat would answer, so none is sent.
+    static let openScreenFetchMinGap: Int64 = 500
     /// Per-day counts of sync work, shown in Settings.
     public nonisolated let stats: SyncStatsRecorder?
     /// Times the current catch-up for `stats`, leaving out one the process
@@ -1018,6 +1027,7 @@ public actor JournalSyncEngine {
         if liveBuffer.contains(where: { $0.convoID == convoID }) { await flushLiveBufferOffLoop() }
         await sendViewing()
         startConversationCatchUp(convoID)
+        startOpenScreenFetch(convoID)
     }
 
     /// The conversations open on screen right now: maintenance leaves
@@ -1215,6 +1225,59 @@ public actor JournalSyncEngine {
     private func retryConversationCatchUp(_ convoID: String, attempt: Int, on connection: JournalConnection) {
         guard liveConnection?.id == connection.id else { return }
         startConversationCatchUp(convoID, attempt: attempt)
+    }
+
+    /// The socket is replaying what this device missed and `convoID` is on
+    /// screen: fetches its newest events now, so the chat is current while
+    /// the rest of the replay is still arriving. Does nothing for a short
+    /// replay, or when a fetch for this socket is already running.
+    private func startOpenScreenFetch(_ convoID: String) {
+        guard let connection = liveConnection, case .catchingUp = state,
+              let head = replayHead, head.socket == connection.id,
+              head.seq - store.cursor >= Self.openScreenFetchMinGap,
+              openScreenFetches[convoID] != connection.id,
+              viewers.contains(where: { $0.convoID == convoID }) else { return }
+        openScreenFetches[convoID] = connection.id
+        Task { await self.fetchOpenScreen(convoID, on: connection) }
+    }
+
+    /// Fetches `convoID`'s newest events, back to what the mirror already
+    /// holds or for at most `conversationMaxPages` pages, and stores them
+    /// ahead of the replay.
+    ///
+    /// The rows are written as history: the cursor stays where the replay
+    /// has reached, so the replay still brings every event, these included
+    /// (`JournalStore.applyJournal` writes over them without counting them
+    /// again). On `forYou` the replay never carries the chat, and its own
+    /// fetch after the replay (`catchUpConversation`) settles how far the
+    /// conversation is complete; this one only shows it sooner. If the
+    /// pages do not reach back to the stored events, the ones between are
+    /// missing until the replay (or that fetch) lands them.
+    private func fetchOpenScreen(_ convoID: String, on connection: JournalConnection) async {
+        defer { if openScreenFetches[convoID] == connection.id { openScreenFetches[convoID] = nil } }
+        let epoch = storeEpoch
+        do {
+            let floor = syncScope == .forYou ? try store.syncedSeq(convoID: convoID) : store.cursor
+            var fetched: [JournalEvent] = []
+            var before: Int64?
+            for _ in 0..<Self.conversationMaxPages {
+                let page = try await api.messages(convoID: convoID, beforeSeq: before,
+                                                  limit: Self.conversationPageSize)
+                fetched.insert(contentsOf: page, at: 0)
+                guard let oldest = page.first, page.count >= Self.conversationPageSize,
+                      oldest.seq > floor + 1 else { break }
+                before = oldest.seq
+            }
+            // A wipe or a newer socket since: these rows answer an older
+            // question.
+            guard epoch == storeEpoch, liveConnection?.id == connection.id else { return }
+            let ahead = fetched.filter { $0.seq > floor }
+            guard !ahead.isEmpty else { return }
+            try store.insertHistory(ahead)
+        } catch {
+            // The replay brings the same events; nothing is owed.
+            Self.logger.info("open-screen fetch failed: \(String(describing: error), privacy: .public)")
+        }
     }
 
     /// `forYou`: the last timeline showing `convoID` closed. Everything the
@@ -2155,6 +2218,10 @@ public actor JournalSyncEngine {
                 // can take visible seconds and a "Connecting…" banner
                 // reads as a connection that never completes.
                 setState(store.cursor >= headSeq ? .running : .catchingUp, generation: generation)
+                // Behind: the chats on screen first, over HTTP, while the
+                // replay below brings everything else.
+                replayHead = (connection.id, headSeq)
+                for convoID in Set(viewers.map(\.convoID)) { startOpenScreenFetch(convoID) }
 
                 lastFrameAt = ContinuousClock.now
                 let watchdog = Task {

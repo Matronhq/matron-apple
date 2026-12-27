@@ -1715,6 +1715,12 @@ public final class JournalStore: @unchecked Sendable {
             // `tombstonedForStorage`. Everything below reads `stored`, so the
             // conversation's snippet and columns describe what is on disk.
             let stored = Self.tombstonedForStorage(event, now: now)
+            // Already stored when an open chat's newest events were fetched
+            // ahead of the replay (`insertHistory`), which counted it then:
+            // it must not be counted, or confirm a queued send, twice.
+            let alreadyStored = try Bool.fetchOne(
+                db.cachedStatement(sql: "SELECT EXISTS(SELECT 1 FROM event WHERE seq = ?)"),
+                arguments: [event.seq]) ?? false
             try EventRecord(stored).save(db)
             if let entry = SummaryEntryRecord(event: event) {
                 try entry.insert(db, onConflict: .ignore)
@@ -1813,7 +1819,7 @@ public final class JournalStore: @unchecked Sendable {
                 convo.expiredSnippet = Self.expiredSnippet(type: event.type, payload: payload)
                 // A silent event is shown and never counted (protocol
                 // "Silent events"); `recountUnread` leaves it out too.
-                if event.sender != ownSender, event.seq > convo.readUpToSeq,
+                if !alreadyStored, event.sender != ownSender, event.seq > convo.readUpToSeq,
                    !JournalEventType.isSilent(payload: event.payload) {
                     convo.unreadCount += 1
                 }
@@ -1850,7 +1856,7 @@ public final class JournalStore: @unchecked Sendable {
             // coincidental body match must not confirm an unrelated queued
             // outbox row. Skip a row another of the user's devices sent too:
             // the same words from there say nothing about this send.
-            if event.sender == ownSender, event.type == JournalEventType.text,
+            if !alreadyStored, event.sender == ownSender, event.type == JournalEventType.text,
                payload["fallback_for"] == nil,
                !isOwnRowFromAnotherDevice(seq: event.seq),
                let body = payload["body"] as? String {

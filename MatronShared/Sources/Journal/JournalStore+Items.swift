@@ -487,9 +487,14 @@ extension JournalStore {
     /// roll the item back — `chosen_action` included (Bugbot, PR #242).
     /// The journal bumps `updated_at` on every item write, so it orders
     /// copies of one item; an equal stamp still saves.
-    public func upsertItems(_ items: [TrackerItem]) throws {
-        guard !items.isEmpty else { return }
-        try metrics.measureWrite("upsertItems", on: db) { db in
+    ///
+    /// Returns the ids of the items that are new here or newer than the
+    /// stored copy: the ones whose threads this device has not read.
+    @discardableResult
+    public func upsertItems(_ items: [TrackerItem]) throws -> Set<String> {
+        guard !items.isEmpty else { return [] }
+        return try metrics.measureWrite("upsertItems", on: db) { db in
+            var newer: Set<String> = []
             for i in items {
                 try self.throwIfSuspended()
                 let record = ItemRecord(i)
@@ -501,11 +506,14 @@ extension JournalStore {
                 // changes.
                 if let stored = try ItemRecord.fetchOne(db, key: record.id) {
                     if stored.updatedAt > record.updatedAt { continue }
+                    if stored.updatedAt < record.updatedAt { newer.insert(record.id) }
                     try record.updateChanges(db, from: stored)
                 } else {
+                    newer.insert(record.id)
                     try record.insert(db)
                 }
             }
+            return newer
         }
     }
 

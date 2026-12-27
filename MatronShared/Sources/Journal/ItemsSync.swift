@@ -151,6 +151,9 @@ public actor ItemsSync {
     /// item that moved or left a mission changes that mission's counts too.
     private var deferredItemMissionIDs: Set<String> = []
     private var deferredWatchers: [UUID: AsyncStream<Set<String>>.Continuation] = [:]
+    /// The items the list read now running in `readDeferredChanges` has
+    /// already told the open pages about, so it does not name them twice.
+    private var listReadNewer: Set<String> = []
     /// Spec 2026-09-28 missions dashboard §3.7: an item change on a mission
     /// changes that mission's `needs_you` / `open_items`, which live on the
     /// mission row. The `item` marker carries no `mission_id`, so the
@@ -476,6 +479,8 @@ public actor ItemsSync {
         // Whether this journal sends `last_user_input_at` at all — the
         // cue for the one-off backfill below.
         var sawLastUserInput = false
+        // The items this read brought a newer copy of.
+        var newer: Set<String> = []
         do {
             repeat {
                 let page = try await api.listItems(query)
@@ -485,7 +490,7 @@ public actor ItemsSync {
                 // task even if a subsequent `start()` resets the shared
                 // `stopped` var before this resumes.
                 guard !stopped, !Task.isCancelled else { return .stopped }
-                try store.upsertItems(page.items)
+                newer.formUnion(try store.upsertItems(page.items))
                 for i in page.items where newestSeen == nil || i.updatedAt > newestSeen! { newestSeen = i.updatedAt }
                 if !sawLastUserInput { sawLastUserInput = page.items.contains { $0.lastUserInputAt != nil } }
                 pageCount += 1
@@ -514,6 +519,15 @@ public actor ItemsSync {
             if scope == .all { await backfillLastUserInput(journalSendsIt: sawLastUserInput) }
             guard !stopped, !Task.isCancelled else { return .stopped }
             setSupported(true)
+            // A list read brings item rows, not their threads. An item
+            // page that is open refetches its thread now, rather than when
+            // the replay reaches the item's marker: the read at the start
+            // of a catch-up, or on return to the front, is how the page on
+            // screen gets ahead of everything else this device missed.
+            if scope == .all, !newer.isEmpty {
+                listReadNewer.formUnion(newer)
+                for watcher in deferredWatchers.values { watcher.yield(newer) }
+            }
             // A successful refresh is also what proves the tracker routes
             // exist, which is what unblocks a `.paused` drain (fix round 3,
             // Bugbot finding on PR #185 ~156): `drainOnce` gates on
@@ -713,10 +727,13 @@ public actor ItemsSync {
         deferredItemIDs.removeAll()
         deferredItemMissionIDs.removeAll()
         if let running = inFlightRefreshes[.all] { _ = await running.value }
+        listReadNewer.removeAll()
         switch await refreshList() {
         case .succeeded:
             guard !ids.isEmpty else { return }
-            for watcher in deferredWatchers.values { watcher.yield(ids) }
+            // The read itself named the items it brought a newer copy of.
+            let unnamed = ids.subtracting(listReadNewer)
+            if !unnamed.isEmpty { for watcher in deferredWatchers.values { watcher.yield(unnamed) } }
             // A mission's counts (needs you, open items) follow its items:
             // refetch, once each, every mission the changed items belong
             // to now or belonged to before.
