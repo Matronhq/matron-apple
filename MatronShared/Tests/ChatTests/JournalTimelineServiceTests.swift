@@ -1044,6 +1044,29 @@ final class JournalTimelineServiceTests: XCTestCase {
         XCTAssertEqual(note.id, "echo:\(row.localID)")
     }
 
+    /// A queued photo's bubble names its file in the queue, so the picture
+    /// shows while it waits; a queued file's has nothing to open.
+    func testAQueuedImageNamesItsFileOnThisDevice() {
+        let photo = MediaOutboxRecord(localID: "M1", convoID: "c1", createdAt: 1_000, file: "M1.png", type: "image",
+                                      name: "pic.png", contentType: "image/png", size: 7, caption: "look")
+        let item = JournalTimelineService.pendingMediaItem(photo, ownSender: "user:alice", sendState: .queued)
+        XCTAssertEqual(item.id, "echo:M1")
+        XCTAssertEqual(item.sendState, .queued)
+        XCTAssertNil(item.voiceNote)
+        guard case let .image(url, caption, sizeBytes, expired) = item.kind else { return XCTFail("expected an image bubble") }
+        XCTAssertEqual(url, MediaOutboxFiles.url(for: "M1.png"))
+        XCTAssertEqual(caption, "look")
+        XCTAssertEqual(sizeBytes, 7)
+        XCTAssertFalse(expired)
+
+        let document = MediaOutboxRecord(localID: "M2", convoID: "c1", createdAt: 1_000, file: "M2.pdf", type: "file",
+                                         name: "notes.pdf", contentType: "application/pdf", size: 9)
+        guard case let .file(fileURL, filename, _, _, _, _) = JournalTimelineService.pendingMediaItem(
+            document, ownSender: "user:alice", sendState: .queued).kind else { return XCTFail("expected a file bubble") }
+        XCTAssertNil(fileURL)
+        XCTAssertEqual(filename, "notes.pdf")
+    }
+
     func testQueuedVoiceNoteLeavesWhenItsOwnRowArrives() async throws {
         let store = try makeStore()
         let api = JournalAPI(serverURL: URL(string: "https://x")!)

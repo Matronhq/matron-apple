@@ -501,6 +501,11 @@ public final class ComposerViewModel {
     /// its caption and everything goes out as one batch, so the agent gets
     /// the typed text, the transcript and the attachments as one turn.
     ///
+    /// Where the conversation can keep attachments to send later
+    /// (`TimelineService.queuesMedia`), a message with attachments is
+    /// queued on the device instead of uploaded here: success then means
+    /// it is stored, and the only failure is that it couldn't be.
+    ///
     /// Returns `nil` on success. On failure, whatever didn't go out is
     /// already back in the composer — the tray restored ahead of anything
     /// attached meanwhile, the text unless it was delivered — and the
@@ -532,6 +537,8 @@ public final class ComposerViewModel {
         do {
             if attachments.isEmpty {
                 try await timeline.sendText(outgoing)
+            } else if timeline.queuesMedia {
+                try await queueAttachments(attachments, caption: outgoing)
             } else {
                 try await sendAttachments(attachments, caption: outgoing)
             }
@@ -600,8 +607,33 @@ public final class ComposerViewModel {
         ComposerDraftMemory.forget(roomID: roomID)
     }
 
+    /// Queues staged attachments as one message kept on the device until
+    /// it is sent (`TimelineService.queueMedia`), the caption on the first.
+    /// From then on the timeline shows it (waiting, sending, or failed with
+    /// Retry) and the queue delivers it, once, in order, across relaunches:
+    /// having no connection is not a failure here.
+    ///
+    /// The files move into the queue. If the message can't be stored (a
+    /// full disk) they are all where they were, and the failure names
+    /// every one as unsent so the caller puts the tray and text back.
+    private func queueAttachments(_ attachments: [StagedAttachment], caption: String) async throws {
+        let queued = attachments.map { attachment in
+            QueuedMediaAttachment(fileURL: attachment.url, type: attachment.isImage ? "image" : "file",
+                                  name: attachment.filename, contentType: attachment.mimeType,
+                                  asFile: attachment.sendsAsFile, batch: attachment.batchTag)
+        }
+        do {
+            try await timeline.queueMedia(queued, caption: caption)
+        } catch {
+            throw AttachmentSendFailure(underlying: error, unsent: attachments, captionDelivered: false)
+        }
+        // The files have moved into the queue; their staging folders go.
+        for attachment in attachments { attachment.deleteStagedCopy() }
+    }
+
     /// Uploads staged attachments in order, hanging the caption on the
-    /// first.
+    /// first. The direct send, used where the conversation has no queue
+    /// (`TimelineService.queuesMedia` is false).
     ///
     /// The caption goes on ONE attachment because the bridge injects each
     /// media event as its own prompt (or, when the frames carry a batch
