@@ -55,7 +55,12 @@ enum BackgroundCatchUp {
         // suspended, with the notification missed: re-read before any search
         // write can happen.
         dependencies.refreshProtectedDataState(sceneIsActive: false)
-        guard let restored = try? await dependencies.auth.restoreSession() else { return false }
+        guard let restored = try? await dependencies.auth.restoreSession() else {
+            // Signed out: nothing is queued, and a turn booked for queued
+            // sends must not keep booking the next one.
+            MatronAppDelegate.cancelQueuedSend()
+            return false
+        }
         let engine = dependencies.syncEngine(for: restored)
         let eventsBefore = await engine.appliedEventCount
         let queued = dependencies.queuedSends(for: restored)

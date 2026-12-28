@@ -53,15 +53,17 @@ enum OutboxBackgroundGrace {
             MainActor.assumeIsolated { token.end() }
         }
         guard token.id != .invalid else {
-            // No hold to be had: what is queued still gets its background
-            // task and its notice.
+            // No hold to be had, so nothing may keep the databases resumed:
+            // let go first. What the engine still holds queued gets its
+            // background task and its notice all the same (the count may
+            // read as unknown once the databases are suspended).
+            token.end()
             Task {
                 let queue = await queued.snapshot()
                 if queue.pending {
                     let offline = await engine.isWaitingForNetwork
                     await leftWaiting(queue, offline: offline, notice: notice)
                 }
-                token.end()
             }
             return
         }

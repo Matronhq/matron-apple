@@ -807,6 +807,7 @@ final class AppDependencies {
         UnsentStorage.removeFailedVoiceNotes()
         // Nothing of this account's is waiting to send any more.
         QueuedSendsNotice.shared.clear()
+        MatronAppDelegate.cancelQueuedSend()
         // So do quotes waiting to be sent.
         ChatQuoteStore.shared.removeAll()
         // Disarm first: the teardown below still talks to the server with
