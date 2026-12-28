@@ -44,8 +44,10 @@ struct MacItemsAppKitList: View {
     var body: some View {
         // The closures capture this view's callbacks, which a later update
         // may change; plain stored properties, not observed.
-        let _ = rows.actions = MacItemsPaneRows.Actions(open: onSelect, openConversation: onOpenConversation,
-                                                        move: onMove)
+        let _ = rows.actions = MacItemsPaneRows.Actions(
+            open: onSelect, openConversation: onOpenConversation, move: onMove,
+            retryPending: { [viewModel] id in Task { await viewModel.retryCreate(id) } },
+            discardPending: { [viewModel] id in Task { await viewModel.discardCreate(id) } })
         let _ = rows.taskIDs = { [source] in source.taskIDs }
         let _ = rows.row = { [source] in source.row($0) }
         VStack(spacing: 0) {

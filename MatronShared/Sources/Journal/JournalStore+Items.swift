@@ -254,6 +254,23 @@ public struct ItemCommentRecord: Codable, FetchableRecord, PersistableRecord, Eq
     }
 }
 
+/// One file of a queued reply that is still on this device: a reply sent
+/// with attachments is queued before anything is uploaded, so it is kept
+/// with no connection and across relaunches. `file` is its name inside
+/// `MediaOutboxFiles.directory`.
+public struct QueuedReplyFile: Codable, Equatable, Sendable {
+    public var file: String
+    public var mime: String
+    public var name: String
+    public var size: Int64
+
+    public init(file: String, mime: String, name: String, size: Int64) {
+        self.file = file; self.mime = mime; self.name = name; self.size = size
+    }
+
+    public var fileURL: URL { MediaOutboxFiles.url(for: file) }
+}
+
 public struct ItemOutboxRecord: Codable, FetchableRecord, PersistableRecord, Equatable, Sendable {
     public static let databaseTableName = "item_outbox"
     public var localID: String; public var itemID: String?; public var op: String; public var payloadJSON: String
@@ -308,10 +325,25 @@ public struct ItemOutboxRecord: Codable, FetchableRecord, PersistableRecord, Equ
     /// other op or a payload that doesn't decode.
     public var commentBody: String? { commentPayload?["body"] as? String }
 
-    /// The file names a queued `comment` row carries, in order; empty for
-    /// any other op or a payload that doesn't decode.
+    /// The file names a queued `comment` row carries, in order: the ones
+    /// already uploaded, then the ones still on this device
+    /// (`commentQueuedFiles`). Empty for any other op or a payload that
+    /// doesn't decode.
     public var commentAttachmentNames: [String] {
-        (commentPayload?["attachments"] as? [[String: Any]])?.map { $0["name"] as? String ?? "" } ?? []
+        ((commentPayload?["attachments"] as? [[String: Any]])?.map { $0["name"] as? String ?? "" } ?? [])
+            + commentQueuedFiles.map(\.name)
+    }
+
+    /// The files of a queued reply that are not uploaded yet (its payload's
+    /// `files`), in order. The drain uploads each, moving it to the
+    /// payload's `attachments`, before it posts the comment.
+    public var commentQueuedFiles: [QueuedReplyFile] {
+        guard let raw = commentPayload?["files"] as? [[String: Any]] else { return [] }
+        return raw.compactMap { entry -> QueuedReplyFile? in
+            guard let file = entry["file"] as? String else { return nil }
+            return QueuedReplyFile(file: file, mime: entry["mime"] as? String ?? "application/octet-stream",
+                                   name: entry["name"] as? String ?? "", size: (entry["size"] as? NSNumber)?.int64Value ?? 0)
+        }
     }
 
     /// The comment whose buttons a queued tap answers (its payload's
@@ -796,18 +828,64 @@ extension JournalStore {
             return db.changesCount
         }
     }
+    /// Puts one refused row back in the drain (Retry on a refused create).
+    public func itemOutboxRelease(localID: String) throws {
+        try metrics.measureWrite("itemOutboxRelease", on: db) { db in
+            try db.execute(sql: "UPDATE item_outbox SET rejected_at = NULL, last_error = NULL WHERE local_id = ? AND rejected_at IS NOT NULL",
+                           arguments: [localID])
+        }
+    }
+    /// The items with an answer tap on their own buttons waiting in the
+    /// outbox (a `comment` row with an `action`, no `replyTo`, not
+    /// refused), as the outbox changes. The For you list hides those rows:
+    /// the tap is the user's answer, on its way, including after the app
+    /// was closed and opened again.
+    public func itemOutboxQueuedTapItemIDsStream() -> AsyncStream<Set<String>> {
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("itemOutboxQueuedTapItemIDsStream", in: metrics) { db -> Set<String> in
+            let rows = try ItemOutboxRecord.filter(Column("op") == "comment" && Column("rejected_at") == nil && Column("item_id") != nil)
+                .fetchAll(db)
+            return Set(rows.filter { $0.commentAction != nil && $0.commentReplyTo == nil }.compactMap(\.itemID))
+        }, in: db)
+    }
     public func itemOutboxRecord(localID: String) throws -> ItemOutboxRecord? {
         try db.read { db in try ItemOutboxRecord.fetchOne(db, key: localID) }
     }
     public func itemOutboxContains(localID: String) throws -> Bool {
         try db.read { db in try ItemOutboxRecord.exists(db, key: localID) }
     }
-    public func itemOutboxDelete(localID: String) throws {
-        try metrics.measureWrite("itemOutboxDelete", on: db) { db in _ = try ItemOutboxRecord.deleteOne(db, key: localID) }
-    }
-    /// Several rows in one transaction: all go, or none do.
+    public func itemOutboxDelete(localID: String) throws { try itemOutboxDelete(localIDs: [localID]) }
+    /// Several rows in one transaction: all go, or none do. Files they
+    /// still held on this device go with them.
     public func itemOutboxDelete(localIDs: [String]) throws {
-        try metrics.measureWrite("itemOutboxDelete", on: db) { db in _ = try ItemOutboxRecord.deleteAll(db, keys: localIDs) }
+        try metrics.measureWrite("itemOutboxDelete", on: db) { db in
+            try Self.dropQueuedReplyFiles(db, localIDs: localIDs)
+            _ = try ItemOutboxRecord.deleteAll(db, keys: localIDs)
+        }
+    }
+
+    /// Removes, once the transaction commits, the files that outbox rows
+    /// about to be deleted still hold on this device (every row's, with no
+    /// `localIDs`). Call before deleting the rows.
+    static func dropQueuedReplyFiles(_ db: Database, localIDs: [String]? = nil) throws {
+        var request = ItemOutboxRecord.filter(Column("payload_json").like("%\"files\"%"))
+        if let localIDs { request = request.filter(localIDs.contains(Column("local_id"))) }
+        let files = try request.fetchAll(db).flatMap { $0.commentQueuedFiles.map(\.file) }
+        guard !files.isEmpty else { return }
+        db.afterNextTransaction(onCommit: { _ in files.forEach(MediaOutboxFiles.remove) }, onRollback: { _ in })
+    }
+
+    /// Rewrites a queued reply's payload after one of its files has been
+    /// uploaded (the file now named in the payload's `attachments`), and
+    /// removes that file once the write commits. Returns false, changing
+    /// nothing, when the row has gone (cancelled meanwhile).
+    @discardableResult
+    public func itemOutboxSetPayload(localID: String, payloadJSON: String, uploadedFile: String) throws -> Bool {
+        try metrics.measureWrite("itemOutboxSetPayload", on: db) { db in
+            try db.execute(sql: "UPDATE item_outbox SET payload_json = ? WHERE local_id = ?", arguments: [payloadJSON, localID])
+            guard db.changesCount > 0 else { return false }
+            db.afterNextTransaction(onCommit: { _ in MediaOutboxFiles.remove(uploadedFile) }, onRollback: { _ in })
+            return true
+        }
     }
 
     /// One transaction for a drained outbox row: the server's item (and
@@ -830,6 +908,8 @@ extension JournalStore {
                     try Self.markChosen(db, itemID: comment.itemID, commentID: asking, label: label)
                 }
             }
+            // Posted: any file it still names on this device is done with.
+            try Self.dropQueuedReplyFiles(db, localIDs: [localID])
             _ = try ItemOutboxRecord.deleteOne(db, key: localID)
         }
     }
@@ -873,6 +953,7 @@ extension JournalStore {
             // feed, rather than a deletion per row: every reader of either
             // reloads, and a reader of the conversations hears nothing.
             self.changeFeed.markReset([.item, .comment])
+            try Self.dropQueuedReplyFiles(db)
             try ItemCommentRecord.deleteAll(db); try ItemRecord.deleteAll(db); try ItemOutboxRecord.deleteAll(db)
             // The cache is gone, so any persisted refresh watermark (fix
             // round 1) is stale too — clearing it forces the next refresh

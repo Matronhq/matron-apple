@@ -71,9 +71,9 @@ final class QueuedReadsTests: XCTestCase {
         try store.setQueuedReads(["c1": 4])
         try store.setPendingArchiveWrites(["c2": true])
 
-        try store.wipeMirrorKeepingQueuedChoices()
+        try store.replaceMirror(with: [], headSeq: 0)
 
-        XCTAssertNil(try store.conversation(id: "c1"), "the mirror itself is wiped")
+        XCTAssertNil(try store.conversation(id: "c1"), "the mirror itself is replaced")
         XCTAssertEqual(try store.queuedReads(), ["c1": 4])
         XCTAssertEqual(try store.pendingArchiveWrites(), ["c2": true])
     }

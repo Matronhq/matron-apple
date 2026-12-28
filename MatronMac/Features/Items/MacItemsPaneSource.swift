@@ -144,8 +144,11 @@ final class MacItemsPaneSource {
         }
         let sections = viewModel.sections
         let pending = viewModel.pendingCreates.map {
-            ItemsListView.PendingRow(id: $0.id, kind: $0.kind, title: $0.title, isFailed: $0.lastError != nil,
-                                     error: $0.lastError)
+            // Tried and not sent (offline) is waiting, not failed; only a
+            // refusal by the journal is.
+            ItemsListView.PendingRow(id: $0.id, kind: $0.kind, title: $0.title, isFailed: false, error: $0.lastError,
+                                     isWaiting: $0.attempts > 0 && !$0.isRefused,
+                                     refusal: $0.isRefused ? ($0.lastError ?? "The journal refused this item.") : nil)
         }
         var groups: [[MacItemsPaneRow]] = [pending.map { MacItemsPaneRow(pending: $0) }]
         for (section, items) in [(MacItemsPaneSection.needsYou, sections.needsYou), (.tasks, sections.tasks),

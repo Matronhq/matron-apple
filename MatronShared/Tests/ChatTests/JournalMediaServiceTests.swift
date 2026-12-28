@@ -20,6 +20,49 @@ final class JournalMediaServiceTests: XCTestCase {
         XCTAssertEqual(String(decoding: data, as: UTF8.self), "PNGDATA")
     }
 
+    /// An image still in the send queue is named by its file on this
+    /// device: it is read from the queue's folder, with no request.
+    func testAQueuedAttachmentIsReadFromTheQueueFolder() async throws {
+        MediaStubURLProtocol.requestCount = 0
+        let file = try MediaOutboxFiles.adopt(try scratchFile("PNGDATA"), localID: "media-service-\(UUID().uuidString)")
+        defer { MediaOutboxFiles.remove(file) }
+        let url = MediaOutboxFiles.url(for: file)
+        let service = makeService()
+
+        let bytes = await service.image(for: url)
+        XCTAssertEqual(bytes, Data("PNGDATA".utf8))
+        guard case .data(let preview) = await service.previewOutcome(mxcURL: url) else { return XCTFail("expected the file's bytes") }
+        XCTAssertEqual(preview, Data("PNGDATA".utf8), "a small file is drawn as it is")
+        guard case .data(let whole) = await service.fetchOutcome(mxcURL: url) else { return XCTFail("expected the file's bytes") }
+        XCTAssertEqual(whole, Data("PNGDATA".utf8))
+        XCTAssertEqual(MediaStubURLProtocol.requestCount, 0)
+    }
+
+    /// Any other file on the device is not media: nothing is read.
+    func testAFileOutsideTheQueueFolderIsNotRead() async throws {
+        let elsewhere = try scratchFile("SECRET")
+        defer { try? FileManager.default.removeItem(at: elsewhere) }
+        let service = makeService()
+        let bytes = await service.image(for: elsewhere)
+        XCTAssertNil(bytes)
+        guard case .failure = await service.previewOutcome(mxcURL: elsewhere) else { return XCTFail("expected a failure") }
+        // Nor one in a folder inside the queue's.
+        let nested = MediaOutboxFiles.directory.appendingPathComponent("nested-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: nested, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: nested) }
+        let inside = nested.appendingPathComponent("a.png")
+        try Data("X".utf8).write(to: inside)
+        let nestedBytes = await service.image(for: inside)
+        XCTAssertNil(nestedBytes)
+    }
+
+    private func scratchFile(_ text: String) throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("media-service-tests-\(UUID().uuidString).png")
+        try Data(text.utf8).write(to: url)
+        return url
+    }
+
     func testImageForMissingBlobReturnsNil() async throws {
         MediaStubURLProtocol.responses = ["/media/b1": (404, #"{"error":"not_found"}"#)]
         let service = makeService()

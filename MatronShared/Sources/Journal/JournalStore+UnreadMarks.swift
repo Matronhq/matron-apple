@@ -60,19 +60,6 @@ extension JournalStore {
         }
     }
 
-    /// `wipe()` for a mirror reset in the middle of a session
-    /// (`snapshot_required`), keeping the reads and archive choices made
-    /// with no connection that are still to be sent. Like the outbox, they
-    /// are the only record of what has not gone out yet. Sign-out calls
-    /// plain `wipe()`, which drops them.
-    public func wipeMirrorKeepingQueuedChoices() throws {
-        let reads = (try? queuedReads()) ?? [:]
-        let archives = (try? pendingArchiveWrites()) ?? [:]
-        try wipe()
-        if !reads.isEmpty { try setQueuedReads(reads) }
-        if !archives.isEmpty { try setPendingArchiveWrites(archives) }
-    }
-
     // MARK: Cursor
 
     /// The marks feed's cursor, or nil when this device has not had marks

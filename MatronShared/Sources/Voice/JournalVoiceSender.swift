@@ -15,6 +15,13 @@ import MatronModels
 ///   `ItemDetailViewModel.sendVoiceNote` and `chooseAction` use, so both
 ///   survive being offline;
 /// - a prompt answer: the `prompt_reply` op.
+///
+/// A recorded note is first offered to the queues that keep a send on the
+/// device until it is delivered (`queueVoiceNote`): the conversation's
+/// attachment queue (`JournalSyncEngine.sendMedia`) or the item outbox
+/// (`ItemsSync.queueReply`), so a note recorded with no connection is kept
+/// across relaunches and goes out in order. A prompt answer is never
+/// queued: it may be a permission, which is only ever sent as it is given.
 public struct JournalVoiceSender: VoiceSending {
     public static let filename = "voice-note.m4a"
     public static let mimeType = "audio/mp4"
@@ -25,6 +32,9 @@ public struct JournalVoiceSender: VoiceSending {
     /// Queues a comment on the item outbox and drains it. `false` when the
     /// comment was not queued (signed out, or the outbox write failed).
     let enqueueComment: @Sendable (_ itemID: String, _ body: String, _ attachments: [TrackerAttachment], _ action: String?) async -> Bool
+    /// Stores a note in the queue for where it is going; `false` when it
+    /// was not stored.
+    let queueNote: @Sendable (_ file: URL, _ blobRef: String?, _ target: VoiceModeEngine.SendTarget) async -> Bool
 
     /// A voice note to an item that never reached the outbox: the caller
     /// keeps the recording rather than treating it as sent.
@@ -41,11 +51,13 @@ public struct JournalVoiceSender: VoiceSending {
     init(uploadMedia: @escaping @Sendable (Data, String) async throws -> String,
          mediaTranscript: @escaping @Sendable (String, Int) async throws -> String?,
          sendOp: @escaping @Sendable (ClientOp) async throws -> Void,
-         enqueueComment: @escaping @Sendable (String, String, [TrackerAttachment], String?) async -> Bool) {
+         enqueueComment: @escaping @Sendable (String, String, [TrackerAttachment], String?) async -> Bool,
+         queueNote: @escaping @Sendable (URL, String?, VoiceModeEngine.SendTarget) async -> Bool = { _, _, _ in false }) {
         self.uploadMedia = uploadMedia
         self.mediaTranscript = mediaTranscript
         self.sendOp = sendOp
         self.enqueueComment = enqueueComment
+        self.queueNote = queueNote
     }
 
     public init(api: JournalAPI, engine: JournalSyncEngine, items: ItemsSync) {
@@ -66,6 +78,20 @@ public struct JournalVoiceSender: VoiceSending {
                                                attachments: attachments) else { return false }
                 await items.drainOutbox()
                 return true
+            },
+            queueNote: { file, blobRef, target in
+                let note = QueuedMediaAttachment(fileURL: file, type: "file", name: Self.filename,
+                                                 contentType: Self.mimeType, blobRef: blobRef)
+                switch target {
+                case .conversation(let convoID):
+                    return (try? await engine.sendMedia(convoID: convoID, attachments: [note], caption: nil)) != nil
+                case .item(let itemID):
+                    // Its file stays on the device and the item outbox
+                    // uploads it (again, if it was uploaded for its words:
+                    // the outbox names only uploads it made itself).
+                    return await items.queueReply(itemID: itemID, localID: UUID().uuidString, body: "",
+                                                  attachments: [], files: [note], replaces: nil) == .queued
+                }
             })
     }
 
@@ -87,6 +113,10 @@ public struct JournalVoiceSender: VoiceSending {
             let note = TrackerAttachment(blobRef: blobRef, mime: Self.mimeType, name: Self.filename, size: Int64(size))
             guard await enqueueComment(itemID, "", [note], nil) else { throw SendError.notQueued }
         }
+    }
+
+    public func queueVoiceNote(fileURL: URL, blobRef: String?, to target: VoiceModeEngine.SendTarget) async -> Bool {
+        await queueNote(fileURL, blobRef, target)
     }
 
     public func sendItemAction(itemID: String, label: String) async {

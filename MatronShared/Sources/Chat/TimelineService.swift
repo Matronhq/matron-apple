@@ -1,4 +1,5 @@
 import Foundation
+import MatronJournal
 import MatronModels
 
 /// Per-room timeline access. One `TimelineService` per open room.
@@ -110,6 +111,21 @@ public protocol TimelineService: Sendable {
     /// (`JournalStore.answers`). Empty when the transport has no mirror.
     func answers(toOwnMessage seq: Int64, limit: Int) async throws -> [AskAnswer]
 
+    /// Queues attachments as one message, kept on the device until they
+    /// are sent: it shows in the timeline as waiting, goes out by itself
+    /// when there is a connection (after a relaunch too), in order and
+    /// once. The files are moved into the queue. `caption` rides on the
+    /// first attachment.
+    ///
+    /// Being offline is not an error. It throws only when the message
+    /// couldn't be stored, or when this transport has no queue
+    /// (`queuesMedia` is false); the files then stay where they were.
+    func queueMedia(_ attachments: [QueuedMediaAttachment], caption: String?) async throws
+
+    /// Whether `queueMedia` works here. `false` for transports with no
+    /// queue (test fakes), whose callers send the direct way instead.
+    var queuesMedia: Bool { get }
+
     /// Retries a pending/failed own-message (the timeline's tap-to-retry
     /// affordance). `itemID` is the timeline item's id. Implementations
     /// without an offline outbox inherit the default no-op.
@@ -172,6 +188,12 @@ public extension TimelineService {
     func retrySend(itemID: String) async {}
     func discardSend(itemID: String) async {}
 
+    /// Default: no queue. `JournalTimelineService` overrides both.
+    var queuesMedia: Bool { false }
+    func queueMedia(_ attachments: [QueuedMediaAttachment], caption: String?) async throws {
+        throw MediaQueueUnavailable()
+    }
+
     /// Default: no mirror to ask — the view model falls back to the rows
     /// it has loaded. `JournalTimelineService` overrides.
     func newestOwnMessageSeq() async throws -> Int64? { nil }
@@ -216,4 +238,10 @@ public extension TimelineService {
         try await sendFile(data, filename: filename, mimeType: mimeType, caption: caption,
                            batch: batch, progress: progress)
     }
+}
+
+/// Thrown by `TimelineService.queueMedia` on a transport that has no queue.
+public struct MediaQueueUnavailable: LocalizedError {
+    public init() {}
+    public var errorDescription: String? { "This conversation can't keep attachments to send later." }
 }
