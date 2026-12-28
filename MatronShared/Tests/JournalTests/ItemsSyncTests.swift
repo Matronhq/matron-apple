@@ -1507,7 +1507,8 @@ class ItemsSyncTests: XCTestCase {
         try await waitUntil { try store.itemOutboxRows(itemID: "it_1").first?.attempts == 1 }
         api.failComments = false
         states.yield(.running)
-        try await waitUntil { try store.itemOutboxRows(itemID: "it_1").first?.attempts == 2 }
+        // More than one pass can run on a reconnect; each counts an attempt.
+        try await waitUntil { (try store.itemOutboxRows(itemID: "it_1").first?.attempts ?? 0) >= 2 }
         XCTAssertEqual(api.commentCalls.count, 1, "nothing is posted without the check")
         XCTAssertFalse(try XCTUnwrap(try store.itemOutboxRows(itemID: "it_1").first).isRejected)
         await sync.stop()
@@ -1581,7 +1582,7 @@ class ItemsSyncTests: XCTestCase {
         let api = FakeItems()
         api.commentErrorForItemID = ["it_1": JournalAPIError.conflict(message: "Already answered: this request was approved.")]
         let (sync, store, _, _) = try make(api: api)
-        try store.upsertItems([question(actions: ["Approve", "Decline"], consent: "chat")])
+        try store.upsertItems([question(actions: ["Approve", "Decline"], labels: ["consent"], consent: "chat")])
         await sync.start()
         let outcome = await sync.sendTap(itemID: "it_1", localID: "L1", label: "Approve", replyTo: nil)
         XCTAssertEqual(outcome, .notSent("Already answered: this request was approved."))

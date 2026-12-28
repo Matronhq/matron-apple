@@ -964,7 +964,9 @@ public actor ItemsSync {
     /// ask (starting a session, an agent chat, a file transfer, a memory
     /// change, a share), or the journal's own "Hand this item over?"
     /// question. Such a tap is never queued: it is sent at once or not at
-    /// all.
+    /// all. The stored copy of an item keeps its labels but not its consent
+    /// kind, so the `consent` label, which the journal puts on every such
+    /// ask, is what marks one there.
     public static func isApprovalTap(item: TrackerItem, replyTo: String?) -> Bool {
         if item.consentKind != nil || item.labels.contains(TrackerItem.consentLabel) { return true }
         return replyTo != nil && item.handover?.state == .awaitingUser

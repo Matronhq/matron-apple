@@ -1189,7 +1189,9 @@ public actor JournalSyncEngine {
                 guard !Task.isCancelled, isCurrent(generation), epoch == storeEpoch else { return }
                 // Nothing past the snapshot head: the socket brings those.
                 let head = store.cursor
-                try? store.insertHistory(page.filter { $0.seq <= head })
+                // A page that could not be stored ends this conversation's
+                // check: an older page under it would leave a hole.
+                guard (try? store.insertHistory(page.filter { $0.seq <= head })) != nil else { break }
                 guard let oldest = page.first, page.count >= Self.conversationPageSize,
                       oldest.seq > replacedCursor else { break }
                 before = oldest.seq
