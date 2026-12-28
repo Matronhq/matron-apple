@@ -1009,6 +1009,7 @@ public actor JournalSyncEngine {
                     // Its rejection-FIFO slot, as for any media send.
                     mediaSendsThisConnection[row.localID] = blobRef
                     sendOrderThisConnection.append(row.localID)
+                    awaitConfirmation(of: row.localID, on: connection)
                 } catch {
                     Self.logger.warning("outbox flush stopped — socket write of media failed: \(error.localizedDescription, privacy: .public)")
                     return
@@ -1028,13 +1029,18 @@ public actor JournalSyncEngine {
     /// connection. An attachment still waiting for its upload holds back
     /// everything queued after it in the same conversation, so a message
     /// typed after a voice note never arrives ahead of it; other
-    /// conversations are not held. A failed row holds nothing.
+    /// conversations are not held. A failed row holds nothing. On equal
+    /// times the attachment goes first: `sendMedia` stamps a message after
+    /// any text already queued in its conversation.
     private func nextQueuedSend() -> QueuedSend? {
         let texts = (try? store.outboxPending()) ?? []
         let media = (try? store.mediaOutboxPending()) ?? []
         var text = texts[...]
         var attachment = media[...]
         var held: Set<String> = []
+        // Attachments sent together go together: none is written until
+        // every one of them has uploaded.
+        let uploadingBatches = Set(media.filter { $0.blobRef == nil }.compactMap(\.batchID))
         while true {
             let takesAttachment: Bool
             if let nextAttachment = attachment.first {
@@ -1051,7 +1057,8 @@ public actor JournalSyncEngine {
             if takesAttachment {
                 let row = attachment.removeFirst()
                 if sentOnThisConnection.contains(row.localID) || held.contains(row.convoID) { continue }
-                guard let blobRef = row.blobRef else {
+                let batchUploading = row.batchID.map(uploadingBatches.contains) ?? false
+                guard let blobRef = row.blobRef, !batchUploading else {
                     held.insert(row.convoID)
                     continue
                 }
@@ -1095,7 +1102,12 @@ public actor JournalSyncEngine {
     public func sendMedia(convoID: String, attachments: [QueuedMediaAttachment], caption: String?,
                           now: Date = Date()) throws -> [String] {
         guard !attachments.isEmpty else { return [] }
-        let createdAt = Int64(now.timeIntervalSince1970 * 1000)
+        // After any text already queued in this conversation, so a message
+        // typed just before, in the same millisecond, still goes first.
+        let lastQueuedText = ((try? store.outboxPending()) ?? [])
+            .filter { $0.convoID == convoID }.map(\.createdAt).max()
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        let createdAt = max(nowMs, lastQueuedText.map { $0 + 1 } ?? nowMs)
         let untagged = attachments.filter { $0.batch == nil }.count
         let freshBatchID = untagged > 1 ? UUID().uuidString : nil
         var freshIndex = 0
@@ -1266,7 +1278,14 @@ public actor JournalSyncEngine {
             else { return nil }
             return row
         }
-        guard stillOwed() != nil else {
+        // A queued attachment waits the same way; it has its own table.
+        func attachmentStillOwed() -> Bool {
+            guard confirmationWaits[localID] == token,
+                  let row = (try? store.mediaOutboxRow(localID: localID)) ?? nil
+            else { return false }
+            return row.state == .queued
+        }
+        guard stillOwed() != nil || attachmentStillOwed() else {
             if confirmationWaits[localID] == token { confirmationWaits[localID] = nil }
             return false
         }
@@ -1280,6 +1299,15 @@ public actor JournalSyncEngine {
             try await connection.ping(timeout: Self.watchdogPingTimeout)
         } catch {
             return true
+        }
+        if attachmentStillOwed() {
+            Self.logger.warning("outbox attachment \(localID, privacy: .public) unconfirmed after \(self.sendConfirmationTimeout, privacy: .public)")
+            try? store.mediaOutboxMarkFailed(localID: localID, error: "No delivery confirmation")
+            sentOnThisConnection.remove(localID)
+            mediaSendsThisConnection[localID] = nil
+            sendOrderThisConnection.removeAll { $0 == localID }
+            confirmationWaits[localID] = nil
+            return false
         }
         guard let row = stillOwed() else { return false }
         Self.logger.warning("outbox send \(localID, privacy: .public) unconfirmed after \(self.sendConfirmationTimeout, privacy: .public), attempts=\(row.attempts, privacy: .public)")
