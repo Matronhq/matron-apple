@@ -134,6 +134,7 @@ extension JournalAPI: RoutinesProviding {
 
     public func listRoutines() async throws -> [Routine] {
         let obj: [String: Any]
+        let mark = lastGoodMark(.routines)
         do {
             obj = try await routinesRequest(path: "/routines", method: "GET", collection: true)
         } catch {
@@ -141,7 +142,7 @@ extension JournalAPI: RoutinesProviding {
             throw error
         }
         let routines = try Self.decodeRoutines(obj)
-        rememberLastGood(obj, as: .routines)
+        rememberLastGood(obj, as: .routines, since: mark)
         return routines
     }
 

@@ -114,6 +114,9 @@ public final class LastGoodResponseCache: @unchecked Sendable {
     /// Forgets the answer for `key` (the journal said the list is gone).
     public func remove(_ key: LastGoodKey) {
         lock.lock(); defer { lock.unlock() }
+        // After sign-out the files are no longer this cache's: a later
+        // sign-in to the same account may have saved its own.
+        guard !isClosed else { return }
         try? FileManager.default.removeItem(at: fileURL(for: key))
     }
 
@@ -132,7 +135,8 @@ public final class LastGoodResponseCache: @unchecked Sendable {
 extension JournalAPI {
     /// Keeps a good answer for later. A no-op without a cache (the share
     /// extension, one-off clients).
-    func rememberLastGood(_ obj: [String: Any], as key: LastGoodKey) {
+    func rememberLastGood(_ obj: [String: Any], as key: LastGoodKey, since mark: Int? = nil) {
+        if let mark, mark != lastGoodMark(key) { return }
         guard let lastGoodCache, JSONSerialization.isValidJSONObject(obj),
               let data = try? JSONSerialization.data(withJSONObject: obj)
         else { return }
@@ -145,7 +149,9 @@ extension JournalAPI {
     static func lastGoodKey(changedBy path: String) -> LastGoodKey? {
         if path.hasPrefix("/memories") { return .memories }
         if path.hasPrefix("/routines") { return .routines }
-        if path.hasPrefix("/devices") || path.hasPrefix("/pair") { return .devices }
+        // Approving a pairing adds a device; previewing a code changes
+        // nothing.
+        if path.hasPrefix("/devices") || path.hasPrefix("/pair/approve") { return .devices }
         return nil
     }
 
@@ -155,7 +161,16 @@ extension JournalAPI {
     /// before the change.
     func forgetLastGood(changedBy path: String) {
         guard let key = Self.lastGoodKey(changedBy: path) else { return }
+        lastGoodChanges[key, default: 0] += 1
         lastGoodCache?.remove(key)
+    }
+
+    /// Where `key`'s list stands before a list request goes out. Passed
+    /// back to `rememberLastGood`, which keeps the answer only if no write
+    /// went through meanwhile: an answer from before a write must not be
+    /// kept after it.
+    func lastGoodMark(_ key: LastGoodKey) -> Int {
+        lastGoodChanges[key, default: 0]
     }
 
     /// The journal no longer offers this list (an older journal answers

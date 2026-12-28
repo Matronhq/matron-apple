@@ -188,6 +188,8 @@ final class LastGoodResponseCacheTests: XCTestCase {
         XCTAssertEqual(JournalAPI.lastGoodKey(changedBy: "/memories/some-rule"), .memories)
         XCTAssertEqual(JournalAPI.lastGoodKey(changedBy: "/routines/rt_1/run"), .routines)
         XCTAssertEqual(JournalAPI.lastGoodKey(changedBy: "/devices/7/revoke"), .devices)
+        XCTAssertEqual(JournalAPI.lastGoodKey(changedBy: "/pair/approve"), .devices)
+        XCTAssertNil(JournalAPI.lastGoodKey(changedBy: "/pair/preview"), "looking a code up changes nothing")
         XCTAssertNil(JournalAPI.lastGoodKey(changedBy: "/pins/c1"), "a pin write answers the new list itself")
         XCTAssertNil(JournalAPI.lastGoodKey(changedBy: "/items"))
     }
@@ -222,5 +224,45 @@ final class LastGoodResponseCacheTests: XCTestCase {
         XCTAssertFalse(JournalAPIError.transport(JournalAPIError.cancelledDetail).isUnreachable)
         XCTAssertFalse(JournalAPIError.transport("non-JSON response for /search/all").isUnreachable)
         XCTAssertFalse(JournalAPIError.rateLimited.isUnreachable)
+    }
+
+    /// A delete that answers 404 is treated as done: what it named is gone,
+    /// so the kept list that still has it goes too.
+    func testAWriteThatFindsNothingDropsTheKeptList() async throws {
+        let cache = makeCache()
+        let list = makeStubbedAPI(status: 200, body: ["memories": [MemoryModelTests.memoryJSON]], cache: cache)
+        _ = try await list.listMemories()
+        let write = makeStubbedAPI(status: 404, body: ["error": "not_found"], cache: cache)
+        do {
+            _ = try await write.deleteMemory(name: "avoid-atlas-and-birch")
+            XCTFail("expected a throw")
+        } catch {}
+        let kept = await write.lastGoodMemories()
+        XCTAssertNil(kept)
+    }
+
+    /// A list answer from before a write must not be kept after it.
+    func testAnAnswerFromBeforeAWriteIsNotKept() async {
+        let api = makeStubbedAPI(status: 200, body: [:], cache: makeCache())
+        let mark = await api.lastGoodMark(.memories)
+        await api.forgetLastGood(changedBy: "/memories/some-rule")
+        await api.rememberLastGood(["memories": [MemoryModelTests.memoryJSON]], as: .memories, since: mark)
+        let stale = await api.lastGoodMemories()
+        XCTAssertNil(stale)
+
+        let later = await api.lastGoodMark(.memories)
+        await api.rememberLastGood(["memories": [MemoryModelTests.memoryJSON]], as: .memories, since: later)
+        let kept = await api.lastGoodMemories()
+        XCTAssertEqual(kept?.value.count, 1)
+    }
+
+    /// After sign-out the files belong to whoever signs in next.
+    func testRemoveAfterSignOutLeavesTheNextSessionsCopy() {
+        let old = makeCache()
+        old.removeAll()
+        let next = makeCache()
+        next.save(Data("{}".utf8), for: .memories)
+        old.remove(.memories)
+        XCTAssertNotNil(next.entry(for: .memories))
     }
 }

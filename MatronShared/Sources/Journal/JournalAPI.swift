@@ -461,6 +461,8 @@ public actor JournalAPI {
     /// Where the last good answer to a few list requests is kept, for
     /// showing with no connection. nil keeps nothing.
     let lastGoodCache: LastGoodResponseCache?
+    /// How many writes have changed each kept list (`forgetLastGood`).
+    var lastGoodChanges: [LastGoodKey: Int] = [:]
 
     public init(serverURL: URL, urlSession: URLSession = .shared, token: String? = nil,
                 authResponses: (@Sendable (Int) -> Void)? = nil,
@@ -832,8 +834,9 @@ public actor JournalAPI {
     /// server — callers sort. Pull-based: refresh on screen enter and after
     /// mutations; roster changes are not journal events.
     public func devices() async throws -> [DeviceDTO] {
+        let mark = lastGoodMark(.devices)
         let obj = try await request(path: "/devices")
-        rememberLastGood(obj, as: .devices)
+        rememberLastGood(obj, as: .devices, since: mark)
         return Self.decodeDevices(obj)
     }
 
@@ -1278,7 +1281,11 @@ public actor JournalAPI {
                 throw JournalAPIError.transport("non-HTTP response")
             }
             try report(status: http.statusCode, data: data, sentWith: sentToken)
-            if method != "GET", (200..<300).contains(http.statusCode) { forgetLastGood(changedBy: path) }
+            // A write that went through changed the list. So did one that
+            // answers 404: what it named is already gone.
+            if method != "GET", (200..<300).contains(http.statusCode) || http.statusCode == 404 {
+                forgetLastGood(changedBy: path)
+            }
             return (data, http)
         } catch let error as JournalAPIError {
             throw error

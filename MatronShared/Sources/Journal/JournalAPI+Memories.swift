@@ -94,6 +94,7 @@ extension JournalAPI: MemoriesProviding {
 
     public func listMemories() async throws -> [Memory] {
         let obj: [String: Any]
+        let mark = lastGoodMark(.memories)
         do {
             obj = try await request(path: "/memories")
         } catch {
@@ -102,7 +103,7 @@ extension JournalAPI: MemoriesProviding {
             throw mapped
         }
         let memories = try Self.decodeMemories(obj)
-        rememberLastGood(obj, as: .memories)
+        rememberLastGood(obj, as: .memories, since: mark)
         return memories
     }
 
