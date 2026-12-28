@@ -16,6 +16,28 @@ final class JournalShareTransportTests: XCTestCase {
                               connector: ShareFakeConnector(socket: socket), confirmationTimeout: timeout)
     }
 
+    /// No answer from the server is "no connection", which the sheet words
+    /// as needing one; an answer that says no keeps its own words.
+    func test_errorsWithNoAnswerFromTheServer_areNoConnection() {
+        XCTAssertEqual(JournalShareTransport.mapped(JournalAPIError.transport("The Internet connection appears to be offline.")),
+                       .noConnection)
+        XCTAssertEqual(JournalShareTransport.mapped(URLError(.notConnectedToInternet)), .noConnection)
+        XCTAssertEqual(JournalShareTransport.mapped(JournalConnectionError.handshakeTimeout), .noConnection)
+        XCTAssertEqual(JournalShareTransport.mapped(JournalConnectionError.socketClosed), .noConnection)
+        XCTAssertEqual(JournalShareTransport.mapped(JournalAPIError.unauthenticated), .signedOut)
+        XCTAssertEqual(JournalShareTransport.mapped(JournalAPIError.http(status: 500, message: "boom")),
+                       .failed(JournalAPIError.http(status: 500, message: "boom").localizedDescription))
+        XCTAssertEqual(JournalShareTransport.mapped(ShareSendError.unconfirmed), .unconfirmed)
+    }
+
+    /// Once something has been written, a lost connection no longer means
+    /// "nothing was sent": the sheet says it could not confirm instead.
+    func test_aLostConnectionAfterWriting_isUnconfirmed_notNothingSent() {
+        XCTAssertEqual(JournalShareTransport.afterWriting(.noConnection), .unconfirmed)
+        XCTAssertEqual(JournalShareTransport.afterWriting(.signedOut), .signedOut)
+        XCTAssertEqual(JournalShareTransport.afterWriting(.rejected("no")), .rejected("no"))
+    }
+
     func test_deliver_opensALiveOnlySocket_andReturnsOnceEverySendIsEchoed() async throws {
         let socket = ShareFakeSocket()
         socket.onSend = { socket, op in socket.echo(op) }

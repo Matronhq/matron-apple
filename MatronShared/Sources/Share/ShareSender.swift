@@ -67,6 +67,15 @@ public enum ShareSendError: LocalizedError, Equatable {
     /// The box was asked to start a conversation and never answered. It
     /// may have started one all the same.
     case startUnanswered
+    /// The server could not be reached at all: the device is offline, or
+    /// on a network with no way out. Nothing is lost; the sheet keeps the
+    /// message and the files for another try.
+    case noConnection
+
+    /// Sharing goes straight to the server: there is nowhere on the device
+    /// for the extension to leave a share for later.
+    public static let noConnectionMessage =
+        "Sharing to Matron needs a connection. Nothing was sent. Your message and files are kept here: tap Send when you're back online."
 
     public var errorDescription: String? {
         switch self {
@@ -82,6 +91,8 @@ public enum ShareSendError: LocalizedError, Equatable {
             return detail
         case .startUnanswered:
             return "The box didn't answer. A new conversation may still have started: check Matron, then send to it or to another conversation."
+        case .noConnection:
+            return Self.noConnectionMessage
         }
     }
 }

@@ -5,11 +5,13 @@ import MatronModels
 
 private final class TapSync: ItemsSyncing, @unchecked Sendable {
     var refetched: [String] = []
+    /// Everything that reached an outbox entry point.
+    var queued: [String] = []
     func refresh(scope: ItemsScope) async -> ItemsRefreshOutcome { .succeeded }
     func refreshItem(id: String) async { refetched.append(id) }
-    func enqueueComment(itemID: String, localID: String, body: String, attachments: [TrackerAttachment], action: String?, replyTo: String?) async {}
-    func queueComment(itemID: String, localID: String, body: String, attachments: [TrackerAttachment]) async -> Bool { true }
-    func enqueueCreate(localID: String, _ new: NewItem) async -> Bool { true }
+    func enqueueComment(itemID: String, localID: String, body: String, attachments: [TrackerAttachment], action: String?, replyTo: String?) async { queued.append(localID) }
+    func queueComment(itemID: String, localID: String, body: String, attachments: [TrackerAttachment]) async -> Bool { queued.append(localID); return true }
+    func enqueueCreate(localID: String, _ new: NewItem) async -> Bool { queued.append(localID); return true }
     func supportedStream() async -> AsyncStream<Bool> { AsyncStream { $0.yield(true) } }
 }
 
@@ -17,9 +19,14 @@ private final class TapAPI: ItemsProviding, @unchecked Sendable {
     var current: (item: TrackerItem, comments: [TrackerComment])
     var taps: [(id: String, action: String, replyTo: String?, approval: SignedApproval, key: String)] = []
     var tapError: Error?
+    /// Thrown by the read that precedes a signature, as with no connection.
+    var itemError: Error?
     init(_ item: TrackerItem, _ comments: [TrackerComment] = []) { current = (item, comments) }
 
-    func item(id: String) async throws -> (item: TrackerItem, comments: [TrackerComment]) { current }
+    func item(id: String) async throws -> (item: TrackerItem, comments: [TrackerComment]) {
+        if let itemError { throw itemError }
+        return current
+    }
     func tapItem(id: String, action: String, replyTo: String?, approval: SignedApproval, idempotencyKey: String) async throws -> (item: TrackerItem, comment: TrackerComment?) {
         if let tapError { throw tapError }
         taps.append((id, action, replyTo, approval, idempotencyKey))
@@ -255,6 +262,35 @@ final class StepUpTapTests: XCTestCase {
         guard case .failed(let message) = outcome else { return XCTFail("expected a failure") }
         XCTAssertTrue(message.contains("approval key"))
         XCTAssertTrue(api.taps.isEmpty)
+    }
+
+    /// A signed tap is online-only. With no connection the read that
+    /// precedes the signature fails: nothing is signed, nothing is posted
+    /// and nothing is left in the outbox to go later.
+    func test_send_offline_signsNothing_andQueuesNothing() async {
+        let api = TapAPI(item())
+        api.itemError = JournalAPIError.transport("The Internet connection appears to be offline.")
+        let sync = TapSync()
+        let outcome = await StepUpTap.send(item: item(), comment: nil, label: "Approve", api: api, sync: sync) { _ in
+            XCTFail("nothing may be signed without the journal's current text"); return nil
+        }
+        guard case .failed(let message) = outcome else { return XCTFail("expected a failure, got \(outcome)") }
+        XCTAssertTrue(message.contains("can't wait for a connection"), message)
+        XCTAssertTrue(api.taps.isEmpty)
+        XCTAssertTrue(sync.queued.isEmpty, "a signed tap never goes through the outbox")
+    }
+
+    /// The same when the connection drops after the signature: the signed
+    /// tap is not kept to be replayed.
+    func test_send_connectionLostAfterSigning_queuesNothing() async {
+        let api = TapAPI(item())
+        api.tapError = JournalAPIError.transport("The network connection was lost.")
+        let sync = TapSync()
+        let approval = self.approval
+        let outcome = await StepUpTap.send(item: item(), comment: nil, label: "Approve", api: api, sync: sync) { _ in approval }
+        guard case .failed(let message) = outcome else { return XCTFail("expected a failure, got \(outcome)") }
+        XCTAssertTrue(message.contains("can't wait for a connection"), message)
+        XCTAssertTrue(sync.queued.isEmpty, "a signature must not wait on disk")
     }
 
     func test_send_mismatch_refetches_andAsksToReadAgain() async {

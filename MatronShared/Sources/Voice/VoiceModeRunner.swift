@@ -68,7 +68,8 @@ public final class VoiceModeRunner {
     }
     @ObservationIgnored private var recording: Recording?
     @ObservationIgnored private var nextRecordingID = 1
-    /// Notes that could not leave (offline), kept until they do. Observed:
+    /// Notes that could not leave (offline) and that no queue on the
+    /// device took (`deliver`), kept here until they do. Observed:
     /// a screen shows `unsentCount`, and a note leaving changes nothing in
     /// `state`.
     private var unsent: [(recording: Recording, target: VoiceModeEngine.SendTarget)] = []
@@ -388,11 +389,21 @@ public final class VoiceModeRunner {
         }
     }
 
-    /// Sends a kept note, uploading it first when that has not happened
-    /// (or waiting for the upload already going). Offline, it is kept and
-    /// goes when the connection is back; the engine is told (`sendFailed`)
-    /// only when it does not already know. Once voice mode has ended a
-    /// failed note is handed to `onUnsent` instead.
+    /// Sends a kept note. It is first handed to the queue that keeps a
+    /// send on the device until it is delivered
+    /// (`VoiceSending.queueVoiceNote`), with the upload already made of it
+    /// when there is one: from then on the queue owns it, with or without
+    /// a connection, across relaunches, in the order the notes were
+    /// recorded. An upload still going is not waited for (a note must not
+    /// sit in memory behind a stalled connection): it is cancelled and the
+    /// queue uploads the file itself.
+    ///
+    /// Only when the note can't be stored there (or there is no queue) is
+    /// it sent from here as before: uploaded first when that has not
+    /// happened (or waiting for the upload already going), and offline
+    /// kept in memory to go when the connection is back; the engine is
+    /// told (`sendFailed`) only when it does not already know. Once voice
+    /// mode has ended such a note is handed to `onUnsent` instead.
     ///
     /// The send holds the runner (`self`, not `weak self`) until it
     /// settles: voice mode's owner lets go of it when it ends, and a note
@@ -401,6 +412,10 @@ public final class VoiceModeRunner {
     private func deliver(_ recording: Recording, to target: VoiceModeEngine.SendTarget, announceFailure: Bool) {
         Task { [self, sender] in
             var recording = recording
+            if await sender.queueVoiceNote(fileURL: recording.url, blobRef: recording.blob?.ref, to: target) {
+                if recording.blob == nil { recording.upload?.cancel() }
+                return
+            }
             do {
                 if recording.blob == nil {
                     recording.blob = try await (recording.upload ?? startUpload(of: recording.url)).value

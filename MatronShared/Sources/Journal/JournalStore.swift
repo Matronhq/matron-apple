@@ -1183,6 +1183,12 @@ public final class JournalStore: @unchecked Sendable {
                 t.add(column: "marked_unread", .boolean).notNull().defaults(to: false)
             }
         }
+        // Attachments waiting to be sent (`MediaOutboxRecord`): the media
+        // twin of `outbox`, so a voice note sent with no connection is
+        // kept and goes out when the connection returns.
+        migrator.registerMigration("media_outbox") { db in
+            try Self.createMediaOutbox(db)
+        }
         return migrator
     }
 
@@ -1506,6 +1512,40 @@ public final class JournalStore: @unchecked Sendable {
     public func applyColdSnapshot(_ convos: [ConvoSummaryDTO], headSeq: Int64) throws {
         try metrics.measureWrite("applyColdSnapshot", on: db) { db in
             var stored = try Self.storedConversations(db, checkSuspended: self.throwIfSuspended)
+            for c in convos {
+                try self.throwIfSuspended()
+                stored[c.id] = try Self.upsertSummary(db, c, original: stored[c.id], resetLocalState: true)
+            }
+            try Self.setCursor(db, headSeq)
+        }
+    }
+
+    /// Replaces the mirror with a snapshot that is already in hand, in one
+    /// transaction: the old conversations and events stay readable until
+    /// the new ones are stored, and a failure part-way leaves the old
+    /// mirror exactly as it was. This is the re-sync path
+    /// (`snapshot_required`, or the switch back to the `everything` sync
+    /// scope); the caller fetches the snapshot first, so a failed fetch
+    /// never leaves an empty app.
+    ///
+    /// Clears what `wipe()` clears of the journal mirror (events,
+    /// conversations, summary entries, the cursor and every other `meta`
+    /// row but the unmarks still owed, and the reads and archive choices
+    /// made with no connection that are still to be sent, which `wipe()`
+    /// drops). The outboxes stay, as with
+    /// `wipe()`. The tracker and mission caches stay too: they are not
+    /// part of the snapshot, and their own list reads refill them. Their
+    /// watermarks live in `meta` and go, so the next read of each is a
+    /// full one that overwrites every stored row.
+    public func replaceMirror(with convos: [ConvoSummaryDTO], headSeq: Int64) throws {
+        try metrics.measureWrite("replaceMirror", on: db) { db in
+            // One reset for the change feed: every subscriber drops its
+            // rows and reloads once the transaction commits.
+            self.changeFeed.markReset(.all)
+            try db.execute(sql: "DELETE FROM event; DELETE FROM conversation; DELETE FROM meta WHERE key NOT IN (?, ?, ?, ?); DELETE FROM summary_entry;",
+                           arguments: [Self.unmarkRetriesKey, Self.unmarkRetryEchoesKey,
+                                       Self.queuedReadsKey, Self.archivePendingWritesKey])
+            var stored: [String: ConversationRecord] = [:]
             for c in convos {
                 try self.throwIfSuspended()
                 stored[c.id] = try Self.upsertSummary(db, c, original: stored[c.id], resetLocalState: true)
@@ -1887,6 +1927,13 @@ public final class JournalStore: @unchecked Sendable {
                let body = payload["body"] as? String {
                 try Self.outboxDeleteFirstMatching(db, convoID: event.convoID, body: body)
             }
+            // The same for a queued attachment: its own file or image event
+            // names the upload it sent, which is an exact match.
+            if event.sender == ownSender,
+               event.type == JournalEventType.file || event.type == JournalEventType.image,
+               let blobRef = payload["blob_ref"] as? String {
+                try Self.mediaOutboxConfirm(db, convoID: event.convoID, blobRef: blobRef)
+            }
             return true
     }
 
@@ -2071,6 +2118,14 @@ public final class JournalStore: @unchecked Sendable {
                     _ = confirmedSeqs.withLock { $0.remove(seq) }
                 })
             }
+        }
+        // Queued attachments are confirmed the same way, by the upload the
+        // event names.
+        for e in events where e.sender == ownSender
+            && (e.type == JournalEventType.file || e.type == JournalEventType.image) {
+            guard let blobRef = e.payload["blob_ref"] as? String else { continue }
+            try Self.mediaOutboxConfirm(db, convoID: e.convoID, blobRef: blobRef,
+                                        journaledAtMs: Int64(e.ts.timeIntervalSince1970 * 1000))
         }
         // Paginated rows can include unread messages (e.g. the refill
         // after a snapshot_required wipe re-fetches the newest page).
@@ -2822,7 +2877,12 @@ public final class JournalStore: @unchecked Sendable {
     /// tracker comments/creates — clears both `outbox` and `item_outbox`.
     public func wipeOutbox() throws {
         try metrics.measureWrite("wipeOutbox", on: db) { db in
-            try db.execute(sql: "DELETE FROM outbox; DELETE FROM item_outbox;")
+            // Queued attachments go with their files.
+            let queuedFiles = try String.fetchAll(db, sql: "SELECT file FROM media_outbox")
+            // And the files queued replies on items still hold.
+            try Self.dropQueuedReplyFiles(db)
+            try db.execute(sql: "DELETE FROM outbox; DELETE FROM item_outbox; DELETE FROM media_outbox;")
+            db.afterNextTransaction(onCommit: { _ in queuedFiles.forEach(MediaOutboxFiles.remove) }, onRollback: { _ in })
             try db.execute(sql: "DELETE FROM meta WHERE key IN (?, ?)",
                            arguments: [Self.unmarkRetriesKey, Self.unmarkRetryEchoesKey])
         }

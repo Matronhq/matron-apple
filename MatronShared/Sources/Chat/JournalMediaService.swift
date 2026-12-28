@@ -1,4 +1,5 @@
 import Foundation
+import ImageIO
 import MatronJournal
 
 /// Live `MediaService` backed by the journal server's `GET /media/:id`
@@ -22,6 +23,7 @@ public final class JournalMediaService: MediaService, @unchecked Sendable {
     /// under that prefix (e.g. a legacy `mxc://` URL) returns `nil` without
     /// issuing a request.
     public func image(for url: URL) async -> Data? {
+        if url.isFileURL { return Self.queuedFileData(url) }
         guard let blobRef = Self.blobRef(for: url, serverURL: api.serverURL) else { return nil }
         if let cached = await cache?.data(for: blobRef) { return cached }
         guard let data = try? await api.mediaData(blobRef: blobRef) else { return nil }
@@ -34,6 +36,7 @@ public final class JournalMediaService: MediaService, @unchecked Sendable {
     /// failure as retryable. A URL outside this journal's media namespace is
     /// `.failure`, not `.notFound` — we know nothing definitive about it.
     public func fetchOutcome(mxcURL: URL) async -> MediaFetchOutcome {
+        if mxcURL.isFileURL { return Self.queuedFileData(mxcURL).map { MediaFetchOutcome.data($0) } ?? .failure }
         guard let blobRef = Self.blobRef(for: mxcURL, serverURL: api.serverURL) else { return .failure }
         if let cached = await cache?.data(for: blobRef) { return .data(cached) }
         do {
@@ -55,6 +58,7 @@ public final class JournalMediaService: MediaService, @unchecked Sendable {
     /// missing blob or an older journal without the route: the original
     /// fetch then tells which.
     public func previewOutcome(mxcURL: URL) async -> MediaFetchOutcome {
+        if mxcURL.isFileURL { return Self.queuedFilePreview(mxcURL).map { MediaFetchOutcome.data($0) } ?? .failure }
         guard let blobRef = Self.blobRef(for: mxcURL, serverURL: api.serverURL) else { return .failure }
         let previewKey = Self.previewCacheKey(blobRef)
         if let cached = await cache?.data(for: previewKey) { return .data(cached) }
@@ -94,6 +98,43 @@ public final class JournalMediaService: MediaService, @unchecked Sendable {
     }
 
     static func previewCacheKey(_ blobRef: String) -> String { "\(blobRef)#preview" }
+
+    /// The bytes of an attachment still in the send queue, which the
+    /// timeline names by its file on this device until it is delivered
+    /// (`JournalTimelineService.pendingMediaItem`). Only a file directly
+    /// inside the queue's own folder is read; any other file URL is not
+    /// media and answers `nil`.
+    static func queuedFileData(_ url: URL) -> Data? {
+        guard url.isFileURL,
+              url.deletingLastPathComponent().standardizedFileURL.path
+                == MediaOutboxFiles.directory.standardizedFileURL.path
+        else { return nil }
+        return try? Data(contentsOf: url, options: .mappedIfSafe)
+    }
+
+    /// `queuedFileData` for drawing inline: a large still image is reduced
+    /// to at most `maxPixel` on its longer side, as the journal's preview
+    /// of a delivered one is, so a queue of full-size photos is not held
+    /// decoded in memory. A small file, an animation, or anything that
+    /// can't be reduced is returned as it is.
+    static func queuedFilePreview(_ url: URL, maxPixel: Int = 1024) -> Data? {
+        guard let data = queuedFileData(url) else { return nil }
+        guard data.count > 1_000_000,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetCount(source) == 1
+        else { return data }
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+        ]
+        let reduced = NSMutableData()
+        guard let small = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary),
+              let destination = CGImageDestinationCreateWithData(reduced, "public.png" as CFString, 1, nil)
+        else { return data }
+        CGImageDestinationAddImage(destination, small, nil)
+        return CGImageDestinationFinalize(destination) ? reduced as Data : data
+    }
 
     public func voiceTranscript(mxcURL: URL, waitSeconds: Int) async -> VoiceTranscriptAnswer {
         guard let blobRef = Self.blobRef(for: mxcURL, serverURL: api.serverURL) else { return .none }

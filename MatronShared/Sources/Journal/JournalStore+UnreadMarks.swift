@@ -33,6 +33,33 @@ extension JournalStore {
     /// hello after a relaunch knows that mark for this device's own.
     static let unmarkRetryEchoesKey = "unread_marks_unmark_retry_echo"
 
+    /// `meta` key of the reads made with no connection whose `read_marker`
+    /// is still to be sent (a JSON object, conversation id to the seq read
+    /// up to), so they are sent after a relaunch too.
+    static let queuedReadsKey = "queued_read_markers"
+
+    /// The reads whose `read_marker` is still to be sent.
+    public func queuedReads() throws -> [String: Int64] {
+        try db.read { db in
+            guard let raw = try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key = ?", arguments: [Self.queuedReadsKey]),
+                  let reads = try? JSONDecoder().decode([String: Int64].self, from: Data(raw.utf8)) else { return [:] }
+            return reads
+        }
+    }
+
+    public func setQueuedReads(_ reads: [String: Int64]) throws {
+        try metrics.measureWrite("setQueuedReads", on: db) { db in
+            if reads.isEmpty {
+                try db.execute(sql: "DELETE FROM meta WHERE key = ?", arguments: [Self.queuedReadsKey])
+                return
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let data = try encoder.encode(reads)
+            try Self.setMeta(db, key: Self.queuedReadsKey, value: String(decoding: data, as: UTF8.self))
+        }
+    }
+
     // MARK: Cursor
 
     /// The marks feed's cursor, or nil when this device has not had marks

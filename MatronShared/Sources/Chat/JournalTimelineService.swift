@@ -341,6 +341,16 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         /// The newest seq of the first tail delivery: rows at or below it
         /// are history. Nil until that delivery lands.
         private var historyCeiling: Int64?
+        /// Latest queued and failed attachments for this conversation,
+        /// oldest first (`JournalStore.mediaOutboxStream`).
+        private(set) var mediaRows: [MediaOutboxRecord] = []
+        /// Attachments whose row has gone because their journal row was
+        /// stored, kept until that row reaches this overlay (the two
+        /// observations report separately), so the bubble never blinks
+        /// out between the two. Keyed by the row's id.
+        private var heldMedia: [String: (row: MediaOutboxRecord, since: Date)] = [:]
+        /// Attachments the user discarded: no journal row is coming.
+        private var discardedMediaIDs: Set<String> = []
         /// Last-known engine connection state — drives the queued/sending
         /// glyph on pending sends (see `sendState(for:)`).
         private(set) var syncState: SyncConnectionState = .connecting
@@ -607,6 +617,55 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         func discard(localID: String) {
             discardedSendIDs.insert(localID)
             heldSends.removeValue(forKey: localID)
+            if mediaRows.contains(where: { $0.localID == localID }) { discardedMediaIDs.insert(localID) }
+            heldMedia.removeValue(forKey: localID)
+        }
+
+        /// Replaces the queued attachments with the observation's latest
+        /// rows. A row that has left with an upload, undiscarded, was
+        /// confirmed: its bubble is held until its journal row is here.
+        func setMediaOutbox(_ rows: [MediaOutboxRecord]) {
+            let remaining = Set(rows.map(\.localID))
+            let now = Date()
+            for row in mediaRows where !remaining.contains(row.localID) && row.blobRef != nil
+                && row.attempts > 0 && !discardedMediaIDs.contains(row.localID) {
+                heldMedia[row.localID] = (row, now)
+            }
+            for id in remaining { heldMedia.removeValue(forKey: id) }
+            mediaRows = rows
+            discardedMediaIDs.formIntersection(remaining)
+        }
+
+        var hasPendingMedia: Bool { !mediaRows.isEmpty || !heldMedia.isEmpty }
+
+        /// The pending attachments `emit()` draws, oldest first, less the
+        /// ones whose upload a row in `deliveredBlobRefs` already shows.
+        /// Held bubbles whose journal row has arrived, or that have waited
+        /// past the staleness, are dropped here.
+        func visibleMedia(deliveredBlobRefs: Set<String>) -> [MediaOutboxRecord] {
+            let cutoff = Date().addingTimeInterval(-staleness)
+            func delivered(_ row: MediaOutboxRecord) -> Bool {
+                guard let blobRef = row.blobRef else { return false }
+                return row.attempts > 0 && deliveredBlobRefs.contains(blobRef)
+            }
+            heldMedia = heldMedia.filter { $0.value.since > cutoff && !delivered($0.value.row) }
+            let queued = mediaRows.filter { !delivered($0) }
+            guard !heldMedia.isEmpty else { return queued }
+            return (queued + heldMedia.values.map(\.row))
+                .sorted { ($0.createdAt, $0.position, $0.localID) < ($1.createdAt, $1.position, $1.localID) }
+        }
+
+        /// Glyph state for one pending attachment, as for text. An
+        /// attachment is on the wire only once it has an upload and has
+        /// been written, so until then it is waiting unless the connection
+        /// is up and working on it.
+        func sendState(for row: MediaOutboxRecord) -> TimelineSendState {
+            if row.state == .failed { return .failed(reason: row.lastError ?? "Not delivered") }
+            switch syncState {
+            case .running: return .sending
+            case .connecting, .catchingUp: return row.attempts > 0 ? .sending : .queued
+            case .offline: return .queued
+            }
         }
 
         func setSyncState(_ state: SyncConnectionState) {
@@ -670,13 +729,36 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
                         headTruncated: stream.headTruncated,
                         convoTS: max(lastTS, stream.updated)))
                 }
+                // Uploads the stored rows already show: a queued attachment
+                // whose own row is here is delivered, whatever its outbox
+                // row says for the moment.
+                // Read only while something is queued: nearly every pass
+                // has nothing to compare.
+                let pendingMedia: [MediaOutboxRecord] = await overlay.hasPendingMedia
+                    ? await overlay.visibleMedia(
+                        deliveredBlobRefs: Self.ownBlobRefs(in: events, ownSender: ownSender))
+                    : []
+                var pendingRows: [(created: Date, order: Int, item: TimelineItem)] = []
                 for row in await overlay.visibleSends {
-                    items.append(TimelineItem(id: "echo:\(row.localID)", sender: ownSender,
-                                              timestamp: row.created,
-                                              kind: .text(body: row.body, formattedHTML: nil),
-                                              isOwn: true,
-                                              sendState: await overlay.sendState(for: row)))
+                    let state = await overlay.sendState(for: row)
+                    let item = TimelineItem(id: "echo:\(row.localID)", sender: ownSender,
+                                            timestamp: row.created,
+                                            kind: .text(body: row.body, formattedHTML: nil),
+                                            isOwn: true,
+                                            sendState: state)
+                    pendingRows.append((created: row.created, order: pendingRows.count, item: item))
                 }
+                for row in pendingMedia {
+                    let state = await overlay.sendState(for: row)
+                    let item = Self.pendingMediaItem(row, ownSender: ownSender, sendState: state)
+                    pendingRows.append((created: row.created, order: pendingRows.count, item: item))
+                }
+                // Text and attachments in the order they were queued; rows
+                // queued in the same millisecond keep the order above.
+                if !pendingMedia.isEmpty {
+                    pendingRows.sort { ($0.created, $0.order) < ($1.created, $1.order) }
+                }
+                items.append(contentsOf: pendingRows.map { $0.item })
                 // Activity indicator sits below every other row. Dated to the
                 // last row's timestamp (not "now") so it stays in that row's
                 // day bucket — using `now` would spawn a spurious "Today"
@@ -798,6 +880,13 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
                     signal()
                 }
             }
+            // Queued attachments, the same way.
+            let mediaOutboxTask = Task {
+                for await rows in store.mediaOutboxStream(convoID: convoID) {
+                    await overlay.setMediaOutbox(rows)
+                    signal()
+                }
+            }
             // Connection state drives the queued ("waiting to send") vs
             // sending glyph on pending sends.
             let onlineTask = Task {
@@ -831,6 +920,7 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
                 historyResetTask.cancel()
                 toolStreamTask.cancel()
                 outboxTask.cancel()
+                mediaOutboxTask.cancel()
                 onlineTask.cancel()
                 sweepTask.cancel()
                 emitTask.cancel()
@@ -852,6 +942,39 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         // delivery. Being offline is not an error any more — only a store
         // write failure throws, so the composer can keep the user's text.
         try await engine.sendMessage(convoID: convoID, body: body, localID: UUID().uuidString)
+    }
+
+    public var queuesMedia: Bool { true }
+
+    public func queueMedia(_ attachments: [QueuedMediaAttachment], caption: String?) async throws {
+        try await engine.sendMedia(convoID: convoID, attachments: attachments, caption: caption)
+    }
+
+    /// The uploads this user's stored file and image rows name.
+    static func ownBlobRefs(in events: [JournalEvent], ownSender: String) -> Set<String> {
+        var refs: Set<String> = []
+        for event in events where event.sender == ownSender
+            && (event.type == JournalEventType.file || event.type == JournalEventType.image) {
+            if let ref = event.payload["blob_ref"] as? String { refs.insert(ref) }
+        }
+        return refs
+    }
+
+    /// The bubble for an attachment still in the queue. The bytes are on
+    /// this device only until it is delivered and its journal row replaces
+    /// this one. An image names its file in the queue's folder, which
+    /// `JournalMediaService` reads, so the bubble shows the picture while
+    /// it waits; a file has no URL, so there is nothing to open.
+    static func pendingMediaItem(_ row: MediaOutboxRecord, ownSender: String,
+                                 sendState: TimelineSendState) -> TimelineItem {
+        let size = Int64(row.size)
+        let kind: TimelineItem.Kind = row.type == "image"
+            ? .image(url: row.fileURL, caption: row.caption, sizeBytes: size, expired: false)
+            : .file(url: nil, filename: row.name, caption: row.caption, sizeBytes: size, expired: false,
+                    contentType: row.contentType)
+        return TimelineItem(id: "echo:\(row.localID)", sender: ownSender, timestamp: row.created,
+                            kind: kind, isOwn: true, sendState: sendState,
+                            voiceNote: row.isVoiceNote ? VoiceNoteTranscript.none : nil)
     }
 
     /// Tap-to-retry on a pending/failed own-message: requeues a failed
@@ -995,6 +1118,10 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         store.sessionStateStream(convoID: convoID)
     }
 
+    public func connectionStates() -> AsyncStream<SyncConnectionState> {
+        engine.stateStream()
+    }
+
     public func newestOwnMessageSeq() async throws -> Int64? {
         try store.newestOwnMessageSeq(convoID: convoID)
     }
@@ -1034,13 +1161,14 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         do {
             try await engine.sendOp(.readMarker(convoID: convoID, upToSeq: maxSeq))
             await marks.noteRead([convoID], upTo: [convoID: maxSeq], since: read)
-        } catch JournalSyncError.offline {
-            // Best-effort; the next markAsRead after reconnect converges devices.
+        } catch {
+            // No connection, or a socket that died under the write: the
+            // chat reads as read now, and the marker is kept and sent when
+            // the connection is back. Nothing calls this again for a chat
+            // that stays open.
+            await marks.queueRead([convoID: maxSeq], since: read)
             await marks.readSettled(read)
             return
-        } catch {
-            await marks.readSettled(read)
-            throw error
         }
         // Settled once the journal has the marker, in the background so
         // opening the chat is not held up: a choice made until then, also

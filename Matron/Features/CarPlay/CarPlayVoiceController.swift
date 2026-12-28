@@ -131,7 +131,8 @@ final class CarPlayVoiceController: NSObject, CPInterfaceControllerDelegate {
         if let session {
             // A note still on its way out gets the same grace as on the
             // iPhone before the databases are let go of.
-            OutboxBackgroundGrace.holdIfNeeded(engine: deps.syncEngine(for: session))
+            OutboxBackgroundGrace.holdIfNeeded(engine: deps.syncEngine(for: session),
+                                               queued: deps.queuedSends(for: session))
         }
         releaseDatabases()
         // The iPhone's window reports the background only when it was in

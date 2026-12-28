@@ -981,6 +981,11 @@ struct MacChatView: View {
 
     private var chatColumn: some View {
         VStack(spacing: 0) {
+            // The connection has been down for a few seconds: say so in
+            // the chat too (the sidebar that shows it can be hidden). Not
+            // while the app dropped the socket on purpose.
+            ChatConnectionBanner(suppressed: QuietReconnect.shared.isQuiet,
+                                 framed: { AnyView($0.chatTopBanner()) })
             // Mirrors the iOS error banner: timeline failures surface
             // here instead of leaving the user
             // staring at an empty scroll view.
