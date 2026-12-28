@@ -14,6 +14,9 @@ private actor ScriptedGlobalSearch: GlobalSearching {
 
     func answer(_ query: String, _ results: GlobalSearchResults) { answers[query] = results }
     func fail(_ query: String) { failing.insert(query) }
+    private var unreadable: Set<String> = []
+    /// The journal answers `query` with something that is not an answer.
+    func failUnreadable(_ query: String) { unreadable.insert(query) }
     private var unreachable: Set<String> = []
     /// The journal cannot be reached for `query` (no connection).
     func failOffline(_ query: String) { unreachable.insert(query) }
@@ -21,6 +24,7 @@ private actor ScriptedGlobalSearch: GlobalSearching {
     func searchAll(_ query: String, limit: Int) async throws -> GlobalSearchResults {
         queries.append(query)
         if unreachable.contains(query) { throw JournalAPIError.transport("offline") }
+        if unreadable.contains(query) { throw JournalAPIError.transport("non-JSON response for /search/all") }
         if failing.contains(query) { throw Unavailable() }
         return answers[query] ?? GlobalSearchResults(results: [], chats: [])
     }
@@ -211,5 +215,16 @@ final class GlobalSearchViewModelTests: XCTestCase {
         await vm.search()
         XCTAssertEqual(vm.page.status, .offline)
         XCTAssertFalse(vm.page.isEmptyResult)
+    }
+
+    /// A journal that was reached and answered badly is not "offline".
+    func test_anUnreadableAnswer_isAFailure_notOffline() async {
+        let search = ScriptedGlobalSearch()
+        await search.failUnreadable("proxy")
+        let vm = makeVM(search)
+
+        vm.query = "proxy"
+        await vm.search()
+        XCTAssertEqual(vm.page.status, .failed)
     }
 }

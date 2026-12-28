@@ -239,6 +239,11 @@ extension JournalAPI: PinsProviding {
             throw ConvoPinError.invalid(obj?["message"] as? String ?? "")
         case 404 where method != "GET":
             throw ConvoPinError.notFound
+        case 404:
+            // A journal without pins: the list kept from one that had them
+            // goes too.
+            forgetLastGood(.pins)
+            throw Self.error(status: response.statusCode, data: data)
         default:
             throw Self.error(status: response.statusCode, data: data)
         }

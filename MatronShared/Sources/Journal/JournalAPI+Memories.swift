@@ -94,7 +94,13 @@ extension JournalAPI: MemoriesProviding {
 
     public func listMemories() async throws -> [Memory] {
         let obj: [String: Any]
-        do { obj = try await request(path: "/memories") } catch { throw Self.memoriesError(error, collection: true) }
+        do {
+            obj = try await request(path: "/memories")
+        } catch {
+            let mapped = Self.memoriesError(error, collection: true)
+            if case MemoriesError.unsupported = mapped { forgetLastGood(.memories) }
+            throw mapped
+        }
         let memories = try Self.decodeMemories(obj)
         rememberLastGood(obj, as: .memories)
         return memories

@@ -202,9 +202,14 @@ final class AppDependencies {
         }
         if !live { revocation.cancel() }
         let accountLock = self.accountLock
-        let lastGood = lastGoodCaches[session.signInKey]
-            ?? LastGoodResponseCache(directory: LastGoodResponseCache.directory(forAccount: session.userID))
-        lastGoodCaches[session.signInKey] = lastGood
+        // The refused stack of a signed-out session keeps nothing: a late
+        // answer must not put that account's lists back after the wipe.
+        var lastGood: LastGoodResponseCache?
+        if live {
+            lastGood = lastGoodCaches[session.signInKey]
+                ?? LastGoodResponseCache(directory: LastGoodResponseCache.directory(forAccount: session.userID))
+            lastGoodCaches[session.signInKey] = lastGood
+        }
         let api = JournalAPI(serverURL: session.homeserverURL, token: session.accessToken,
                              authResponses: { [revocation, accountLock] status in
                                  revocation.noteResponse(status: status)

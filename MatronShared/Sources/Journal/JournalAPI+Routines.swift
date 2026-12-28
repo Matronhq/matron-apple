@@ -133,7 +133,13 @@ extension JournalAPI: RoutinesProviding {
     private static func routinePath(_ id: String) -> String { "/routines/\(pathSegment(id))" }
 
     public func listRoutines() async throws -> [Routine] {
-        let obj = try await routinesRequest(path: "/routines", method: "GET", collection: true)
+        let obj: [String: Any]
+        do {
+            obj = try await routinesRequest(path: "/routines", method: "GET", collection: true)
+        } catch {
+            if case RoutinesError.unsupported = error { forgetLastGood(.routines) }
+            throw error
+        }
         let routines = try Self.decodeRoutines(obj)
         rememberLastGood(obj, as: .routines)
         return routines

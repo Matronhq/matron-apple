@@ -71,6 +71,20 @@ public enum JournalAPIError: Error, Equatable, Sendable {
 }
 
 extension JournalAPIError {
+    /// The details of the `.transport`s that are an answer the client
+    /// could not read, as opposed to no answer at all.
+    static let unreadableDetailPrefixes = ["non-JSON", "non-HTTP", "malformed"]
+
+    /// The journal could not be reached at all: no connection, or a
+    /// network with no way out. Not a request that was called off, and not
+    /// an answer that could not be read.
+    public var isUnreachable: Bool {
+        guard case .transport(let detail) = self, !isCancellation else { return false }
+        return !Self.unreadableDetailPrefixes.contains { detail.hasPrefix($0) }
+    }
+}
+
+extension JournalAPIError {
     /// The detail of the `.transport` a called-off request throws.
     static let cancelledDetail = "cancelled"
 
@@ -1264,6 +1278,7 @@ public actor JournalAPI {
                 throw JournalAPIError.transport("non-HTTP response")
             }
             try report(status: http.statusCode, data: data, sentWith: sentToken)
+            if method != "GET", (200..<300).contains(http.statusCode) { forgetLastGood(changedBy: path) }
             return (data, http)
         } catch let error as JournalAPIError {
             throw error

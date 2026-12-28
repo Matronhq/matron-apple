@@ -156,4 +156,71 @@ final class LastGoodResponseCacheTests: XCTestCase {
         let kept = await api.lastGoodPins()
         XCTAssertEqual(kept?.value, answered)
     }
+
+    // MARK: When the kept copy is dropped
+
+    /// A write changes the list. Until the next good list answer the kept
+    /// copy is from before the change, so it is not shown.
+    func testASuccessfulWriteDropsTheKeptList() async throws {
+        let cache = makeCache()
+        let list = makeStubbedAPI(status: 200, body: ["memories": [MemoryModelTests.memoryJSON]], cache: cache)
+        _ = try await list.listMemories()
+        let write = makeStubbedAPI(status: 200, body: ["memory": MemoryModelTests.memoryJSON], cache: cache)
+        _ = try await write.deleteMemory(name: "avoid-atlas-and-birch")
+        let kept = await write.lastGoodMemories()
+        XCTAssertNil(kept)
+    }
+
+    func testARefusedWriteLeavesTheKeptList() async throws {
+        let cache = makeCache()
+        let list = makeStubbedAPI(status: 200, body: ["memories": [MemoryModelTests.memoryJSON]], cache: cache)
+        _ = try await list.listMemories()
+        let write = makeStubbedAPI(status: 400, body: ["error": "bad_request"], cache: cache)
+        do {
+            _ = try await write.saveMemory(name: "x", description: "", body: "", type: .feedback, scope: nil)
+            XCTFail("expected a throw")
+        } catch {}
+        let kept = await write.lastGoodMemories()
+        XCTAssertEqual(kept?.value.count, 1)
+    }
+
+    func testWritesDropOnlyTheListTheyChange() {
+        XCTAssertEqual(JournalAPI.lastGoodKey(changedBy: "/memories/some-rule"), .memories)
+        XCTAssertEqual(JournalAPI.lastGoodKey(changedBy: "/routines/rt_1/run"), .routines)
+        XCTAssertEqual(JournalAPI.lastGoodKey(changedBy: "/devices/7/revoke"), .devices)
+        XCTAssertNil(JournalAPI.lastGoodKey(changedBy: "/pins/c1"), "a pin write answers the new list itself")
+        XCTAssertNil(JournalAPI.lastGoodKey(changedBy: "/items"))
+    }
+
+    /// A journal that no longer offers the list answers 404: the copy from
+    /// when it did must not come back as if it were supported.
+    func testAnUnsupportedAnswerDropsTheKeptList() async throws {
+        let cache = makeCache()
+        let list = makeStubbedAPI(status: 200, body: ["memories": [MemoryModelTests.memoryJSON]], cache: cache)
+        _ = try await list.listMemories()
+        let older = makeStubbedAPI(status: 404, body: ["error": "not_found"], cache: cache)
+        do {
+            _ = try await older.listMemories()
+            XCTFail("expected a throw")
+        } catch {}
+        let kept = await older.lastGoodMemories()
+        XCTAssertNil(kept)
+
+        let pins = makeStubbedAPI(status: 200, body: ["pins": [], "limit": 5], cache: cache)
+        _ = try await pins.pins()
+        let olderPins = makeStubbedAPI(status: 404, body: ["error": "not_found"], cache: cache)
+        do {
+            _ = try await olderPins.pins()
+            XCTFail("expected a throw")
+        } catch {}
+        let keptPins = await olderPins.lastGoodPins()
+        XCTAssertNil(keptPins)
+    }
+
+    func testUnreachableIsNoAnswerAtAll() {
+        XCTAssertTrue(JournalAPIError.transport("The Internet connection appears to be offline.").isUnreachable)
+        XCTAssertFalse(JournalAPIError.transport(JournalAPIError.cancelledDetail).isUnreachable)
+        XCTAssertFalse(JournalAPIError.transport("non-JSON response for /search/all").isUnreachable)
+        XCTAssertFalse(JournalAPIError.rateLimited.isUnreachable)
+    }
 }

@@ -133,8 +133,7 @@ public final class GlobalSearchViewModel {
     /// as opposed to answering with a refusal.
     nonisolated static func isOffline(_ error: Error) -> Bool {
         if error is URLError { return true }
-        if case .transport = error as? JournalAPIError { return true }
-        return false
+        return (error as? JournalAPIError)?.isUnreachable ?? false
     }
 
     private nonisolated static func lookUp(_ number: GoToNumberViewModel) async {

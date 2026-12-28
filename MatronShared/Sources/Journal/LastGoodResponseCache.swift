@@ -139,6 +139,31 @@ extension JournalAPI {
         lastGoodCache.save(data, for: key)
     }
 
+    /// The list a successful write to `path` changes, if one is kept. Pins
+    /// are not here: every pin write answers the whole new list, which is
+    /// kept in its place.
+    static func lastGoodKey(changedBy path: String) -> LastGoodKey? {
+        if path.hasPrefix("/memories") { return .memories }
+        if path.hasPrefix("/routines") { return .routines }
+        if path.hasPrefix("/devices") || path.hasPrefix("/pair") { return .devices }
+        return nil
+    }
+
+    /// A write went through: the kept list no longer matches the journal,
+    /// so it is dropped until the next good list answer replaces it. With
+    /// no connection the screen then shows nothing rather than a list from
+    /// before the change.
+    func forgetLastGood(changedBy path: String) {
+        guard let key = Self.lastGoodKey(changedBy: path) else { return }
+        lastGoodCache?.remove(key)
+    }
+
+    /// The journal no longer offers this list (an older journal answers
+    /// 404): the copy from when it did goes too.
+    func forgetLastGood(_ key: LastGoodKey) {
+        lastGoodCache?.remove(key)
+    }
+
     /// The last good answer for `key`, read through the live decoder. A
     /// copy the decoder no longer accepts reads as none.
     func lastGood<Value: Sendable>(_ key: LastGoodKey,
