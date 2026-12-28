@@ -1500,7 +1500,12 @@ public final class ItemDetailViewModel {
             if !sent, enqueueingAction == label { enqueueingAction = nil }
             return
         }
-        await sync.enqueueComment(itemID: itemID, localID: UUID().uuidString, body: label, attachments: [], action: label, replyTo: nil)
+        // An approval is posted now or not at all; with no connection it
+        // comes back with the reason and the button is free again (the
+        // reads below find no queued row and no recorded choice).
+        if case .notSent(let reason) = await sync.sendTap(itemID: itemID, localID: UUID().uuidString, label: label, replyTo: nil) {
+            error = reason
+        }
         // Take the store's answer now rather than waiting on the streams:
         // the row still queued (offline) or the item the posted tap
         // updated. Only then does the in-flight marker give way.
@@ -1606,7 +1611,9 @@ public final class ItemDetailViewModel {
             if !sent, enqueueingCommentActions[commentID] == label { clearEnqueueingCommentAction(commentID) }
             return
         }
-        await sync.enqueueComment(itemID: itemID, localID: UUID().uuidString, body: label, attachments: [], action: label, replyTo: commentID)
+        if case .notSent(let reason) = await sync.sendTap(itemID: itemID, localID: UUID().uuidString, label: label, replyTo: commentID) {
+            error = reason
+        }
         // The store's answer now, as in `chooseAction`: the row still
         // queued (offline), or the thread the posted tap updated — the
         // drain marks the asking comment in the transaction that removes

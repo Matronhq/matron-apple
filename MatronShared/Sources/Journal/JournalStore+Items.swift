@@ -796,6 +796,25 @@ extension JournalStore {
             return db.changesCount
         }
     }
+    /// Puts one refused row back in the drain (Retry on a refused create).
+    public func itemOutboxRelease(localID: String) throws {
+        try metrics.measureWrite("itemOutboxRelease", on: db) { db in
+            try db.execute(sql: "UPDATE item_outbox SET rejected_at = NULL, last_error = NULL WHERE local_id = ? AND rejected_at IS NOT NULL",
+                           arguments: [localID])
+        }
+    }
+    /// The items with an answer tap on their own buttons waiting in the
+    /// outbox (a `comment` row with an `action`, no `replyTo`, not
+    /// refused), as the outbox changes. The For you list hides those rows:
+    /// the tap is the user's answer, on its way, including after the app
+    /// was closed and opened again.
+    public func itemOutboxQueuedTapItemIDsStream() -> AsyncStream<Set<String>> {
+        Self.stream(ValueObservation.measuredTrackingConstantRegion("itemOutboxQueuedTapItemIDsStream", in: metrics) { db -> Set<String> in
+            let rows = try ItemOutboxRecord.filter(Column("op") == "comment" && Column("rejected_at") == nil && Column("item_id") != nil)
+                .fetchAll(db)
+            return Set(rows.filter { $0.commentAction != nil && $0.commentReplyTo == nil }.compactMap(\.itemID))
+        }, in: db)
+    }
     public func itemOutboxRecord(localID: String) throws -> ItemOutboxRecord? {
         try db.read { db in try ItemOutboxRecord.fetchOne(db, key: localID) }
     }

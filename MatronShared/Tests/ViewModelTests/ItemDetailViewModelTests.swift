@@ -55,6 +55,12 @@ final class ItemDetailViewModelTests: XCTestCase {
             onEnqueue?(localID)
             if holdEnqueue { holdEnqueue = false; await withCheckedContinuation { enqueueGate = $0 } }
         }
+        /// What `sendTap` answers, after recording the tap as an enqueue.
+        var tapOutcome: ItemTapOutcome = .queued
+        func sendTap(itemID: String, localID: String, label: String, replyTo: String?) async -> ItemTapOutcome {
+            await enqueueComment(itemID: itemID, localID: localID, body: label, attachments: [], action: label, replyTo: replyTo)
+            return tapOutcome
+        }
         /// Queued-only: records the row like `enqueueComment` but, like the
         /// real `ItemsSync`, never waits on delivery (the enqueue gate
         /// models a drain in flight, which this must not block on).
@@ -1117,6 +1123,19 @@ final class ItemDetailViewModelTests: XCTestCase {
         XCTAssertEqual(sync.actions, ["Go"])
         XCTAssertEqual(sync.comments.first?.0, "it_1")
         XCTAssertEqual(vm.draft, "half-written", "a tap never touches the reply being typed")
+    }
+
+    /// An approval that could not be sent (no connection) is not queued:
+    /// the reason is shown, and the button is free to be tapped again.
+    func testATapThatWasNotSentShowsWhyAndFreesTheButton() async throws {
+        let sync = Sync(); let store = Store()
+        sync.tapOutcome = .notSent(ItemsSync.approvalOfflineReason)
+        let vm = try await startedWithItem(question(), sync: sync, store: store)
+        await vm.chooseAction("Go")
+        XCTAssertEqual(vm.error, ItemsSync.approvalOfflineReason)
+        XCTAssertNil(vm.selectedAction, "nothing is on its way")
+        await vm.chooseAction("Go")
+        XCTAssertEqual(sync.actions, ["Go", "Go"], "it can be tapped again")
     }
 
     /// A tap the journal refused stays in the outbox, shown as not sent,

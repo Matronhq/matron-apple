@@ -280,11 +280,16 @@ final class MultiSelectAnswersTests: XCTestCase {
         XCTAssertEqual(thread.first { $0.id == "ic_srv" }?.selected, ["Docs", "Billing"])
     }
 
-    func testAnAnswerWhoseLabelsWereWithdrawnIsResentAsATypedReply() async throws {
+    /// Labels the question no longer offers: the answer is kept as not
+    /// sent, with the reason. It is NOT sent again as a typed reply: words
+    /// ticked under one question must not arrive as the answer to another.
+    func testAnAnswerWhoseLabelsWereWithdrawnIsKeptAsNotSent() async throws {
         let api = AnsweringAPI(); api.refuseLabels = true
         let (sync, store) = try await makeSync(api)
         await sync.enqueueSelection(itemID: "it_1", localID: "L1", selected: ["Docs"], body: "Docs", replyTo: nil)
-        try await waitUntil { (try? store.itemOutboxPending().isEmpty) == true && !api.typed.isEmpty }
-        XCTAssertEqual(api.typed, ["Docs"], "the user's words still go")
+        try await waitUntil { (try? store.itemOutboxRows(itemID: "it_1").first?.isRejected) == true }
+        XCTAssertEqual(api.answers.count, 1)
+        XCTAssertTrue(api.typed.isEmpty, "the labels are never re-sent as plain text")
+        XCTAssertEqual(try store.itemOutboxRows(itemID: "it_1").first?.lastError, ItemsSync.questionChangedOnArrivalReason)
     }
 }
