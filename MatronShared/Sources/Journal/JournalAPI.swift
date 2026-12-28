@@ -444,10 +444,15 @@ public actor JournalAPI {
     /// account is locked (HTTP 423 `account_locked`), with what the answer
     /// says about it.
     private let accountLocks: (@Sendable (AccountLock) -> Void)?
+    /// Where the last good answer to a few list requests is kept, for
+    /// showing with no connection. nil keeps nothing.
+    let lastGoodCache: LastGoodResponseCache?
 
     public init(serverURL: URL, urlSession: URLSession = .shared, token: String? = nil,
                 authResponses: (@Sendable (Int) -> Void)? = nil,
-                accountLocks: (@Sendable (AccountLock) -> Void)? = nil) {
+                accountLocks: (@Sendable (AccountLock) -> Void)? = nil,
+                lastGood: LastGoodResponseCache? = nil) {
+        self.lastGoodCache = lastGood
         self.serverURL = serverURL
         self.urlSession = urlSession
         self.token = token
@@ -814,7 +819,17 @@ public actor JournalAPI {
     /// mutations; roster changes are not journal events.
     public func devices() async throws -> [DeviceDTO] {
         let obj = try await request(path: "/devices")
-        return (obj["devices"] as? [[String: Any]] ?? []).compactMap { d -> DeviceDTO? in
+        rememberLastGood(obj, as: .devices)
+        return Self.decodeDevices(obj)
+    }
+
+    /// The device list as it was last fetched, for showing offline.
+    public func lastGoodDevices() -> LastGood<[DeviceDTO]>? {
+        lastGood(.devices) { Self.decodeDevices($0) }
+    }
+
+    static func decodeDevices(_ obj: [String: Any]) -> [DeviceDTO] {
+        (obj["devices"] as? [[String: Any]] ?? []).compactMap { d -> DeviceDTO? in
             guard let id = (d["device_id"] as? NSNumber)?.int64Value else { return nil }
             return DeviceDTO(
                 id: id,

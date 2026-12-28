@@ -145,6 +145,20 @@ final class MacAppDependenciesTests: XCTestCase {
                        "fresh-login wipe must delete the previous account's cached media")
     }
 
+    /// The same for the lists kept for showing with no connection.
+    func test_wipeLocalDataForFreshLogin_removesKeptLists() async throws {
+        deps = AppDependencies()
+        let cache = LastGoodResponseCache(
+            directory: LastGoodResponseCache.directory(forAccount: "ghost-\(UUID().uuidString)"))
+        cache.save(Data("{}".utf8), for: .memories)
+        XCTAssertNotNil(cache.entry(for: .memories))
+
+        await deps.wipeLocalDataForFreshLogin()
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: LastGoodResponseCache.rootDirectory.path),
+                       "fresh-login wipe must delete the previous account's kept lists")
+    }
+
     /// Mac mirror of the iOS `test_awaitPendingTeardown_waitsForSignOutSearchWipe`.
     /// bugbot "Teardown await drops newer job". Suspension-race determinism
     /// isn't reachable without a teardown gate seam — see the task report.

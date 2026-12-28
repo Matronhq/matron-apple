@@ -10,6 +10,11 @@ private final class FakePinsAPI: PinsProviding, @unchecked Sendable {
     private var _calls: [String] = []
     private var _error: Error?
     private var _getError: Error?
+    private var _kept: LastGood<ConvoPinList>?
+
+    /// The copy kept from the last good answer.
+    var kept: LastGood<ConvoPinList>? { get { lock.withLock { _kept } } set { lock.withLock { _kept = newValue } } }
+    func lastGoodPins() async -> LastGood<ConvoPinList>? { kept }
 
     init(_ pins: [ConvoPin] = []) { _pins = pins }
 
@@ -270,6 +275,38 @@ final class PinsStoreTests: XCTestCase {
         api.pinsNow = [pin("new", "New")]
         await store.refresh()
         XCTAssertEqual(store.pins.map(\.convoID), ["new"])
+        store.stop()
+    }
+
+    // MARK: The copy kept from the last good answer
+
+    /// With no connection the journal never answers: the pins as they were
+    /// last fetched show instead of none.
+    func testKeptPinsShowUntilTheJournalAnswers() async {
+        let api = FakePinsAPI([pin("b", "Fresh")])
+        api.kept = LastGood(value: ConvoPinList(pins: [pin("a", "Kept")], limit: 3), savedAt: Date())
+        let store = makeStore(api)
+        store.start()
+        await eventually("kept pins") { !store.pins.isEmpty }
+        XCTAssertEqual(store.pins.map(\.label), ["Kept"])
+        XCTAssertEqual(store.limit, 3)
+        XCTAssertNil(store.isSupported, "the journal has not answered yet")
+        states.continuation.yield(.running)
+        await eventually("live pins") { store.pins.map(\.label) == ["Fresh"] }
+        XCTAssertEqual(store.isSupported, true)
+        store.stop()
+    }
+
+    /// A live frame that landed first is newer than anything on disk.
+    func testKeptPinsNeverReplaceALiveAnswer() async {
+        let api = FakePinsAPI()
+        api.kept = LastGood(value: ConvoPinList(pins: [pin("a", "Kept")]), savedAt: Date())
+        let store = makeStore(api)
+        store.start()
+        frames.continuation.yield([pin("b", "Live")])
+        await eventually("live frame") { store.pins.map(\.label) == ["Live"] }
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(store.pins.map(\.label), ["Live"])
         store.stop()
     }
 }

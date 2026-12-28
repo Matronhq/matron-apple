@@ -14,6 +14,11 @@ private final class FakeRoutinesAPI: RoutinesProviding, @unchecked Sendable {
     private var _creates: [(name: String, draft: RoutineDraft)] = []
     private var _updates: [(id: String, draft: RoutineDraft)] = []
     private var _runs: [String] = []
+    private var _kept: LastGood<[Routine]>?
+
+    /// The copy kept from the last good load.
+    var kept: LastGood<[Routine]>? { get { lock.withLock { _kept } } set { lock.withLock { _kept = newValue } } }
+    func lastGoodRoutines() async -> LastGood<[Routine]>? { kept }
 
     var stored: [Routine] { get { lock.withLock { _stored } } set { lock.withLock { _stored = newValue } } }
     var listCalls: Int { lock.withLock { _listCalls } }
@@ -216,5 +221,25 @@ final class RoutinesViewModelTests: XCTestCase {
         let error = await vm.delete(id: "rt_weekly")
         XCTAssertNil(error)
         XCTAssertEqual(vm.routines?.count, 0)
+    }
+
+    // MARK: The copy kept from the last good load
+
+    func testWithNoConnectionTheKeptCopyIsShownWithItsAge() async {
+        let savedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        api.kept = LastGood(value: [routine("weekly"), routine("daily")], savedAt: savedAt)
+        api.listError = RoutinesError.other("offline")
+        await vm.load()
+        XCTAssertEqual(vm.routines?.map(\.name), ["daily", "weekly"])
+        XCTAssertEqual(vm.isSupported, true)
+        XCTAssertEqual(vm.staleSince, savedAt)
+    }
+
+    func testALiveAnswerReplacesTheKeptCopyAndIsNotStale() async {
+        api.kept = LastGood(value: [routine("old")], savedAt: Date(timeIntervalSince1970: 1_800_000_000))
+        api.stored = [routine("new")]
+        await vm.load()
+        XCTAssertEqual(vm.routines?.map(\.name), ["new"])
+        XCTAssertNil(vm.staleSince)
     }
 }

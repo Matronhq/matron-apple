@@ -164,6 +164,8 @@ extension ConvoPinError: LocalizedError {
 /// whole list as stored. A protocol so `PinsStore` tests fake it.
 public protocol PinsProviding: Sendable {
     func pins() async throws -> ConvoPinList
+    /// The list as it was last fetched, for showing with no connection.
+    func lastGoodPins() async -> LastGood<ConvoPinList>?
     /// Pins `convoID` (a new pin needs `label`; it goes last) or renames it.
     func setPin(_ convoID: String, label: String?, emoji: String?) async throws -> ConvoPinList
     func reorderPins(_ order: [String]) async throws -> ConvoPinList
@@ -174,9 +176,17 @@ public protocol PinsProviding: Sendable {
     func dismissPinSuccessor(_ convoID: String, successorID: String) async throws -> ConvoPinList
 }
 
+public extension PinsProviding {
+    func lastGoodPins() async -> LastGood<ConvoPinList>? { nil }
+}
+
 extension JournalAPI: PinsProviding {
     public func pins() async throws -> ConvoPinList {
         try await pinsRequest(path: "/pins")
+    }
+
+    public func lastGoodPins() async -> LastGood<ConvoPinList>? {
+        lastGood(.pins) { ConvoPinList.decode($0) }
     }
 
     public func setPin(_ convoID: String, label: String?, emoji: String?) async throws -> ConvoPinList {
@@ -218,6 +228,8 @@ extension JournalAPI: PinsProviding {
             guard let obj, let list = ConvoPinList.decode(obj) else {
                 throw JournalAPIError.transport("malformed /pins response")
             }
+            // Every answer is the whole list, a write's included.
+            rememberLastGood(obj, as: .pins)
             return list
         case 409:
             if obj?["detail"] as? String == "already_pinned" { throw ConvoPinError.alreadyPinned }

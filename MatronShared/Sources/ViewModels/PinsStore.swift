@@ -93,6 +93,17 @@ public final class PinsStore {
 
     public func start() {
         guard updatesTask == nil else { return }
+        // Until the journal answers, show the pins as they were last
+        // fetched. Any newer answer (a live frame, a read) bumps `epoch`
+        // and wins.
+        let startEpoch = epoch
+        let api = self.api
+        Task { [weak self] in
+            guard let kept = await api.lastGoodPins(), let self else { return }
+            guard self.epoch == startEpoch, self.updatesTask != nil, self.isSupported == nil else { return }
+            self.limit = kept.value.limit
+            if self.pins != kept.value.pins { self.pins = kept.value.pins }
+        }
         let stream = updates()
         updatesTask = Task { [weak self] in
             for await pins in stream {

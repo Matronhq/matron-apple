@@ -30,6 +30,7 @@ public struct GlobalSearchView: View {
     public static let emptyTitle = "Search everything"
     public static let emptyHint = "Conversations, items, missions, projects, memories and messages. Type a number to go straight to it."
     public static let failedMessage = "Search is unavailable right now."
+    public static let offlineMessage = "Search needs a connection. Try again when you're back online."
 
     public var body: some View {
         VStack(spacing: 0) {
@@ -149,6 +150,8 @@ public struct GlobalSearchView: View {
         switch page.status {
         case .failed:
             Section { Text(Self.failedMessage).foregroundStyle(.matronSecondary) }
+        case .offline:
+            Section { Text(Self.offlineMessage).foregroundStyle(.matronSecondary) }
         case .searching:
             Section {
                 HStack(spacing: 8) {

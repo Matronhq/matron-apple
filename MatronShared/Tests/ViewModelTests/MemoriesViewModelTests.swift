@@ -13,6 +13,11 @@ private final class FakeMemoriesAPI: MemoriesProviding, @unchecked Sendable {
     private var _listError: Error?
     private var _saveError: Error?
     private var _deleteError: Error?
+    private var _kept: LastGood<[Memory]>?
+
+    /// The copy kept from the last good load.
+    var kept: LastGood<[Memory]>? { get { lock.withLock { _kept } } set { lock.withLock { _kept = newValue } } }
+    func lastGoodMemories() async -> LastGood<[Memory]>? { kept }
 
     var stored: [Memory] { get { lock.withLock { _stored } } set { lock.withLock { _stored = newValue } } }
     var listCalls: Int { lock.withLock { _listCalls } }
@@ -316,5 +321,49 @@ final class MemoriesViewModelTests: XCTestCase {
         await vm.load()
         XCTAssertEqual(vm.scopeNames(.repo), ["Infra", "web-app"])
         XCTAssertEqual(vm.scopeNames(.box), ["box-a", "box-b"])
+    }
+
+    // MARK: The copy kept from the last good load
+
+    func testWithNoConnectionTheKeptCopyIsShownWithItsAge() async {
+        let savedAt = Date(timeIntervalSince1970: 1_800_000_000)
+        api.kept = LastGood(value: [memory("zeta"), memory("alpha")], savedAt: savedAt)
+        api.listError = MemoriesError.other("offline")
+        await vm.load()
+        XCTAssertEqual(vm.memories?.map(\.name), ["alpha", "zeta"])
+        XCTAssertEqual(vm.isSupported, true)
+        XCTAssertEqual(vm.staleSince, savedAt)
+    }
+
+    func testALiveAnswerReplacesTheKeptCopyAndIsNotStale() async {
+        api.kept = LastGood(value: [memory("old")], savedAt: Date(timeIntervalSince1970: 1_800_000_000))
+        api.stored = [memory("new")]
+        await vm.load()
+        XCTAssertEqual(vm.memories?.map(\.name), ["new"])
+        XCTAssertNil(vm.staleSince)
+    }
+
+    /// A list loaded this session and then cut off is stale from when it
+    /// loaded, not from the older copy on disk.
+    func testAFailedRefreshOfALiveListIsStaleSinceThatLoad() async throws {
+        api.kept = LastGood(value: [memory("old")], savedAt: Date(timeIntervalSince1970: 1_800_000_000))
+        api.stored = [memory("new")]
+        let before = Date()
+        await vm.load()
+        api.listError = MemoriesError.other("offline")
+        await vm.load()
+        XCTAssertEqual(vm.memories?.map(\.name), ["new"])
+        XCTAssertGreaterThanOrEqual(try XCTUnwrap(vm.staleSince), before)
+        api.listError = nil
+        await vm.load()
+        XCTAssertNil(vm.staleSince, "back online: nothing to say")
+    }
+
+    func testWithNothingKeptAFailedFirstLoadIsJustAnError() async {
+        api.listError = MemoriesError.other("offline")
+        await vm.load()
+        XCTAssertNil(vm.memories)
+        XCTAssertNil(vm.staleSince)
+        XCTAssertEqual(vm.loadError, "offline")
     }
 }

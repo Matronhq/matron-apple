@@ -88,6 +88,9 @@ final class AppDependencies {
     /// Each account's on-disk media cache, kept so sign-out can close and
     /// wipe it.
     private var mediaCaches: [String: MediaDiskCache] = [:]
+    /// Each account's last good answers to a few list requests (shown with
+    /// no connection), kept so sign-out can close and wipe them.
+    private var lastGoodCaches: [String: LastGoodResponseCache] = [:]
     /// Per-room `TimelineService` cache, bounded LRU so a long session that
     /// visits many rooms doesn't accumulate one journal timeline handle per
     /// room forever. Mirrors the pre-journal `timelineCache` — see
@@ -199,12 +202,16 @@ final class AppDependencies {
         }
         if !live { revocation.cancel() }
         let accountLock = self.accountLock
+        let lastGood = lastGoodCaches[session.signInKey]
+            ?? LastGoodResponseCache(directory: LastGoodResponseCache.directory(forAccount: session.userID))
+        lastGoodCaches[session.signInKey] = lastGood
         let api = JournalAPI(serverURL: session.homeserverURL, token: session.accessToken,
                              authResponses: { [revocation, accountLock] status in
                                  revocation.noteResponse(status: status)
                                  if live { accountLock.note(status: status) }
                              },
-                             accountLocks: { [accountLock] lock in if live { accountLock.note(lock: lock) } })
+                             accountLocks: { [accountLock] lock in if live { accountLock.note(lock: lock) } },
+                             lastGood: lastGood)
         if live { LaunchTimeline.shared.beginStoreOpen() }
         // `store.pool` (off by default; `-store.pool YES`) opens the mirror
         // as a `DatabasePool`, so reads stop waiting behind sync writes.
@@ -553,6 +560,7 @@ final class AppDependencies {
         // so a fetch still in flight can't write the old account's image
         // back.
         let oldMediaCaches = Array(mediaCaches.values)
+        let oldLastGoodCaches = Array(lastGoodCaches.values)
         // Chain onto any previous teardown: `sign out A → re-login →
         // sign out B` overwrote `teardownTask` while A's endSync/wipe on
         // A's cores might still be running, and `awaitPendingTeardown()`
@@ -623,6 +631,8 @@ final class AppDependencies {
             // the small responses the API client fetched.
             for cache in oldMediaCaches { await cache.removeAll() }
             MediaDiskCache.removeAllOnDisk()
+            for cache in oldLastGoodCaches { cache.removeAll() }
+            LastGoodResponseCache.removeAllOnDisk()
             URLCache.shared.removeAllCachedResponses()
             // Same data-separation contract: agent device ids repeat across
             // journals, so the next account on this device must not inherit
@@ -638,6 +648,7 @@ final class AppDependencies {
         seenTrackers.removeAll()
         mediaServices.removeAll()
         mediaCaches.removeAll()
+        lastGoodCaches.removeAll()
         timelineCache = LRUCache(limit: AppDependencies.timelineCacheLimit)
         // The previous account's notifications stay in Notification Center
         // otherwise, previews and all.
@@ -729,6 +740,7 @@ final class AppDependencies {
         // cached media, and a fetch that finished after sign-out's purge
         // may have put a small response back in the shared URL cache.
         MediaDiskCache.removeAllOnDisk()
+        LastGoodResponseCache.removeAllOnDisk()
         URLCache.shared.removeAllCachedResponses()
         await Self.wipeSearch(search)
     }

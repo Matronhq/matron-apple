@@ -17,7 +17,8 @@ struct MacMemoriesColumn: View {
         MemoriesListView(
             model: .init(memories: viewModel.memories,
                          isSupported: viewModel.isSupported != false,
-                         isLoading: viewModel.isLoading, loadError: viewModel.loadError),
+                         isLoading: viewModel.isLoading, loadError: viewModel.loadError,
+                         staleNotice: viewModel.staleSince.map { LastGoodNotice.text(loadedAt: $0) }),
             selectedName: selection?.name,
             onSelect: { selection = .memory($0) },
             onNew: { selection = .new },

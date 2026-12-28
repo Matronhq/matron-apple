@@ -1,0 +1,152 @@
+import Foundation
+import CryptoKit
+
+/// The last good answer to a request, with when it was fetched.
+public struct LastGood<Value: Sendable>: Sendable {
+    public let value: Value
+    public let savedAt: Date
+
+    public init(value: Value, savedAt: Date) {
+        self.value = value
+        self.savedAt = savedAt
+    }
+}
+
+/// The screens that keep a last good answer. One file each.
+///
+/// Only lists the user can already read on the screen belong here. Nothing
+/// from sign-in, pairing, a secret-entry form or an approval is ever kept.
+public enum LastGoodKey: String, Sendable, CaseIterable {
+    case memories
+    case routines
+    case devices
+    case roster
+    case pins
+}
+
+/// A small on-disk copy of the last good answer to a few list requests, so
+/// a screen that is fetched over HTTP has something to show with no
+/// connection.
+///
+/// It holds the journal's own JSON, re-read through the same decoder as a
+/// live answer, so a build that reads a field differently reads the copy
+/// the same way. One directory per signed-in account, named by a hash,
+/// excluded from backups. Sign-out calls `removeAll()` on each live cache
+/// and `removeAllOnDisk()` for anything left by earlier launches.
+public final class LastGoodResponseCache: @unchecked Sendable {
+    private let directory: URL
+    private let now: @Sendable () -> Date
+    private let lock = NSLock()
+    /// Set by `removeAll()`: a request that was in flight at sign-out must
+    /// not write the previous account's list back to disk.
+    private var isClosed = false
+
+    public init(directory: URL, now: @escaping @Sendable () -> Date = { Date() }) {
+        self.directory = directory
+        self.now = now
+    }
+
+    /// Root of every account's copies, under the app's own folder in
+    /// Application Support (Caches can be emptied by the system at any
+    /// time, which is exactly when the copy is wanted).
+    public static var rootDirectory: URL {
+        #if DEBUG
+        // The Mac unit tests run inside the unsandboxed app, so without
+        // this a test that wipes the copies would wipe the developer's own.
+        if NSClassFromString("XCTestCase") != nil {
+            return FileManager.default.temporaryDirectory
+                .appendingPathComponent("matron-tests-\(ProcessInfo.processInfo.processIdentifier)", isDirectory: true)
+                .appendingPathComponent("LastGood", isDirectory: true)
+        }
+        #endif
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return support
+            .appendingPathComponent(Bundle.main.bundleIdentifier ?? "Matron", isDirectory: true)
+            .appendingPathComponent("LastGood", isDirectory: true)
+    }
+
+    /// The directory for one account. Named by a hash so the account id
+    /// does not appear in the file system.
+    public static func directory(forAccount accountID: String) -> URL {
+        let digest = SHA256.hash(data: Data(accountID.utf8))
+        let name = digest.map { String(format: "%02x", $0) }.joined()
+        return rootDirectory.appendingPathComponent(name, isDirectory: true)
+    }
+
+    /// Deletes every account's copies.
+    public static func removeAllOnDisk() {
+        try? FileManager.default.removeItem(at: rootDirectory)
+    }
+
+    /// Keeps `data` as the last good answer for `key`.
+    public func save(_ data: Data, for key: LastGoodKey) {
+        lock.lock(); defer { lock.unlock() }
+        guard !isClosed else { return }
+        let fileManager = FileManager.default
+        do {
+            if !fileManager.fileExists(atPath: directory.path) {
+                try fileManager.createDirectory(at: directory, withIntermediateDirectories: true)
+                var values = URLResourceValues()
+                values.isExcludedFromBackup = true
+                var url = directory
+                try? url.setResourceValues(values)
+            }
+            let url = fileURL(for: key)
+            try data.write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+            try? fileManager.setAttributes([.modificationDate: now()], ofItemAtPath: url.path)
+        } catch {
+            // No copy this time; the next good answer tries again.
+        }
+    }
+
+    /// The last good answer for `key` and when it was saved, or nil.
+    public func entry(for key: LastGoodKey) -> (data: Data, savedAt: Date)? {
+        lock.lock(); defer { lock.unlock() }
+        guard !isClosed else { return nil }
+        let url = fileURL(for: key)
+        guard let data = try? Data(contentsOf: url),
+              let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+              let saved = attributes[.modificationDate] as? Date
+        else { return nil }
+        return (data, saved)
+    }
+
+    /// Forgets the answer for `key` (the journal said the list is gone).
+    public func remove(_ key: LastGoodKey) {
+        lock.lock(); defer { lock.unlock() }
+        try? FileManager.default.removeItem(at: fileURL(for: key))
+    }
+
+    /// Deletes this account's copies and refuses later writes.
+    public func removeAll() {
+        lock.lock(); defer { lock.unlock() }
+        isClosed = true
+        try? FileManager.default.removeItem(at: directory)
+    }
+
+    private func fileURL(for key: LastGoodKey) -> URL {
+        directory.appendingPathComponent(key.rawValue + ".json", isDirectory: false)
+    }
+}
+
+extension JournalAPI {
+    /// Keeps a good answer for later. A no-op without a cache (the share
+    /// extension, one-off clients).
+    func rememberLastGood(_ obj: [String: Any], as key: LastGoodKey) {
+        guard let lastGoodCache, JSONSerialization.isValidJSONObject(obj),
+              let data = try? JSONSerialization.data(withJSONObject: obj)
+        else { return }
+        lastGoodCache.save(data, for: key)
+    }
+
+    /// The last good answer for `key`, read through the live decoder. A
+    /// copy the decoder no longer accepts reads as none.
+    func lastGood<Value: Sendable>(_ key: LastGoodKey,
+                                   decode: ([String: Any]) throws -> Value?) -> LastGood<Value>? {
+        guard let entry = lastGoodCache?.entry(for: key),
+              let obj = (try? JSONSerialization.jsonObject(with: entry.data)) as? [String: Any],
+              let value = try? decode(obj)
+        else { return nil }
+        return LastGood(value: value, savedAt: entry.savedAt)
+    }
+}

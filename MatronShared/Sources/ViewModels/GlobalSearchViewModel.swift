@@ -37,6 +37,8 @@ public final class GlobalSearchViewModel {
         let query: String
         let results: GlobalSearchResults
         let failed: Bool
+        /// The failure was the journal not being reached at all.
+        var offline = false
     }
     private var answer: Answer? = nil
 
@@ -117,13 +119,22 @@ public final class GlobalSearchViewModel {
                 outcome = Answer(query: text, results: try await searcher.searchAll(text, limit: Self.resultLimit),
                                  failed: false)
             } catch {
-                outcome = Answer(query: text, results: GlobalSearchResults(results: [], chats: []), failed: true)
+                outcome = Answer(query: text, results: GlobalSearchResults(results: [], chats: []), failed: true,
+                                 offline: Self.isOffline(error))
             }
             // A newer run owns the page now; a cancelled one (the page went
             // away) did not really fail.
             if run == generation, !Task.isCancelled { answer = outcome }
         }
         _ = await numberLookedUp
+    }
+
+    /// Whether a search failed because the journal could not be reached,
+    /// as opposed to answering with a refusal.
+    nonisolated static func isOffline(_ error: Error) -> Bool {
+        if error is URLError { return true }
+        if case .transport = error as? JournalAPIError { return true }
+        return false
     }
 
     private nonisolated static func lookUp(_ number: GoToNumberViewModel) async {
@@ -147,7 +158,7 @@ public final class GlobalSearchViewModel {
         let current = answer?.query == text ? answer : nil
         let status: GlobalSearchPage.Status
         if let current {
-            status = current.failed ? .failed : .done
+            status = current.failed ? (current.offline ? .offline : .failed) : .done
         } else {
             status = .searching
         }

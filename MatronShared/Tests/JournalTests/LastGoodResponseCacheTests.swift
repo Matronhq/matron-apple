@@ -1,0 +1,159 @@
+import XCTest
+import MatronModels
+@testable import MatronJournal
+
+final class LastGoodResponseCacheTests: XCTestCase {
+    private var directory: URL!
+
+    override func setUp() {
+        super.setUp()
+        directory = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LastGoodResponseCacheTests-\(UUID().uuidString)", isDirectory: true)
+    }
+
+    override func tearDown() {
+        try? FileManager.default.removeItem(at: directory)
+        super.tearDown()
+    }
+
+    private let savedAt = Date(timeIntervalSince1970: 1_800_000_000)
+
+    private func makeCache() -> LastGoodResponseCache {
+        let savedAt = savedAt
+        return LastGoodResponseCache(directory: directory, now: { savedAt })
+    }
+
+    /// Same stub as `MemoriesAPITests` (`ItemsStubURLProtocol`).
+    private func makeStubbedAPI(status: Int, body: [String: Any],
+                                cache: LastGoodResponseCache?) -> JournalAPI {
+        ItemsStubURLProtocol.status = status
+        ItemsStubURLProtocol.body = try! JSONSerialization.data(withJSONObject: body)
+        ItemsStubURLProtocol.lastRequest = nil
+        ItemsStubURLProtocol.lastBody = nil
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [ItemsStubURLProtocol.self]
+        return JournalAPI(serverURL: URL(string: "https://chat.example.com")!,
+                          urlSession: URLSession(configuration: config), token: "t", lastGood: cache)
+    }
+
+    func testSavedAnswerReadsBackAcrossInstancesWithWhenItWasSaved() throws {
+        makeCache().save(Data("{}".utf8), for: .memories)
+        let entry = try XCTUnwrap(makeCache().entry(for: .memories))
+        XCTAssertEqual(entry.data, Data("{}".utf8))
+        XCTAssertEqual(entry.savedAt.timeIntervalSince1970, savedAt.timeIntervalSince1970, accuracy: 1)
+        XCTAssertNil(makeCache().entry(for: .routines))
+    }
+
+    func testANewerAnswerReplacesTheOlderOne() throws {
+        let cache = makeCache()
+        cache.save(Data("old".utf8), for: .pins)
+        cache.save(Data("new".utf8), for: .pins)
+        XCTAssertEqual(cache.entry(for: .pins)?.data, Data("new".utf8))
+    }
+
+    func testRemoveAllDeletesFilesAndStopsLaterWrites() {
+        let cache = makeCache()
+        cache.save(Data("{}".utf8), for: .memories)
+        cache.removeAll()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        // A request that was in flight at sign-out answers afterwards.
+        cache.save(Data("{}".utf8), for: .memories)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+        XCTAssertNil(cache.entry(for: .memories))
+        XCTAssertNil(makeCache().entry(for: .memories))
+    }
+
+    func testDirectoryIsExcludedFromBackup() throws {
+        makeCache().save(Data("{}".utf8), for: .memories)
+        let values = try directory.resourceValues(forKeys: [.isExcludedFromBackupKey])
+        XCTAssertEqual(values.isExcludedFromBackup, true)
+    }
+
+    func testTestRunsUseAThrowawayRoot() {
+        XCTAssertTrue(LastGoodResponseCache.rootDirectory.path
+            .hasPrefix(FileManager.default.temporaryDirectory.path))
+    }
+
+    func testAccountDirectoryDoesNotContainTheAccountID() {
+        let url = LastGoodResponseCache.directory(forAccount: "alice")
+        XCTAssertFalse(url.path.contains("alice"))
+        XCTAssertNotEqual(url, LastGoodResponseCache.directory(forAccount: "bob"))
+    }
+
+    func testRemoveAllOnDiskDeletesEveryAccount() {
+        let cache = LastGoodResponseCache(directory: LastGoodResponseCache.directory(forAccount: "alice"))
+        cache.save(Data("{}".utf8), for: .memories)
+        XCTAssertNotNil(cache.entry(for: .memories))
+        LastGoodResponseCache.removeAllOnDisk()
+        XCTAssertNil(cache.entry(for: .memories))
+    }
+
+    // MARK: Through the API client
+
+    func testAGoodMemoriesListIsKeptAndReadBackThroughTheDecoder() async throws {
+        let api = makeStubbedAPI(status: 200, body: ["memories": [MemoryModelTests.memoryJSON]], cache: makeCache())
+        let live = try await api.listMemories()
+        // A later launch with no connection: a new client over the same files.
+        let offline = makeStubbedAPI(status: 500, body: [:], cache: makeCache())
+        let kept = await offline.lastGoodMemories()
+        XCTAssertEqual(kept?.value, live)
+        XCTAssertEqual(try XCTUnwrap(kept).savedAt.timeIntervalSince1970, savedAt.timeIntervalSince1970, accuracy: 1)
+    }
+
+    func testAFailedListLeavesTheKeptCopyAlone() async throws {
+        let cache = makeCache()
+        let api = makeStubbedAPI(status: 200, body: ["memories": [MemoryModelTests.memoryJSON]], cache: cache)
+        _ = try await api.listMemories()
+        let failing = makeStubbedAPI(status: 500, body: ["error": "boom"], cache: cache)
+        do {
+            _ = try await failing.listMemories()
+            XCTFail("expected a throw")
+        } catch {}
+        let kept = await failing.lastGoodMemories()
+        XCTAssertEqual(kept?.value.count, 1)
+    }
+
+    func testAMalformedAnswerIsNotKept() async {
+        let api = makeStubbedAPI(status: 200, body: ["nonsense": true], cache: makeCache())
+        do {
+            _ = try await api.listMemories()
+            XCTFail("expected a throw")
+        } catch {}
+        let kept = await api.lastGoodMemories()
+        XCTAssertNil(kept)
+    }
+
+    func testWithoutACacheNothingIsKept() async throws {
+        let api = makeStubbedAPI(status: 200, body: ["memories": [MemoryModelTests.memoryJSON]], cache: nil)
+        _ = try await api.listMemories()
+        let kept = await api.lastGoodMemories()
+        XCTAssertNil(kept)
+    }
+
+    func testDevicesAndRosterAreKept() async throws {
+        let cache = makeCache()
+        let devices = makeStubbedAPI(status: 200, body: ["devices": [
+            ["device_id": 7, "kind": "agent", "name": "box-a", "connected": true],
+        ]], cache: cache)
+        let live = try await devices.devices()
+        let keptDevices = await devices.lastGoodDevices()
+        XCTAssertEqual(keptDevices?.value, live)
+        XCTAssertEqual(keptDevices?.value.first?.name, "box-a")
+
+        let roster = makeStubbedAPI(status: 200, body: ["conversations": [], "agents": [
+            ["device_id": 7, "wakeable": true],
+        ]], cache: cache)
+        _ = try await roster.roster()
+        let keptRoster = await roster.lastGoodRoster()
+        XCTAssertEqual(keptRoster?.value.wakeableBoxes, [7])
+    }
+
+    /// Every `/pins` answer is the whole list, so a write's answer is the
+    /// copy to keep too.
+    func testAPinWriteKeepsTheListItAnswered() async throws {
+        let api = makeStubbedAPI(status: 200, body: ["pins": [], "limit": 5], cache: makeCache())
+        let answered = try await api.unpin("c1")
+        let kept = await api.lastGoodPins()
+        XCTAssertEqual(kept?.value, answered)
+    }
+}

@@ -199,6 +199,8 @@ public struct GlobalSearchPage: Equatable, Sendable {
         case empty
         case searching
         case failed
+        /// The journal could not be reached. Search needs a connection.
+        case offline
         /// The answer for the text in the field is in.
         case done
     }

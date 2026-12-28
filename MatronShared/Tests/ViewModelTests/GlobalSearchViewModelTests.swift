@@ -14,9 +14,13 @@ private actor ScriptedGlobalSearch: GlobalSearching {
 
     func answer(_ query: String, _ results: GlobalSearchResults) { answers[query] = results }
     func fail(_ query: String) { failing.insert(query) }
+    private var unreachable: Set<String> = []
+    /// The journal cannot be reached for `query` (no connection).
+    func failOffline(_ query: String) { unreachable.insert(query) }
 
     func searchAll(_ query: String, limit: Int) async throws -> GlobalSearchResults {
         queries.append(query)
+        if unreachable.contains(query) { throw JournalAPIError.transport("offline") }
         if failing.contains(query) { throw Unavailable() }
         return answers[query] ?? GlobalSearchResults(results: [], chats: [])
     }
@@ -194,5 +198,18 @@ final class GlobalSearchViewModelTests: XCTestCase {
         let chats = (1...12).map { chat("c\($0)", "Deploy \($0)") }
         XCTAssertEqual(GlobalSearchViewModel.matchingConversations(chats, query: "deploy").count,
                        GlobalSearchViewModel.conversationLimit)
+    }
+
+    /// Search asks the journal, so with no connection it says so rather
+    /// than "nothing matches".
+    func test_aSearchWithNoConnection_saysItNeedsOne() async {
+        let search = ScriptedGlobalSearch()
+        await search.failOffline("proxy")
+        let vm = makeVM(search)
+
+        vm.query = "proxy"
+        await vm.search()
+        XCTAssertEqual(vm.page.status, .offline)
+        XCTAssertFalse(vm.page.isEmptyResult)
     }
 }
