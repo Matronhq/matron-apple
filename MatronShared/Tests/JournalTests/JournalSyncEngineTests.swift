@@ -1391,6 +1391,130 @@ class JournalSyncEngineTests: XCTestCase {
         await engine.endSync()
     }
 
+    /// A re-sync must never leave the app empty: after `snapshot_required`
+    /// the old mirror stays readable for as long as the new snapshot cannot
+    /// be fetched, the engine keeps retrying at the reconnect pace without
+    /// saying hello on the stale cursor, and once a fetch succeeds the new
+    /// mirror replaces the old one. Unsent text and tracker writes, and the
+    /// tracker cache, are still there afterwards.
+    func testSnapshotRequiredKeepsTheOldMirrorUntilTheNewSnapshotArrives() async throws {
+        SnapshotRequiredStubURLProtocol.reset()
+        defer { SnapshotRequiredStubURLProtocol.reset() }
+        SnapshotRequiredStubURLProtocol.snapshotBody = #"""
+            {"conversations":[{"id":"c9","title":"fresh","session_state":"running","last_seq":400,"unread_count":0,"snippet":"s","created_at":0}],"seq":400}
+            """#
+        SnapshotRequiredStubURLProtocol.failRequests = true
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SnapshotRequiredStubURLProtocol.self]
+        let api = JournalAPI(serverURL: URL(string: "https://x")!,
+                             urlSession: URLSession(configuration: config))
+
+        let store = try makeStore()
+        try store.applyColdSnapshot([ConvoSummaryDTO(id: "c1", title: "old", sessionState: "running",
+                                                     lastSeq: 0, snippet: "", createdAt: 0)], headSeq: 0)
+        for seq: Int64 in 1...5 {
+            _ = try store.applyJournal(JournalEvent(
+                seq: seq, convoID: "c1", ts: Date(), sender: "agent:a", type: "text",
+                payloadData: Data(#"{"body":"m\#(seq)"}"#.utf8)))
+        }
+        try store.outboxInsert(localID: "L1", convoID: "c1", body: "unsent")
+        try store.upsertItems([TrackerItem(id: "it_1", num: 1, kind: .task, awaiting: .agent, title: "T",
+                                           originConvoID: "c1")])
+        try store.itemOutboxInsert(ItemOutboxRecord(localID: "I1", itemID: "it_1", op: "comment",
+                                                    payloadJSON: "{}", createdAt: 1, attempts: 0, lastError: nil))
+
+        let socket1 = FakeWebSocketConnection()
+        socket1.serve(helloOK(500))
+        socket1.serve(#"{"kind":"control","op":"snapshot_required"}"#)
+        let socket2 = FakeWebSocketConnection()
+        socket2.serve(helloOK(400))
+        let connector = FakeConnector([socket1, socket2])
+        let engine = JournalSyncEngine(api: api, store: store, connector: connector,
+                                       token: "t", ownSender: "user:alice", search: nil,
+                                       backoffBaseSeconds: 0.001)
+        await engine.beginSync()
+
+        // Several failed fetches: the connect's own summary refresh is one,
+        // every later one is a rebuild attempt.
+        for _ in 0..<500 where SnapshotRequiredStubURLProtocol.failedCount < 6 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThanOrEqual(SnapshotRequiredStubURLProtocol.failedCount, 6,
+                                    "the rebuild must keep retrying while the fetch fails")
+        XCTAssertEqual(try store.conversations().map(\.id), ["c1"], "the old conversations must stay readable")
+        XCTAssertEqual(try store.events(convoID: "c1").count, 5, "the old messages must stay readable")
+        XCTAssertEqual(store.cursor, 5)
+        XCTAssertEqual(connector.connectCount, 1, "no hello on the stale cursor while a rebuild is owed")
+
+        SnapshotRequiredStubURLProtocol.failRequests = false
+        for _ in 0..<500 where store.cursor != 400 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.cursor, 400)
+        XCTAssertEqual(try store.conversations().map(\.id), ["c9"])
+        XCTAssertTrue(try store.events(convoID: "c1").isEmpty)
+        XCTAssertEqual(try store.outboxRows(convoID: "c1").map(\.localID), ["L1"], "unsent text must survive")
+        XCTAssertEqual(try store.itemOutboxPending().map(\.localID), ["I1"], "unsent tracker writes must survive")
+        XCTAssertEqual(try store.items(scope: .all).map(\.id), ["it_1"],
+                       "the tracker cache is not part of the snapshot and must not be emptied by it")
+
+        for _ in 0..<500 where connector.connectCount < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let hello = try XCTUnwrap(socket2.sent.first.flatMap {
+            (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any]
+        })
+        XCTAssertEqual(hello["cursor"] as? Int64, 400, "the hello after the rebuild carries the fresh cursor")
+        await engine.endSync()
+    }
+
+    /// A text written just before a re-sync was delivered, but the frame
+    /// that would have confirmed it lies behind the new cursor. The rebuild
+    /// reads the conversation's newest messages and takes the row off the
+    /// outbox, instead of leaving it to time out as "failed".
+    func testARebuildConfirmsASendThatWasDeliveredBeforeIt() async throws {
+        SnapshotRequiredStubURLProtocol.reset()
+        defer { SnapshotRequiredStubURLProtocol.reset() }
+        SnapshotRequiredStubURLProtocol.snapshotBody = #"""
+            {"conversations":[{"id":"c1","title":"t","session_state":"running","last_seq":400,"unread_count":0,"snippet":"s","created_at":0}],"seq":400}
+            """#
+        SnapshotRequiredStubURLProtocol.messagesBody = #"""
+            {"events":[{"kind":"journal","seq":399,"convo_id":"c1","ts":399000,"sender":"user:alice","type":"text","payload":{"body":"delivered"}},{"kind":"journal","seq":401,"convo_id":"c1","ts":401000,"sender":"agent:a","type":"text","payload":{"body":"later"}}]}
+            """#
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SnapshotRequiredStubURLProtocol.self]
+        let api = JournalAPI(serverURL: URL(string: "https://x")!,
+                             urlSession: URLSession(configuration: config))
+
+        let store = try makeStore()
+        try store.applyColdSnapshot([ConvoSummaryDTO(id: "c1", title: "", sessionState: "running",
+                                                     lastSeq: 0, snippet: "", createdAt: 0)], headSeq: 5)
+        try store.outboxInsert(localID: "L1", convoID: "c1", body: "delivered", now: Date(timeIntervalSince1970: 1))
+        try store.outboxMarkAttempt(localID: "L1")
+        // Never written: nothing in the journal can be its confirmation.
+        try store.outboxInsert(localID: "L2", convoID: "c1", body: "later", now: Date(timeIntervalSince1970: 2))
+
+        let socket1 = FakeWebSocketConnection()
+        socket1.serve(helloOK(500))
+        socket1.serve(#"{"kind":"control","op":"snapshot_required"}"#)
+        let socket2 = FakeWebSocketConnection()
+        socket2.serve(helloOK(400))
+        let engine = JournalSyncEngine(api: api, store: store, connector: FakeConnector([socket1, socket2]),
+                                       token: "t", ownSender: "user:alice", search: nil,
+                                       backoffBaseSeconds: 0.001)
+        await engine.beginSync()
+        for _ in 0..<500 {
+            if try store.outboxRow(localID: "L1") == nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(try store.outboxRow(localID: "L1"), "the delivered send must be confirmed by the rebuild")
+        XCTAssertNotNil(try store.outboxRow(localID: "L2"), "a send that was never written stays queued")
+        XCTAssertEqual(store.cursor, 400)
+        XCTAssertEqual(try store.events(convoID: "c1").map(\.seq), [399],
+                       "nothing past the snapshot head is stored ahead of the socket")
+        await engine.endSync()
+    }
+
     /// Epoch-fence regression: an externally-triggered refreshSummaries()
     /// (e.g. pull-to-refresh → JournalChatService.forceSnapshot) that is
     /// suspended on its /snapshot request across a snapshot_required wipe
@@ -1791,9 +1915,16 @@ final class SnapshotRequiredStubURLProtocol: URLProtocol {
     nonisolated(unsafe) static var snapshotBody: String = ""
     nonisolated(unsafe) static var gatedRequestIndex: Int?
     nonisolated(unsafe) static var gatedBody: String?
+    /// While true every request fails as if the network were down.
+    nonisolated(unsafe) static var failRequests = false
+    /// Answers `GET /convo/<id>/messages` when set; `snapshotBody` otherwise.
+    nonisolated(unsafe) static var messagesBody: String?
 
     private static let countLock = NSLock()
     nonisolated(unsafe) private static var requestCount = 0
+    nonisolated(unsafe) private static var failedRequestCount = 0
+    /// How many requests have been failed by `failRequests`.
+    static var failedCount: Int { countLock.withLock { failedRequestCount } }
     private static let gateReachedSemaphore = DispatchSemaphore(value: 0)
     private static let releaseSemaphore = DispatchSemaphore(value: 0)
 
@@ -1802,9 +1933,12 @@ final class SnapshotRequiredStubURLProtocol: URLProtocol {
     static func reset() {
         countLock.lock()
         requestCount = 0
+        failedRequestCount = 0
         countLock.unlock()
         gatedRequestIndex = nil
         gatedBody = nil
+        failRequests = false
+        messagesBody = nil
     }
 
     /// Suspends until the gated request's startLoading() has actually been
@@ -1838,6 +1972,15 @@ final class SnapshotRequiredStubURLProtocol: URLProtocol {
         // request on the same URLSession — including the cold-start's own
         // /snapshot call this test depends on completing while the gate is
         // held.
+        if Self.failRequests {
+            Self.countLock.withLock { Self.failedRequestCount += 1 }
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
+        if let messages = Self.messagesBody, request.url?.path.hasSuffix("/messages") == true {
+            respond(body: messages)
+            return
+        }
         if let gatedIndex = Self.gatedRequestIndex, myIndex == gatedIndex {
             let gatedBody = Self.gatedBody ?? Self.snapshotBody
             Self.gateReachedSemaphore.signal()
