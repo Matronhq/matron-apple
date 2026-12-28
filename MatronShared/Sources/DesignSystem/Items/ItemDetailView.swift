@@ -24,11 +24,16 @@ public struct ItemDetailView: View {
         /// to send, not failed. Hosts set it for every outbox row the
         /// journal has not refused.
         public let isWaiting: Bool
+        /// Some of its files are still on this device, not uploaded yet.
+        /// Nothing of the reply has been posted until they are, so it can
+        /// be cancelled even on its first attempt.
+        public let holdsFiles: Bool
         public init(id: String, body: String, attachmentCount: Int, attempts: Int, lastError: String?, attachmentNames: [String] = [],
-                    isWaiting: Bool = false) {
+                    isWaiting: Bool = false, holdsFiles: Bool = false) {
             self.id = id; self.body = body; self.attachmentCount = attachmentCount; self.attempts = attempts; self.lastError = lastError
             self.attachmentNames = attachmentNames
             self.isWaiting = isWaiting
+            self.holdsFiles = holdsFiles
         }
     }
 
@@ -1558,8 +1563,10 @@ public struct ItemDetailView: View {
                 Spacer(minLength: 0)
                 // Waiting out a retry backoff (or failed): Send now tries it
                 // at once, Cancel withdraws it. A first attempt still in
-                // flight has nothing to hurry and may already have landed.
-                if pendingState(p) != .sending {
+                // flight has nothing to hurry and may already have landed,
+                // unless its files are still uploading: nothing is posted
+                // until they are, and a large upload can take a while.
+                if Self.offersPendingControls(p) {
                     if let cancel = replyDelivery.cancelPending {
                         Button("Cancel") { cancel(p.id) }
                             .buttonStyle(.bordered)
@@ -1597,6 +1604,11 @@ public struct ItemDetailView: View {
     /// being delivered (`isWaiting`) is never shown as failed: an attempt
     /// that didn't get through leaves it waiting.
     private func pendingState(_ p: PendingComment) -> SendStateGlyph { Self.pendingState(p) }
+
+    /// Whether a pending reply shows Cancel and Send now.
+    static func offersPendingControls(_ p: PendingComment) -> Bool {
+        pendingState(p) != .sending || p.holdsFiles
+    }
 
     static func pendingState(_ p: PendingComment) -> SendStateGlyph {
         if p.isWaiting { return p.attempts > 0 ? .queued : .sending }

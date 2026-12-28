@@ -388,7 +388,8 @@ struct ItemDetailHost: View {
         // Uploaded attachments and files still waiting on this device alike.
         let names = r.commentAttachmentNames
         return .init(id: r.localID, body: r.commentBody ?? "", attachmentCount: names.count,
-                     attempts: r.attempts, lastError: r.lastError, attachmentNames: names, isWaiting: !r.isRejected)
+                     attempts: r.attempts, lastError: r.lastError, attachmentNames: names, isWaiting: !r.isRejected,
+                     holdsFiles: !r.commentQueuedFiles.isEmpty)
     }
 
     private func mediaURL(for blobRef: String) -> URL {
