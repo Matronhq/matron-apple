@@ -57,6 +57,32 @@ final class ChatImageRetryTests: XCTestCase {
         XCTAssertEqual(media.requested.count, 2)
     }
 
+    /// The connection returns while a fetch that began without one is
+    /// still out. When that fetch fails it is asked again at once, not
+    /// left for the next reconnect.
+    func testAFetchStillOutWhenTheConnectionReturnsIsAskedAgain() async {
+        let media = FakeMediaService()
+        media.holdsFetches = true
+        let vm = ChatViewModel(roomID: "c1", timeline: FakeTimelineService(), media: media)
+
+        XCTAssertNil(vm.image(for: url))
+        await waitUntil { media.heldFetchCount == 1 }
+        vm.noteConnection(.running)
+        media.holdsFetches = false
+        media.stubData[url] = Self.png()
+        media.releaseHeldFetches()
+
+        // The failure is forgotten as soon as it lands, so the row's next
+        // ask fetches again.
+        await waitUntil {
+            _ = vm.image(for: self.url)
+            return media.requested.count == 2
+        }
+        await waitUntil { vm.image(for: self.url) != nil }
+        XCTAssertNotNil(vm.image(for: url))
+        XCTAssertEqual(vm.failedRequestCount, 0)
+    }
+
     /// Bytes that do not decode will not decode after a reconnect either:
     /// retrying them on every reconnect would only repeat the download.
     func testAnImageThatWouldNotDecodeIsNotRetried() async {

@@ -30,6 +30,14 @@ final class JournalShareTransportTests: XCTestCase {
         XCTAssertEqual(JournalShareTransport.mapped(ShareSendError.unconfirmed), .unconfirmed)
     }
 
+    /// Once something has been written, a lost connection no longer means
+    /// "nothing was sent": the sheet says it could not confirm instead.
+    func test_aLostConnectionAfterWriting_isUnconfirmed_notNothingSent() {
+        XCTAssertEqual(JournalShareTransport.afterWriting(.noConnection), .unconfirmed)
+        XCTAssertEqual(JournalShareTransport.afterWriting(.signedOut), .signedOut)
+        XCTAssertEqual(JournalShareTransport.afterWriting(.rejected("no")), .rejected("no"))
+    }
+
     func test_deliver_opensALiveOnlySocket_andReturnsOnceEverySendIsEchoed() async throws {
         let socket = ShareFakeSocket()
         socket.onSend = { socket, op in socket.echo(op) }

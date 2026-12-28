@@ -101,6 +101,11 @@ struct MatronApp: App {
                     // periodic background refresh and — if sends are still
                     // awaiting confirmation — hold a short background grace
                     // so a send-then-pocket actually delivers.
+                    .onAppear {
+                        // A cold launch is often already active by the time
+                        // the session is restored, so no change arrives.
+                        if scenePhase == .active { QueuedSendsNotice.shared.clear() }
+                    }
                     .onChange(of: scenePhase) { _, phase in
                         if phase == .active {
                             // In front, every waiting send says so itself.

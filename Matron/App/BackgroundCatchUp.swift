@@ -84,7 +84,10 @@ enum BackgroundCatchUp {
         cap.cancel()
         // The item outbox retries on a timer that does not run while the
         // process is suspended: start it now rather than wait for one.
-        if queuedBefore.pending { dependencies.drainItemOutbox(for: restored) }
+        // Owned by this run and stopped with it, so it never posts or
+        // writes after the wake is reported done.
+        let itemDrain = queuedBefore.pending ? dependencies.drainItemOutbox(for: restored) : nil
+        defer { itemDrain?.cancel() }
         // Owed only when there was a catch-up or sends are still pending.
         var needsSettle = !alreadyCaughtUp
         if !needsSettle { needsSettle = await queued.hasPending }
@@ -101,8 +104,14 @@ enum BackgroundCatchUp {
         // Called off (iOS's time ran out): whoever cancelled reports the
         // run, and the queue's state is for the next one to judge.
         guard !Task.isCancelled else { return eventsAfter > eventsBefore }
-        if queuedAfter.pending { MatronAppDelegate.scheduleQueuedSend() }
-        await notice.update(queuedAfter, stuck: queuedAfter.pending)
+        var offline = false
+        if queuedAfter.pending {
+            MatronAppDelegate.scheduleQueuedSend()
+            offline = await engine.isWaitingForNetwork
+        } else {
+            MatronAppDelegate.cancelQueuedSend()
+        }
+        await notice.update(queuedAfter, stuck: queuedAfter.pending, offline: offline)
         return eventsAfter > eventsBefore || (queuedBefore.pending && !queuedAfter.pending)
     }
 }

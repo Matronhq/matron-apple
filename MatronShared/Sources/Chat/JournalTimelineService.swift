@@ -1038,15 +1038,14 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         do {
             try await engine.sendOp(.readMarker(convoID: convoID, upToSeq: maxSeq))
             await marks.noteRead([convoID], upTo: [convoID: maxSeq], since: read)
-        } catch JournalSyncError.offline {
-            // No connection: the chat reads as read now, and the marker is
-            // kept and sent when the connection is back.
+        } catch {
+            // No connection, or a socket that died under the write: the
+            // chat reads as read now, and the marker is kept and sent when
+            // the connection is back. Nothing calls this again for a chat
+            // that stays open.
             await marks.queueRead([convoID: maxSeq], since: read)
             await marks.readSettled(read)
             return
-        } catch {
-            await marks.readSettled(read)
-            throw error
         }
         // Settled once the journal has the marker, in the background so
         // opening the chat is not held up: a choice made until then, also

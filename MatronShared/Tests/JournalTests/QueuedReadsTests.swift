@@ -63,6 +63,33 @@ final class QueuedReadsTests: XCTestCase {
         XCTAssertEqual(kept, ["c1": 4])
     }
 
+    /// A mirror reset in the middle of a session (a long gap offline ends
+    /// in one) refetches everything, but the reads and archive choices
+    /// still to be sent exist nowhere else.
+    func testAMirrorResetKeepsQueuedReadsAndArchiveChoices() throws {
+        let store = try seededStore()
+        try store.setQueuedReads(["c1": 4])
+        try store.setPendingArchiveWrites(["c2": true])
+
+        try store.wipeMirrorKeepingQueuedChoices()
+
+        XCTAssertNil(try store.conversation(id: "c1"), "the mirror itself is wiped")
+        XCTAssertEqual(try store.queuedReads(), ["c1": 4])
+        XCTAssertEqual(try store.pendingArchiveWrites(), ["c2": true])
+    }
+
+    /// Sign-out's wipe leaves nothing for the next account.
+    func testAPlainWipeDropsQueuedReadsAndArchiveChoices() throws {
+        let store = try seededStore()
+        try store.setQueuedReads(["c1": 4])
+        try store.setPendingArchiveWrites(["c2": true])
+
+        try store.wipe()
+
+        XCTAssertEqual(try store.queuedReads(), [:])
+        XCTAssertEqual(try store.pendingArchiveWrites(), [:])
+    }
+
     func testALaterReadReplacesAnEarlierOneAndNeverGoesBack() async throws {
         let store = try seededStore()
         let sync = UnreadMarksSync(store: store, writer: RecordingWriter())

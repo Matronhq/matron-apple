@@ -1782,6 +1782,10 @@ public final class ChatViewModel {
     /// decode. These are asked for again when the connection is back
     /// (`connectionRestored`); a file that does not decode never will.
     @ObservationIgnored private var unreachedMedia: Set<URL> = []
+    /// How many times the connection has come back. A fetch that fails
+    /// after it changed started before the connection returned, so it is
+    /// asked again at once rather than left for the next reconnect.
+    @ObservationIgnored private var connectionsRestored = 0
     /// Tracks attachment URLs with a request already in flight so we don't
     /// fire duplicate fetches on every SwiftUI re-render.
     private var inFlightRequests: Set<URL> = []
@@ -2648,6 +2652,7 @@ public final class ChatViewModel {
         if failedRequests.contains(url) { return nil }
         guard !inFlightRequests.contains(url) else { return nil }
         inFlightRequests.insert(url)
+        let restoredAtStart = connectionsRestored
         Task { [weak self, media] in
             // An outcome, not `sizedImage(for:)` — a reaped image's 404
             // must land in `unavailableMedia` (permanent, drives the
@@ -2676,6 +2681,11 @@ public final class ChatViewModel {
                     if case .failure = outcome { self.unreachedMedia.insert(url) }
                 }
                 self.inFlightRequests.remove(url)
+                // The connection came back while this fetch was out: its
+                // failure is already old news.
+                if self.connectionsRestored != restoredAtStart, self.unreachedMedia.contains(url) {
+                    self.connectionRestored()
+                }
             }
         }
         return nil
@@ -2686,6 +2696,7 @@ public final class ChatViewModel {
     /// ask again (`failedRequests` is observed) instead of staying blank
     /// until the chat is reopened. Decode failures stay remembered.
     public func connectionRestored() {
+        connectionsRestored += 1
         guard !unreachedMedia.isEmpty else { return }
         let retry = unreachedMedia
         unreachedMedia = []

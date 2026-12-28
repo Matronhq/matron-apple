@@ -804,9 +804,14 @@ public actor JournalSyncEngine {
 
     private func replayQueuedReadsOnce() async {
         guard let connection = liveConnection else { return }
-        let queued = await unreadMarks.queuedReadMarkers()
-        guard !queued.isEmpty else { return }
-        let read = await unreadMarks.readStarting(Array(queued.keys))
+        let before = await unreadMarks.queuedReadMarkers()
+        guard !before.isEmpty else { return }
+        let read = await unreadMarks.readStarting(Array(before.keys))
+        // Read again now that the read is announced: a Mark as Unread made
+        // in between took its marker out of the queue, and sending the
+        // marker anyway would undo that mark. One made from here on waits
+        // for `readSettled`.
+        let queued = await unreadMarks.queuedReadMarkers().filter { before[$0.key] != nil }
         var sent: [String: Int64] = [:]
         var passed: [String: Int64] = [:]
         for (id, upTo) in queued.sorted(by: { $0.key < $1.key }) {
@@ -1270,7 +1275,7 @@ public actor JournalSyncEngine {
         caughtUpViewed.removeAll()
         // Pre-wipe frames must never land on the wiped store.
         dropLiveBuffer()
-        try? store.wipe()
+        try? store.wipeMirrorKeepingQueuedChoices()
     }
 
     /// `forYou`: fetches what `convoID` is missing, unless a fetch is

@@ -150,8 +150,16 @@ final class MatronAppDelegate: NSObject, UIApplicationDelegate {
         try? BGTaskScheduler.shared.submit(request)
     }
 
+    /// Everything went out: the turn asked for is not needed.
+    static func cancelQueuedSend() {
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: queuedSendTaskID)
+    }
+
     private static func handleQueuedSend(_ task: BGProcessingTask) {
-        // The run itself asks for another turn if it ends with sends left.
+        // Another turn is booked before this one starts: if iOS ends this
+        // one early, what is left still has one. A run that gets everything
+        // out takes it back (`BackgroundCatchUp`).
+        scheduleQueuedSend()
         let run = startCatchUp(drainWait: queuedSendDrainWait) { outcome in
             task.setTaskCompleted(success: outcome.completed)
         }

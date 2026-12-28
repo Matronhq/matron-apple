@@ -12,6 +12,10 @@ final class QueuedSendsNoticeTests: XCTestCase {
         var inBackground = true
         var posted: [String] = []
         var removals = 0
+        /// Run while the notice is asking the system whether it may post.
+        var whileAsking: (() -> Void)?
+        /// Run while the system is adding the notification.
+        var whilePosting: (() -> Void)?
     }
 
     private var defaults: UserDefaults!
@@ -30,8 +34,14 @@ final class QueuedSendsNoticeTests: XCTestCase {
 
     private func makeNotice(_ recorder: Recorder) -> QueuedSendsNotice {
         QueuedSendsNotice(center: QueuedSendsNotice.Center(
-            mayNotify: { recorder.allowed },
-            post: { recorder.posted.append($0) },
+            mayNotify: {
+                recorder.whileAsking?()
+                return recorder.allowed
+            },
+            post: {
+                recorder.whilePosting?()
+                recorder.posted.append($0)
+            },
             remove: { recorder.removals += 1 },
             isInBackground: { recorder.inBackground }
         ), defaults: defaults)
@@ -112,5 +122,43 @@ final class QueuedSendsNoticeTests: XCTestCase {
         notice.clear()
         notice.clear()
         XCTAssertEqual(recorder.removals, 1)
+    }
+
+    /// With a connection the sends only ran out of time: nothing about
+    /// being back online.
+    func testWordingWhenOnlineButOutOfTime() async {
+        XCTAssertEqual(QueuedSendsNotice.body(count: 2, offline: false),
+                       "2 messages are waiting to send. Open Matron to finish sending.")
+        let recorder = Recorder()
+        await makeNotice(recorder).update(two, stuck: true, offline: false)
+        XCTAssertEqual(recorder.posted, ["2 messages are waiting to send. Open Matron to finish sending."])
+    }
+
+    /// The sends went out (or the app opened, or the account signed out)
+    /// while the system was being asked: the old picture is not posted.
+    func testAClearWhileAskingPermissionStopsThePost() async {
+        let recorder = Recorder()
+        let notice = makeNotice(recorder)
+        recorder.whileAsking = { notice.clear() }
+        await notice.update(two, stuck: true)
+        XCTAssertTrue(recorder.posted.isEmpty)
+        // Nothing is left marked as posted: the next stuck queue is announced.
+        recorder.whileAsking = nil
+        await notice.update(two, stuck: true)
+        XCTAssertEqual(recorder.posted.count, 1)
+    }
+
+    /// The same while the notification was being added: it is taken away
+    /// again rather than left up with nothing to clear it.
+    func testAClearWhilePostingTakesTheNoticeAway() async {
+        let recorder = Recorder()
+        let notice = makeNotice(recorder)
+        recorder.whilePosting = { notice.clear() }
+        await notice.update(two, stuck: true)
+        XCTAssertEqual(recorder.posted.count, 1, "the system had already been asked")
+        XCTAssertEqual(recorder.removals, 2, "once by the clear, once after the add finished")
+        recorder.whilePosting = nil
+        await notice.update(two, stuck: true)
+        XCTAssertEqual(recorder.posted.count, 2, "not left marked as posted")
     }
 }

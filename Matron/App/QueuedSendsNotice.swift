@@ -38,8 +38,10 @@ final class QueuedSendsNotice {
         self.defaults = defaults
     }
 
-    static func body(count: Int) -> String {
-        let tail = "Open Matron when you're back online."
+    /// `offline` is false when there is a connection and the sends simply
+    /// ran out of time in the background.
+    static func body(count: Int, offline: Bool = true) -> String {
+        let tail = offline ? "Open Matron when you're back online." : "Open Matron to finish sending."
         switch count {
         case 1: return "1 message is waiting to send. \(tail)"
         case let n where n > 1: return "\(n) messages are waiting to send. \(tail)"
@@ -48,26 +50,35 @@ final class QueuedSendsNotice {
     }
 
     private var isPosted: Bool { defaults.bool(forKey: Self.postedKey) }
+    /// Bumped by every `clear()`, so an `update` that was waiting on the
+    /// system while one ran knows its picture of the queue is out of date.
+    private var clears = 0
 
     /// Tells the notice where the queue stands while the app is in the
     /// background. `stuck` is true when the queue cannot go out now: there
     /// is no connection, or the time allowed to send ran out.
-    func update(_ queue: QueuedSends.Snapshot, stuck: Bool) async {
+    func update(_ queue: QueuedSends.Snapshot, stuck: Bool, offline: Bool = true) async {
         guard queue.pending else {
             clear()
             return
         }
         guard stuck, !isPosted, center.isInBackground() else { return }
+        let clearsBefore = clears
         guard await center.mayNotify() else { return }
-        // Again after the wait: the app may have come to the front, or
+        // Again after the wait: the queue may have emptied, the app may
+        // have come to the front or signed out (each is a `clear()`), or
         // another caller may have posted meanwhile.
-        guard !isPosted, center.isInBackground() else { return }
+        guard clears == clearsBefore, !isPosted, center.isInBackground() else { return }
         defaults.set(true, forKey: Self.postedKey)
-        await center.post(Self.body(count: queue.count))
+        await center.post(Self.body(count: queue.count, offline: offline))
+        // A `clear()` that ran while the system was adding it took the
+        // flag away before the notification was there to remove.
+        if clears != clearsBefore, !isPosted { center.remove() }
     }
 
     /// The queue emptied, the app is in front, or the account signed out.
     func clear() {
+        clears += 1
         guard isPosted else { return }
         defaults.removeObject(forKey: Self.postedKey)
         center.remove()

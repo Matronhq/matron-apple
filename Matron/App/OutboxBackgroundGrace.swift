@@ -53,13 +53,26 @@ enum OutboxBackgroundGrace {
             MainActor.assumeIsolated { token.end() }
         }
         guard token.id != .invalid else {
-            token.end()
+            // No hold to be had: what is queued still gets its background
+            // task and its notice.
+            Task {
+                let queue = await queued.snapshot()
+                if queue.pending {
+                    let offline = await engine.isWaitingForNetwork
+                    await leftWaiting(queue, offline: offline, notice: notice)
+                }
+                token.end()
+            }
             return
         }
         Task {
             var queue = await queued.snapshot()
+            // Asked for now, not when the hold ends: iOS may cut the hold
+            // short, and what is still queued then must already have its
+            // turn booked. Taken back below if everything goes out.
+            if queue.pending { MatronAppDelegate.scheduleQueuedSend() }
             if queue.pending, await engine.isWaitingForNetwork {
-                await leftWaiting(queue, notice: notice)
+                await leftWaiting(queue, offline: true, notice: notice)
             }
             let deadline = Date().addingTimeInterval(maxHold)
             while Date() < deadline, queue.pending {
@@ -67,10 +80,13 @@ enum OutboxBackgroundGrace {
                 queue = await queued.snapshot()
             }
             if queue.pending {
-                await leftWaiting(queue, notice: notice)
+                let offline = await engine.isWaitingForNetwork
+                await leftWaiting(queue, offline: offline, notice: notice)
             } else {
-                // Everything went out: nothing to tell, and a notice put up
-                // at the start of the hold comes down.
+                // Everything went out: nothing to tell, a notice put up at
+                // the start of the hold comes down, and the background task
+                // has nothing left to do.
+                MatronAppDelegate.cancelQueuedSend()
                 notice.clear()
             }
             token.end()
@@ -79,8 +95,9 @@ enum OutboxBackgroundGrace {
 
     /// Sends are still queued and the hold cannot get them out: ask iOS for
     /// time once there is a network, and say so once.
-    private static func leftWaiting(_ queue: QueuedSends.Snapshot, notice: QueuedSendsNotice) async {
+    private static func leftWaiting(_ queue: QueuedSends.Snapshot, offline: Bool,
+                                    notice: QueuedSendsNotice) async {
         MatronAppDelegate.scheduleQueuedSend()
-        await notice.update(queue, stuck: true)
+        await notice.update(queue, stuck: true, offline: offline)
     }
 }

@@ -148,12 +148,17 @@ public struct JournalShareTransport: ShareTransport {
             if !Task.isCancelled { connection.close() }
         }
         defer { watchdog.cancel() }
+        var written = 0
         do {
-            // Nothing has been asked of the server until the last write
-            // returns, so a failure here is an ordinary one to retry.
-            for op in ops { try await connection.send(op) }
+            for op in ops {
+                try await connection.send(op)
+                written += 1
+            }
         } catch {
-            throw Self.mapped(error)
+            // A socket that dies before the first write has sent nothing.
+            // After one, part of the share may have landed: that is not
+            // "nothing was sent".
+            throw written == 0 ? Self.mapped(error) : Self.afterWriting(Self.mapped(error))
         }
         do {
             for try await frame in connection.frames() {
@@ -181,7 +186,8 @@ public struct JournalShareTransport: ShareTransport {
         do {
             recent = try await api.messages(convoID: convoID, beforeSeq: nil, limit: 50)
         } catch {
-            throw Self.mapped(error)
+            // Everything was written; whether it landed cannot be asked.
+            throw Self.afterWriting(Self.mapped(error))
         }
         // Only events newer than this sheet's first connection count: an
         // older message with the same text is not this one arriving.
@@ -231,6 +237,12 @@ public struct JournalShareTransport: ShareTransport {
             if let blobRef { return payload["blob_ref"] as? String == blobRef }
             return event.type == JournalEventType.text && payload["body"] as? String == body
         }
+    }
+
+    /// What a lost connection means once something has been written: the
+    /// sheet must not say nothing was sent.
+    static func afterWriting(_ error: ShareSendError) -> ShareSendError {
+        error == .noConnection ? .unconfirmed : error
     }
 
     static func mapped(_ error: Error) -> ShareSendError {

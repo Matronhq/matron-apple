@@ -508,10 +508,12 @@ final class AppDependencies {
         return QueuedSends(engine: core.engine, store: core.store)
     }
 
-    /// Starts an item outbox pass now, without waiting for it.
-    func drainItemOutbox(for session: UserSession) {
+    /// Starts an item outbox pass now, without waiting for it. Cancel the
+    /// task to stop the pass.
+    @discardableResult
+    func drainItemOutbox(for session: UserSession) -> Task<Void, Never> {
         let items = core(for: session).items
-        Task { await items.drainOutbox() }
+        return Task { await items.drainOutbox() }
     }
 
     func chatService(for session: UserSession) -> any ChatService {
