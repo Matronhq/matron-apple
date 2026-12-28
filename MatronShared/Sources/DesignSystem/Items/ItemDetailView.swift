@@ -19,9 +19,16 @@ public struct ItemDetailView: View {
         /// The attached files' names, so a reply that didn't send says
         /// which files are still waiting. Empty while a reply is uploading.
         public let attachmentNames: [String]
-        public init(id: String, body: String, attachmentCount: Int, attempts: Int, lastError: String?, attachmentNames: [String] = []) {
+        /// Still being delivered: it has not been refused, so whatever its
+        /// last attempt said (no connection, a server error) it is waiting
+        /// to send, not failed. Hosts set it for every outbox row the
+        /// journal has not refused.
+        public let isWaiting: Bool
+        public init(id: String, body: String, attachmentCount: Int, attempts: Int, lastError: String?, attachmentNames: [String] = [],
+                    isWaiting: Bool = false) {
             self.id = id; self.body = body; self.attachmentCount = attachmentCount; self.attempts = attempts; self.lastError = lastError
             self.attachmentNames = attachmentNames
+            self.isWaiting = isWaiting
         }
     }
 
@@ -1543,7 +1550,7 @@ public struct ItemDetailView: View {
             if p.attachmentCount > 0 { Label(Self.pendingAttachmentsLine(p), systemImage: "paperclip").font(.caption).lineLimit(6) }
             // Why it hasn't sent, in words: the glyph alone said only
             // "Failed", and a refused reply looked like one still trying.
-            if let reason = p.lastError {
+            if let reason = p.lastError, !p.isWaiting {
                 Text(reason).font(.caption).foregroundStyle(.red).fixedSize(horizontal: false, vertical: true)
             }
             HStack(alignment: .firstTextBaseline, spacing: 8) {
@@ -1586,8 +1593,13 @@ public struct ItemDetailView: View {
     /// hasn't attempted a send yet reads as "Sending…"; once at least one
     /// attempt has been made without an error it's genuinely waiting on
     /// connectivity ("Queued"); any recorded error wins and shows the
-    /// retry affordance regardless of attempt count.
-    private func pendingState(_ p: PendingComment) -> SendStateGlyph {
+    /// retry affordance regardless of attempt count. A reply that is still
+    /// being delivered (`isWaiting`) is never shown as failed: an attempt
+    /// that didn't get through leaves it waiting.
+    private func pendingState(_ p: PendingComment) -> SendStateGlyph { Self.pendingState(p) }
+
+    static func pendingState(_ p: PendingComment) -> SendStateGlyph {
+        if p.isWaiting { return p.attempts > 0 ? .queued : .sending }
         if let lastError = p.lastError { return .failed(reason: lastError) }
         if p.attempts > 0 { return .queued }
         return .sending

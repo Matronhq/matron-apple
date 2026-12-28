@@ -59,6 +59,20 @@ final class ItemDetailDeliverySnapshotTests: XCTestCase {
         XCTAssertEqual(ItemDetailView.pendingAttachmentsLine(refused), "2 attachments: a.csv, b.csv")
     }
 
+    /// A reply still being delivered is waiting, whatever its last
+    /// attempt said: only one the journal refused reads as failed.
+    func testAReplyWithNoConnectionIsWaitingNotFailed() {
+        let offline = ItemDetailView.PendingComment(id: "L1", body: "hi", attachmentCount: 1, attempts: 2,
+                                                    lastError: "The Internet connection appears to be offline.",
+                                                    attachmentNames: ["a.csv"], isWaiting: true)
+        XCTAssertEqual(ItemDetailView.pendingState(offline), .queued)
+        let fresh = ItemDetailView.PendingComment(id: "L2", body: "hi", attachmentCount: 0, attempts: 0, lastError: nil, isWaiting: true)
+        XCTAssertEqual(ItemDetailView.pendingState(fresh), .sending)
+        let refused = ItemDetailView.PendingComment(id: "L3", body: "hi", attachmentCount: 0, attempts: 1,
+                                                    lastError: "The journal refused this reply (error 400).")
+        XCTAssertEqual(ItemDetailView.pendingState(refused), .failed(reason: "The journal refused this reply (error 400)."))
+    }
+
     func testQueuedRepliesSayTheyAreQueuedWithSendNow() {
         let item = TrackerItem(id: "it_2", num: 32, kind: .question, awaiting: .agent, title: "Ship tonight?",
                                body: "Ready to merge.", originConvoID: "c1", createdAt: Self.t0, updatedAt: Self.t0, commentCount: 5)

@@ -385,10 +385,10 @@ struct ItemDetailHost: View {
     }
 
     private static func pending(_ r: ItemOutboxRecord) -> ItemDetailView.PendingComment {
-        struct Payload: Decodable { var body: String; var attachments: [TrackerAttachment] }
-        let decoded = r.payloadJSON.data(using: .utf8).flatMap { try? JSONDecoder().decode(Payload.self, from: $0) }
-        return .init(id: r.localID, body: decoded?.body ?? "", attachmentCount: decoded?.attachments.count ?? 0,
-                     attempts: r.attempts, lastError: r.lastError, attachmentNames: decoded?.attachments.map(\.name) ?? [])
+        // Uploaded attachments and files still waiting on this device alike.
+        let names = r.commentAttachmentNames
+        return .init(id: r.localID, body: r.commentBody ?? "", attachmentCount: names.count,
+                     attempts: r.attempts, lastError: r.lastError, attachmentNames: names, isWaiting: !r.isRejected)
     }
 
     private func mediaURL(for blobRef: String) -> URL {

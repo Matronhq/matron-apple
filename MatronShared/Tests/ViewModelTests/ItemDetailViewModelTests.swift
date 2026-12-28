@@ -65,6 +65,18 @@ final class ItemDetailViewModelTests: XCTestCase {
             onEnqueue?(localID)
             return true
         }
+        /// What `queueReply` answers. `.unavailable`, the default, is a
+        /// sync that keeps no files: the upload-first tests are unchanged.
+        var replyQueueResult: ReplyQueueResult = .unavailable
+        /// The replies handed to `queueReply`, in order.
+        var queuedReplies: [(localID: String, body: String, attachments: [TrackerAttachment], files: [QueuedMediaAttachment], replaces: String?)] = []
+        func queueReply(itemID: String, localID: String, body: String, attachments: [TrackerAttachment],
+                        files: [QueuedMediaAttachment], replaces: String?) async -> ReplyQueueResult {
+            guard replyQueueResult == .queued else { return replyQueueResult }
+            queuedReplies.append((localID, body, attachments, files, replaces))
+            onEnqueue?(localID)
+            return .queued
+        }
         func enqueueCreate(localID: String, _ new: NewItem) async -> Bool { true }
         func supportedStream() async -> AsyncStream<Bool> { AsyncStream { $0.yield(true) } }
         /// The items Send now asked to retry, in order.
@@ -813,6 +825,82 @@ final class ItemDetailViewModelTests: XCTestCase {
         XCTAssertEqual(sync.comments.count, 1)
         XCTAssertEqual(sync.comments.first?.1, "keep me")
         XCTAssertEqual(sync.comments.first?.2.map(\.name), ["s.png"])
+    }
+
+    /// Where the sync keeps a reply's files itself, Send uploads nothing:
+    /// the reply is handed over whole, with its files, and the box clears.
+    /// Having no connection is then not a failure.
+    func testSubmitWithAFileQueueHandsTheFilesOverWithoutUploading() async throws {
+        let api = API(); let sync = Sync()
+        api.failUpload = true
+        sync.replyQueueResult = .queued
+        let vm = ItemDetailViewModel(itemID: "it_1", store: Store(), api: api, sync: sync)
+        vm.draft = " see these "
+        await vm.attachFiles([try makeFile("s.png"), try makeFile("song.mp3")])
+        let staged = vm.stagedAttachments
+        await vm.submitComment()
+        XCTAssertNil(vm.error)
+        XCTAssertTrue(api.fileUploads.isEmpty, "nothing is uploaded from here")
+        XCTAssertTrue(sync.comments.isEmpty)
+        XCTAssertEqual(sync.queuedReplies.count, 1)
+        let reply = try XCTUnwrap(sync.queuedReplies.first)
+        XCTAssertEqual(reply.body, "see these")
+        XCTAssertTrue(reply.attachments.isEmpty)
+        XCTAssertEqual(reply.files.map(\.name), ["s.png", "song.mp3"])
+        XCTAssertEqual(reply.files.map(\.contentType), staged.map(\.mimeType))
+        XCTAssertEqual(reply.files.map(\.fileURL), staged.map(\.url))
+        XCTAssertEqual(reply.files.map(\.type), ["image", "file"])
+        XCTAssertEqual(vm.draft, "")
+        XCTAssertTrue(vm.stagedAttachments.isEmpty)
+    }
+
+    /// The reply couldn't be stored: the text and the tray come back.
+    func testSubmitWithAFileQueueThatCannotStoreItPutsTheReplyBack() async throws {
+        let api = API(); let sync = Sync()
+        sync.replyQueueResult = .notQueued
+        let vm = ItemDetailViewModel(itemID: "it_1", store: Store(), api: api, sync: sync)
+        vm.draft = "keep me"
+        await vm.attachFiles([try makeFile("s.png")])
+        let staged = vm.stagedAttachments
+        await vm.submitComment()
+        XCTAssertEqual(vm.error, "Couldn't queue your reply.")
+        XCTAssertEqual(vm.draft, "keep me")
+        XCTAssertEqual(vm.stagedAttachments, staged)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: staged[0].url.path))
+        XCTAssertTrue(api.fileUploads.isEmpty)
+        XCTAssertTrue(sync.comments.isEmpty)
+    }
+
+    /// A voice note recorded on an item goes the same way: queued with
+    /// the typed text, the note first, nothing uploaded from here.
+    func testAVoiceNoteWithAFileQueueIsQueuedWithTheReply() async throws {
+        let api = API(); let sync = Sync()
+        api.failUpload = true
+        sync.replyQueueResult = .queued
+        let vm = ItemDetailViewModel(itemID: "it_1", store: Store(), api: api, sync: sync)
+        vm.draft = "listen"
+        await vm.attachFiles([try makeFile("s.png")])
+        let failure = await vm.sendVoiceNote(url: try makeFile("recording.m4a", bytes: [1, 2, 3]))
+        XCTAssertNil(failure)
+        let reply = try XCTUnwrap(sync.queuedReplies.first)
+        XCTAssertEqual(reply.body, "listen")
+        XCTAssertEqual(reply.files.map(\.name), ["voice-note.m4a", "s.png"])
+        XCTAssertEqual(reply.files.first?.contentType, "audio/mp4")
+        XCTAssertEqual(reply.files.first?.asFile, false)
+        XCTAssertTrue(api.fileUploads.isEmpty)
+        XCTAssertEqual(vm.draft, "")
+        XCTAssertTrue(vm.stagedAttachments.isEmpty)
+    }
+
+    /// Text alone has no files to keep: it is queued as it always was.
+    func testSubmitWithAFileQueueSendsTextAloneAsAComment() async throws {
+        let sync = Sync()
+        sync.replyQueueResult = .queued
+        let vm = ItemDetailViewModel(itemID: "it_1", store: Store(), api: API(), sync: sync)
+        vm.draft = "just words"
+        await vm.submitComment()
+        XCTAssertEqual(sync.comments.map(\.1), ["just words"])
+        XCTAssertTrue(sync.queuedReplies.isEmpty)
     }
 
     /// Fix wave, item B: attaching a file/photo must not post whatever's
