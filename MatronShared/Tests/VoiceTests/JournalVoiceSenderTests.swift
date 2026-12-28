@@ -37,6 +37,31 @@ final class JournalVoiceSenderTests: XCTestCase {
         XCTAssertNil(none)
     }
 
+    /// A note for the queue is handed over with its file, the upload
+    /// already made of it and where it is going; a sender with no queue
+    /// stores nothing, so the caller sends it itself.
+    func testQueueingANoteHandsOverItsFileUploadAndTarget() async {
+        final class Queued: @unchecked Sendable {
+            var notes: [(URL, String?, VoiceModeEngine.SendTarget)] = []
+        }
+        let queued = Queued()
+        let sender = JournalVoiceSender(
+            uploadMedia: { _, _ in "m-1" }, mediaTranscript: { _, _ in nil }, sendOp: { _ in },
+            enqueueComment: { _, _, _, _ in true },
+            queueNote: { file, blobRef, target in queued.notes.append((file, blobRef, target)); return true })
+        let file = URL(fileURLWithPath: "/tmp/voice-note-test.m4a")
+        let stored = await sender.queueVoiceNote(fileURL: file, blobRef: "m-1", to: .item("it_1"))
+        XCTAssertTrue(stored)
+        XCTAssertEqual(queued.notes.first?.0, file)
+        XCTAssertEqual(queued.notes.first?.1, "m-1")
+        XCTAssertEqual(queued.notes.first?.2, .item("it_1"))
+
+        let log = Log()
+        let none = await makeSender(log).queueVoiceNote(fileURL: file, blobRef: nil, to: .conversation("c1"))
+        XCTAssertFalse(none)
+        XCTAssertTrue(log.ops.isEmpty)
+    }
+
     /// The same frame `ComposerViewModel.sendVoiceNote` produces.
     func testAVoiceNoteToAConversationIsAFileSend() async throws {
         let log = Log()

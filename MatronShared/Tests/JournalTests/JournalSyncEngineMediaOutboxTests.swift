@@ -134,6 +134,32 @@ final class JournalSyncEngineMediaOutboxTests: XCTestCase {
         await engine.endSync()
     }
 
+    /// A note that was uploaded before it was queued (voice mode uploads
+    /// one to get its words) is sent with that upload, on a connection
+    /// that is already up, without being uploaded again.
+    func testAnAttachmentQueuedAlreadyUploadedIsSentWithoutAnotherUpload() async throws {
+        let store = try seededStore()
+        let uploader = Uploader()
+        let socket = FakeWebSocketConnection()
+        socket.serve(helloOK(0))
+        let engine = makeEngine(store: store, connector: FakeConnector([socket]), uploader: uploader)
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        let note = QueuedMediaAttachment(fileURL: try recording(), type: "file", name: "voice-note.m4a",
+                                         contentType: "audio/mp4", blobRef: "already-up")
+        let ids = try await engine.sendMedia(convoID: "c1", attachments: [note], caption: nil)
+        await waitFor(!self.sentSendOps(socket).isEmpty)
+        let sends = sentSendOps(socket)
+        XCTAssertEqual(sends.count, 1)
+        XCTAssertEqual(sends.first?["local_id"] as? String, ids.first)
+        XCTAssertEqual(sends.first?["blob_ref"] as? String, "already-up")
+        XCTAssertTrue(uploader.calls.isEmpty)
+        let row = try XCTUnwrap(try store.mediaOutboxPending().first)
+        XCTAssertEqual(row.blobRef, "already-up")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: row.fileURL.path), "kept until its own frame confirms it")
+        await engine.endSync()
+    }
+
     func testOwnFrameConfirmsAndRemovesRowAndFile() async throws {
         let store = try seededStore()
         let socket = FakeWebSocketConnection()

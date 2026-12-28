@@ -112,6 +112,15 @@ final class VoiceModeRunnerTests: XCTestCase {
             if let sendError { throw sendError }
             voiceNotes.append((blobRef, size, target))
         }
+        /// Set to stand in for a sender with a queue that keeps notes on
+        /// the device. Off by default: the direct-send tests are unchanged.
+        var queuesNotes = false
+        var queuedNotes: [(url: URL, blobRef: String?, target: VoiceModeEngine.SendTarget)] = []
+        func queueVoiceNote(fileURL: URL, blobRef: String?, to target: VoiceModeEngine.SendTarget) async -> Bool {
+            guard queuesNotes else { return false }
+            queuedNotes.append((fileURL, blobRef, target))
+            return true
+        }
         func sendItemAction(itemID: String, label: String) async { itemActions.append((itemID, label)) }
         func sendPromptReply(convoID: String, seq: Int64, choice: String?, text: String?) async throws {
             if let sendError { throw sendError }
@@ -292,6 +301,50 @@ final class VoiceModeRunnerTests: XCTestCase {
         XCTAssertEqual(sender.voiceNotes.map(\.target), [.conversation("c1")])
         XCTAssertEqual(runner.unsentCount, 0)
         XCTAssertFalse(FileManager.default.fileExists(atPath: file.path))
+    }
+
+    /// With a queue that keeps notes on the device, a note recorded with
+    /// no connection is handed to it, file and all: nothing is held in
+    /// memory for the connection's return, so it survives the app closing.
+    func testOfflineHandsTheNoteToTheQueueWhenThereIsOne() async {
+        let runner = makeRunner()
+        runner.start(.conversation(id: "c1", title: "T", boxName: nil))
+        let file = recordingFile()
+        capture.fileToReturn = file
+        sender.uploadError = Offline()
+        sender.queuesNotes = true
+        runner.send(.words("merge it"))
+        fire(runner, .silence)
+        await drain(runner)
+        XCTAssertEqual(player.spoken, ["No connection. I'll send it when you're back online."])
+        XCTAssertEqual(sender.queuedNotes.map(\.url), [file])
+        XCTAssertEqual(sender.queuedNotes.map(\.target), [.conversation("c1")])
+        XCTAssertEqual(sender.queuedNotes.first?.blobRef, .some(nil), "not uploaded: the queue uploads it")
+        XCTAssertEqual(runner.unsentCount, 0, "the queue has it")
+        XCTAssertTrue(sender.voiceNotes.isEmpty, "not sent from here as well")
+        runner.connectionRestored()
+        await drain(runner)
+        XCTAssertTrue(sender.voiceNotes.isEmpty)
+        XCTAssertEqual(sender.queuedNotes.count, 1)
+    }
+
+    /// With a connection the note still goes through the queue, so it
+    /// keeps its place behind anything recorded earlier: with the upload
+    /// already made of it, so it is not uploaded twice.
+    func testOnlineTheNoteGoesThroughTheQueueWithItsUpload() async {
+        let runner = makeRunner()
+        runner.start(.conversation(id: "c1", title: "T", boxName: nil))
+        let file = recordingFile()
+        capture.fileToReturn = file
+        sender.queuesNotes = true
+        runner.send(.words("merge it"))
+        fire(runner, .silence)
+        await drain(runner)
+        XCTAssertEqual(sender.queuedNotes.map(\.url), [file])
+        XCTAssertEqual(sender.queuedNotes.first?.blobRef, "m-1")
+        XCTAssertEqual(sender.uploads.count, 1)
+        XCTAssertTrue(sender.voiceNotes.isEmpty)
+        XCTAssertEqual(runner.unsentCount, 0)
     }
 
     /// Uploaded, then the socket dropped before the send: the engine is
