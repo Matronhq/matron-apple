@@ -327,8 +327,18 @@ public actor JournalSyncEngine {
         syncScope: SyncScope = .everything,
         stats: SyncStatsRecorder? = nil,
         pathMonitorFactory: @escaping @Sendable () -> any NetworkPathMonitoring = { SystemNetworkPathMonitor() },
-        activity: AppActivity = .shared
+        activity: AppActivity = .shared,
+        mediaUploader: (@Sendable (_ file: URL, _ contentType: String) async throws -> String)? = nil,
+        mediaUploadRetryBase: Duration = .seconds(5)
     ) {
+        if let mediaUploader {
+            self.uploadMediaFile = mediaUploader
+        } else {
+            self.uploadMediaFile = { file, contentType in
+                try await api.uploadMedia(fileAt: file, contentType: contentType, progress: nil)
+            }
+        }
+        self.mediaUploadRetryBase = mediaUploadRetryBase
         self.activity = activity
         self.makePathMonitor = pathMonitorFactory
         self.credentialSignals = credentialSignals
@@ -451,6 +461,8 @@ public actor JournalSyncEngine {
         suspensionParker?.cancel()
         refreshSummariesTask?.cancel()
         refreshSummariesTask = nil
+        mediaUploadRetry?.cancel()
+        mediaUploadRetry = nil
         // Don't clobber a terminal offline reason (e.g. auth revocation) that
         // was already set before endSync() was called.
         if case .offline = state {} else {
@@ -829,6 +841,10 @@ public actor JournalSyncEngine {
     /// and kicks a flush — or, when offline, cancels any backoff sleep so
     /// the reconnect (and its connect-flush) happens now.
     public func retryOutboxItem(localID: String) {
+        if ((try? store.mediaOutboxRow(localID: localID)) ?? nil) != nil {
+            retryMediaOutboxItem(localID: localID)
+            return
+        }
         try? store.outboxRequeue(localID: localID)
         sentOnThisConnection.remove(localID)
         // Retrying a failed `/start` asks again.
@@ -847,6 +863,8 @@ public actor JournalSyncEngine {
     public func discardOutboxItem(localID: String) {
         if let row = (try? store.outboxRow(localID: localID)) ?? nil { withdrawStartAsk(for: row) }
         try? store.outboxDelete(localID: localID)
+        // A queued attachment's row, and its file, when that is what it is.
+        try? store.mediaOutboxDelete(localID: localID)
         sentOnThisConnection.remove(localID)
     }
 
@@ -869,7 +887,21 @@ public actor JournalSyncEngine {
     private func handleSendRejected(code: String, detail: String?) {
         while !sendOrderThisConnection.isEmpty {
             let localID = sendOrderThisConnection.removeFirst()
-            if mediaSendsThisConnection.removeValue(forKey: localID) != nil {
+            let wasMedia = mediaSendsThisConnection.removeValue(forKey: localID) != nil
+            // A queued attachment has a row to fail, like a text send. A row
+            // that has already failed is the rejection of a second write of
+            // it (a retry on this connection): absorbed, as for text.
+            if let media = (try? store.mediaOutboxRow(localID: localID)) ?? nil {
+                Self.logger.warning("server rejected queued media send \(localID, privacy: .public): \(code, privacy: .public) \(detail ?? "", privacy: .public)")
+                if media.state == .queued {
+                    try? store.mediaOutboxMarkFailed(localID: localID, error: detail ?? code)
+                    sentOnThisConnection.remove(localID)
+                    // What waited behind it in its conversation can go now.
+                    Task { await self.flushOutbox() }
+                }
+                return
+            }
+            if wasMedia {
                 Self.logger.warning("server rejected media send \(localID, privacy: .public): \(code, privacy: .public) \(detail ?? "", privacy: .public)")
                 return
             }
@@ -906,6 +938,7 @@ public actor JournalSyncEngine {
     /// send-then-pocket flush can finish before the process suspends.
     public var hasPendingOutbox: Bool {
         !((try? store.outboxPending())?.isEmpty ?? true)
+            || !((try? store.mediaOutboxPending())?.isEmpty ?? true)
     }
 
     /// Sends every queued outbox row not yet written to the current
@@ -934,35 +967,290 @@ public actor JournalSyncEngine {
 
     /// One drain pass: sends every eligible queued row FIFO, stopping on
     /// the first transport failure (rows stay queued for the next
-    /// connection's flush).
+    /// connection's flush). Text and uploaded attachments go in the order
+    /// they were queued (`nextQueuedSend`).
     private func drainOutbox() async {
         while let connection = liveConnection {
-            let rows = (try? store.outboxPending()) ?? []
-            guard let next = rows.first(where: { !sentOnThisConnection.contains($0.localID) }) else {
-                return
+            guard let next = nextQueuedSend() else { return }
+            switch next {
+            case .text(let row):
+                do {
+                    try store.outboxMarkAttempt(localID: row.localID)
+                } catch {
+                    // A send whose attempt mark didn't persist can never be
+                    // confirmed (delivery-delete and echo suppression both
+                    // require attempts > 0) — sending it anyway would leave a
+                    // permanent ghost "queued" echo beside the delivered
+                    // message. Stop the drain; the row stays queued for a
+                    // flush whose mark does persist.
+                    Self.logger.warning("outbox flush stopped — markAttempt write failed for \(row.localID, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    return
+                }
+                do {
+                    try await connection.send(.send(convoID: row.convoID, body: row.body,
+                                                    localID: row.localID))
+                    sentOnThisConnection.insert(row.localID)
+                    sendOrderThisConnection.append(row.localID)
+                    awaitConfirmation(of: row.localID, on: connection)
+                } catch {
+                    Self.logger.warning("outbox flush stopped — socket write failed: \(error.localizedDescription, privacy: .public)")
+                    return
+                }
+            case .media(let row, let blobRef):
+                // Marked before the write, for the same reason as text:
+                // only an attempted row is confirmed by its journal frame.
+                do {
+                    try store.mediaOutboxMarkAttempt(localID: row.localID)
+                } catch {
+                    Self.logger.warning("outbox flush stopped — markAttempt write failed for media \(row.localID, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                    return
+                }
+                do {
+                    try await connection.send(.sendMedia(
+                        convoID: row.convoID, type: row.type, blobRef: blobRef, name: row.name,
+                        contentType: row.contentType, size: row.size, caption: row.caption,
+                        batch: row.batch, asFile: row.asFile, localID: row.localID))
+                    sentOnThisConnection.insert(row.localID)
+                    // Its rejection-FIFO slot, as for any media send.
+                    mediaSendsThisConnection[row.localID] = blobRef
+                    sendOrderThisConnection.append(row.localID)
+                    awaitConfirmation(of: row.localID, on: connection)
+                } catch {
+                    Self.logger.warning("outbox flush stopped — socket write of media failed: \(error.localizedDescription, privacy: .public)")
+                    return
+                }
             }
+        }
+    }
+
+    // MARK: Offline media outbox
+
+    private enum QueuedSend {
+        case text(OutboxRecord)
+        case media(MediaOutboxRecord, blobRef: String)
+    }
+
+    /// The oldest queued row, text or attachment, not yet written to this
+    /// connection. An attachment still waiting for its upload holds back
+    /// everything queued after it in the same conversation, so a message
+    /// typed after a voice note never arrives ahead of it; other
+    /// conversations are not held. A failed row holds nothing. On equal
+    /// times the attachment goes first: `sendMedia` stamps a message after
+    /// any text already queued in its conversation.
+    private func nextQueuedSend() -> QueuedSend? {
+        let texts = (try? store.outboxPending()) ?? []
+        let media = (try? store.mediaOutboxPending()) ?? []
+        var text = texts[...]
+        var attachment = media[...]
+        var held: Set<String> = []
+        // Attachments sent together go together: none is written until
+        // every one of them has uploaded.
+        let uploadingBatches = Set(media.filter { $0.blobRef == nil }.compactMap(\.batchID))
+        while true {
+            let takesAttachment: Bool
+            if let nextAttachment = attachment.first {
+                if let nextText = text.first {
+                    takesAttachment = nextAttachment.createdAt <= nextText.createdAt
+                } else {
+                    takesAttachment = true
+                }
+            } else if text.first != nil {
+                takesAttachment = false
+            } else {
+                return nil
+            }
+            if takesAttachment {
+                let row = attachment.removeFirst()
+                if sentOnThisConnection.contains(row.localID) || held.contains(row.convoID) { continue }
+                let batchUploading = row.batchID.map(uploadingBatches.contains) ?? false
+                guard let blobRef = row.blobRef, !batchUploading else {
+                    held.insert(row.convoID)
+                    continue
+                }
+                return .media(row, blobRef: blobRef)
+            } else {
+                let row = text.removeFirst()
+                if sentOnThisConnection.contains(row.localID) || held.contains(row.convoID) { continue }
+                return .text(row)
+            }
+        }
+    }
+
+    /// Uploads a queued attachment's bytes. Injected in tests.
+    private let uploadMediaFile: @Sendable (_ file: URL, _ contentType: String) async throws -> String
+    /// Single-flight latch for `uploadQueuedMedia()`, and its re-run flag,
+    /// as for `flushOutbox()`.
+    private var uploadingMedia = false
+    private var mediaUploadRequestedWhileBusy = false
+    /// The wait before uploads are tried again after one failed on a live
+    /// connection (a flaky link): `mediaUploadRetryBase`, doubled per
+    /// failure in a row, at most a minute. A new connection starts over.
+    private var mediaUploadRetry: Task<Void, Never>?
+    private var mediaUploadFailures = 0
+    private let mediaUploadRetryBase: Duration
+
+    /// Queue-and-send for attachments: the media twin of `sendMessage`.
+    /// The files are moved into the queue's folder and one row each is
+    /// written before anything touches the network, so the message is kept
+    /// across relaunches, draws as a waiting bubble, and goes out when
+    /// there is a connection, in order, once (each row's id is its
+    /// idempotency key on every attempt).
+    ///
+    /// `caption` rides on the first attachment. Several attachments are
+    /// tagged as one batch unless they carry a tag already.
+    ///
+    /// Never throws for being offline. A file that can't be moved or a
+    /// store write that fails throws, with the files the caller passed
+    /// left where they were, so the caller can keep the message.
+    /// Returns the rows' ids, in order.
+    @discardableResult
+    public func sendMedia(convoID: String, attachments: [QueuedMediaAttachment], caption: String?,
+                          now: Date = Date()) throws -> [String] {
+        guard !attachments.isEmpty else { return [] }
+        // After any text already queued in this conversation, so a message
+        // typed just before, in the same millisecond, still goes first.
+        let lastQueuedText = ((try? store.outboxPending()) ?? [])
+            .filter { $0.convoID == convoID }.map(\.createdAt).max()
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        let createdAt = max(nowMs, lastQueuedText.map { $0 + 1 } ?? nowMs)
+        let untagged = attachments.filter { $0.batch == nil }.count
+        let freshBatchID = untagged > 1 ? UUID().uuidString : nil
+        var freshIndex = 0
+        var rows: [MediaOutboxRecord] = []
+        var moved: [(file: String, from: URL)] = []
+        func putBack() {
+            for entry in moved {
+                try? FileManager.default.moveItem(at: MediaOutboxFiles.url(for: entry.file), to: entry.from)
+            }
+        }
+        do {
+            for (position, attachment) in attachments.enumerated() {
+                let localID = UUID().uuidString
+                let file = try MediaOutboxFiles.adopt(attachment.fileURL, localID: localID)
+                moved.append((file, attachment.fileURL))
+                let size = (try? FileManager.default.attributesOfItem(
+                    atPath: MediaOutboxFiles.url(for: file).path)[.size] as? Int) ?? 0
+                var batch = attachment.batch
+                if batch == nil, let freshBatchID {
+                    freshIndex += 1
+                    batch = AttachmentBatchTag(id: freshBatchID, index: freshIndex, total: untagged)
+                }
+                let trimmed = position == 0 ? caption.flatMap { $0.isEmpty ? nil : $0 } : nil
+                rows.append(MediaOutboxRecord(
+                    localID: localID, convoID: convoID, createdAt: createdAt, position: position,
+                    file: file, type: attachment.type, name: attachment.name,
+                    contentType: attachment.contentType, size: size, caption: trimmed,
+                    batch: batch, asFile: attachment.asFile, blobRef: attachment.blobRef))
+            }
+            try store.mediaOutboxInsert(rows)
+        } catch {
+            putBack()
+            throw error
+        }
+        if liveConnection != nil {
+            Task { await self.uploadQueuedMedia() }
+            // One that came already uploaded has nothing to wait for.
+            if rows.contains(where: { $0.blobRef != nil }) { Task { await self.flushOutbox() } }
+        } else {
+            announceQueuedWithoutConnection()
+        }
+        return rows.map(\.localID)
+    }
+
+    /// Uploads every queued attachment that has no upload yet, oldest
+    /// first, then lets the flush send them. One that the server refuses
+    /// (too large, over quota) fails with Retry; anything else (no route,
+    /// a timeout, a server error) leaves it queued and tries again later.
+    private func uploadQueuedMedia() async {
+        guard !uploadingMedia else {
+            mediaUploadRequestedWhileBusy = true
+            return
+        }
+        uploadingMedia = true
+        defer { uploadingMedia = false }
+        mediaUploadRetry?.cancel()
+        mediaUploadRetry = nil
+        repeat {
+            mediaUploadRequestedWhileBusy = false
+            await uploadQueuedMediaPass()
+        } while mediaUploadRequestedWhileBusy
+    }
+
+    private func uploadQueuedMediaPass() async {
+        while liveConnection != nil {
+            let rows = (try? store.mediaOutboxPending()) ?? []
+            guard let next = rows.first(where: { $0.blobRef == nil }) else { return }
             do {
-                try store.outboxMarkAttempt(localID: next.localID)
+                let blobRef = try await uploadMediaFile(next.fileURL, next.contentType)
+                // Discarded, or signed out, while it uploaded: nothing to record.
+                guard let row = (try? store.mediaOutboxRow(localID: next.localID)) ?? nil,
+                      row.state == .queued else { continue }
+                try store.mediaOutboxSetBlobRef(localID: next.localID, blobRef: blobRef)
+                mediaUploadFailures = 0
+                Task { await self.flushOutbox() }
             } catch {
-                // A send whose attempt mark didn't persist can never be
-                // confirmed (delivery-delete and echo suppression both
-                // require attempts > 0) — sending it anyway would leave a
-                // permanent ghost "queued" echo beside the delivered
-                // message. Stop the drain; the row stays queued for a
-                // flush whose mark does persist.
-                Self.logger.warning("outbox flush stopped — markAttempt write failed for \(next.localID, privacy: .public): \(error.localizedDescription, privacy: .public)")
+                let fileGone = !FileManager.default.fileExists(atPath: next.fileURL.path)
+                if fileGone || Self.isRefusedUpload(error) {
+                    let reason = fileGone ? "The file is no longer on this device" : error.localizedDescription
+                    Self.logger.warning("queued media \(next.localID, privacy: .public) failed: \(reason, privacy: .public)")
+                    do {
+                        try store.mediaOutboxMarkFailed(localID: next.localID, error: reason)
+                    } catch {
+                        // Still queued: come back to it rather than spin on it.
+                        scheduleMediaUploadRetry()
+                        return
+                    }
+                    // It no longer holds back what was queued after it.
+                    Task { await self.flushOutbox() }
+                    continue
+                }
+                Self.logger.warning("queued media \(next.localID, privacy: .public) upload didn't get through, will retry: \(error.localizedDescription, privacy: .public)")
+                scheduleMediaUploadRetry()
                 return
             }
-            do {
-                try await connection.send(.send(convoID: next.convoID, body: next.body,
-                                                localID: next.localID))
-                sentOnThisConnection.insert(next.localID)
-                sendOrderThisConnection.append(next.localID)
-                awaitConfirmation(of: next.localID, on: connection)
-            } catch {
-                Self.logger.warning("outbox flush stopped — socket write failed: \(error.localizedDescription, privacy: .public)")
-                return
+        }
+    }
+
+    /// Whether an upload error is the server's refusal of this file, which
+    /// sending again unchanged can't fix, rather than a connection that
+    /// didn't carry it.
+    static func isRefusedUpload(_ error: Error) -> Bool {
+        guard let error = error as? JournalAPIError else { return false }
+        switch error {
+        case .http(let status, _):
+            return (400..<500).contains(status) && status != 408 && status != 429
+        case .forbidden, .notFound, .conflict, .accountLocked, .approvalRequired, .approvalInvalid, .badCredentials:
+            return true
+        case .transport, .rateLimited, .lockedOut, .unauthenticated:
+            return false
+        }
+    }
+
+    private func scheduleMediaUploadRetry() {
+        mediaUploadFailures += 1
+        let doublings = min(mediaUploadFailures - 1, 4)
+        let delay = min(mediaUploadRetryBase * (1 << doublings), .seconds(60))
+        mediaUploadRetry?.cancel()
+        mediaUploadRetry = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            await self?.uploadQueuedMedia()
+        }
+    }
+
+    /// The user's retry of a failed (or waiting) queued attachment.
+    private func retryMediaOutboxItem(localID: String) {
+        try? store.mediaOutboxRequeue(localID: localID)
+        sentOnThisConnection.remove(localID)
+        mediaUploadFailures = 0
+        if liveConnection != nil {
+            Task {
+                await self.uploadQueuedMedia()
+                await self.flushOutbox()
             }
+        } else {
+            announceQueuedWithoutConnection()
+            nudge()
         }
     }
 
@@ -997,7 +1285,14 @@ public actor JournalSyncEngine {
             else { return nil }
             return row
         }
-        guard stillOwed() != nil else {
+        // A queued attachment waits the same way; it has its own table.
+        func attachmentStillOwed() -> Bool {
+            guard confirmationWaits[localID] == token,
+                  let row = (try? store.mediaOutboxRow(localID: localID)) ?? nil
+            else { return false }
+            return row.state == .queued
+        }
+        guard stillOwed() != nil || attachmentStillOwed() else {
             if confirmationWaits[localID] == token { confirmationWaits[localID] = nil }
             return false
         }
@@ -1011,6 +1306,15 @@ public actor JournalSyncEngine {
             try await connection.ping(timeout: Self.watchdogPingTimeout)
         } catch {
             return true
+        }
+        if attachmentStillOwed() {
+            Self.logger.warning("outbox attachment \(localID, privacy: .public) unconfirmed after \(self.sendConfirmationTimeout, privacy: .public)")
+            try? store.mediaOutboxMarkFailed(localID: localID, error: "No delivery confirmation")
+            sentOnThisConnection.remove(localID)
+            mediaSendsThisConnection[localID] = nil
+            sendOrderThisConnection.removeAll { $0 == localID }
+            confirmationWaits[localID] = nil
+            return false
         }
         guard let row = stillOwed() else { return false }
         Self.logger.warning("outbox send \(localID, privacy: .public) unconfirmed after \(self.sendConfirmationTimeout, privacy: .public), attempts=\(row.attempts, privacy: .public)")
@@ -2288,6 +2592,10 @@ public actor JournalSyncEngine {
                 mediaSendsThisConnection.removeAll()
                 confirmationWaits.removeAll()
                 Task { await self.flushOutbox() }
+                // Queued attachments not uploaded yet start now; the ones
+                // already uploaded go out with the flush above.
+                mediaUploadFailures = 0
+                Task { await self.uploadQueuedMedia() }
                 // Socket is up: either we're already caught up, or the
                 // server is about to replay the backlog. The latter is
                 // "loading history", not "connecting" — the distinction

@@ -23,6 +23,7 @@ final class ObservationRegionTests: XCTestCase {
     /// observation of that table.
     enum Table: String, CaseIterable {
         case conversation, event, meta, outbox
+        case mediaOutbox = "media_outbox"
         case summaryEntry = "summary_entry"
         case agent, item
         case itemComment = "item_comment"
@@ -46,6 +47,11 @@ final class ObservationRegionTests: XCTestCase {
             case .outbox:
                 try db.execute(sql: "INSERT INTO outbox(local_id, convo_id, body, created_at) VALUES(?, 'c-other', 'b', 0)",
                                arguments: [k])
+            case .mediaOutbox:
+                try db.execute(sql: """
+                    INSERT INTO media_outbox(local_id, convo_id, created_at, file, type, name, content_type, size)
+                    VALUES(?, 'c-other', 0, 'f', 'file', 'n', 'audio/mp4', 1)
+                    """, arguments: [k])
             case .summaryEntry:
                 try db.execute(sql: "INSERT INTO summary_entry(convo_id, seq, toc, detail, created_at) VALUES(?, 1, 't', 'd', 0)",
                                arguments: [k])
@@ -356,6 +362,10 @@ final class ObservationRegionTests: XCTestCase {
 
     func testOutboxStream() async throws {
         try await assertConstantRegion("outboxStream", reads: [.outbox]) { $0.outboxStream(convoID: "c1") }
+    }
+
+    func testMediaOutboxStream() async throws {
+        try await assertConstantRegion("mediaOutboxStream", reads: [.mediaOutbox]) { $0.mediaOutboxStream(convoID: "c1") }
     }
 
     func testSummaryEntriesStream() async throws {

@@ -36,8 +36,9 @@ public final class ItemDetailViewModel {
     public var error: String?
     /// Replies between Send and the thread showing them, oldest first. Send
     /// clears the field and tray at the tap (as chat does), and a reply
-    /// uploads before it is queued and is queued before the outbox stream
-    /// shows it — without these it would be visible nowhere in between.
+    /// is queued (after its uploads, where the sync keeps no files) before
+    /// the outbox stream shows it — without these it would be visible
+    /// nowhere in between.
     /// Hosts draw each as a "Sending…" row at the end of the thread. A list,
     /// not one slot: as in chat, the next reply can be sent while an
     /// earlier one is still settling, and each is settled by its own id.
@@ -1267,6 +1268,12 @@ public final class ItemDetailViewModel {
     /// — the outbox record needs it before the enqueue call returns so the
     /// pending-comments stream can show it).
     ///
+    /// Where the sync keeps a reply's files itself
+    /// (`ItemsSyncing.queueReply`), nothing is uploaded here: the
+    /// reply is queued with its files on the device, shows in the thread
+    /// as waiting, and is uploaded and posted when there is a connection.
+    /// The upload-first send described below is for a sync without that.
+    ///
     /// Mirrors `ComposerViewModel.send()`: the field and tray clear in the
     /// same tick as the tap, so text typed while the uploads run (the Mac
     /// field stays editable) is the NEXT reply, never wiped by a late
@@ -1330,6 +1337,36 @@ public final class ItemDetailViewModel {
         // with the edit: already uploaded, they are named again, not re-sent.
         let carried = replaces.flatMap { id in comments.first { $0.id == id } }?.attachments ?? []
         sendingReplies.append(SendingReply(localID: localID, body: text, attachmentCount: carried.count + attachments.count, replaces: replaces))
+        if !attachments.isEmpty {
+            // Queued with its files still on this device: nothing is
+            // uploaded here, so having no connection is not a failure. The
+            // thread shows the reply as waiting and the sync uploads the
+            // files and posts it, once, when it can.
+            let files = attachments.map { a in
+                QueuedMediaAttachment(fileURL: a.url, type: a.isImage ? "image" : "file", name: a.filename,
+                                      contentType: a.mimeType, asFile: a.sendsAsFile)
+            }
+            switch await sync.queueReply(itemID: itemID, localID: localID, body: text, attachments: carried,
+                                         files: files, replaces: replaces) {
+            case .queued:
+                // The files have moved into the queue; their staging folders go.
+                attachments.forEach { $0.deleteStagedCopy() }
+                unsentReplies?.endSend(localID, for: unsentPlace, epoch: unsentEpoch)
+                if let index = sendingReplies.firstIndex(where: { $0.localID == localID }) {
+                    sendingReplies[index].isQueued = true
+                }
+                settleSendingReplies()
+                return nil
+            case .notQueued:
+                // Nothing was queued and every file is where it was.
+                restoreUnsent(attachments, text: pending, note: note, localID: localID)
+                restoreReplacing(replaces, with: pending)
+                return "Couldn't queue your reply."
+            case .unavailable:
+                // A sync that keeps no files: upload here, then queue.
+                break
+            }
+        }
         var uploaded: [TrackerAttachment] = []
         do {
             for a in attachments {

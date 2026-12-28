@@ -898,9 +898,12 @@ public actor ItemsSync {
     /// (`tapPromptDigest`) and when. The drain compares them with the
     /// question as it is now before it sends (`queuedTapVerdict`). Absent
     /// on typed replies and on rows queued by an older build.
+    /// `files` (a reply's attachments not uploaded yet) likewise optional:
+    /// the drain uploads each and moves it to `attachments` before it posts.
     private struct CommentPayload: Codable {
         var body: String; var attachments: [TrackerAttachment]; var action: String?; var replyTo: String?; var replaces: String?
         var selected: [String]?
+        var files: [QueuedReplyFile]?
         var seenDigest: String?
         var queuedAt: Int64?
 
@@ -1141,6 +1144,50 @@ public actor ItemsSync {
         return true
     }
 
+    /// Queues a reply whose `files` are still on this device: they are
+    /// moved into the queue's folder (`MediaOutboxFiles`) and the reply's
+    /// outbox row is written before anything touches the network, so it is
+    /// kept with no connection and across relaunches. The drain uploads
+    /// each file, then posts the comment once under `localID`, in order
+    /// with every other queued write. `attachments` are ones already
+    /// uploaded (an edited reply's), and come first.
+    ///
+    /// Returns `.notQueued`, with the files where they were, when nothing
+    /// was queued (stopped, a file that couldn't be moved, or the local
+    /// write failed).
+    @discardableResult
+    public func queueReply(itemID: String, localID: String, body: String, attachments: [TrackerAttachment],
+                           files: [QueuedMediaAttachment], replaces: String?) async -> ReplyQueueResult {
+        guard !stopped else { return .notQueued }
+        var moved: [(file: String, from: URL)] = []
+        func putBack() {
+            for entry in moved {
+                try? FileManager.default.moveItem(at: MediaOutboxFiles.url(for: entry.file), to: entry.from)
+            }
+        }
+        var queued: [QueuedReplyFile] = []
+        do {
+            for (index, attachment) in files.enumerated() {
+                let file = try MediaOutboxFiles.adopt(attachment.fileURL, localID: "reply-\(localID)-\(index + 1)")
+                moved.append((file, attachment.fileURL))
+                let size = (try? FileManager.default.attributesOfItem(
+                    atPath: MediaOutboxFiles.url(for: file).path)[.size] as? Int) ?? 0
+                queued.append(QueuedReplyFile(file: file, mime: attachment.contentType, name: attachment.name, size: Int64(size)))
+            }
+        } catch {
+            Self.logger.error("queueReply couldn't keep a file for \(localID, privacy: .public): \(error.localizedDescription, privacy: .public)")
+            putBack()
+            return .notQueued
+        }
+        guard insertCommentRow(itemID: itemID, localID: localID, body: body, attachments: attachments, action: nil,
+                               replaces: replaces, files: queued) else {
+            putBack()
+            return .notQueued
+        }
+        Task { [weak self] in await self?.drainOutbox() }
+        return .queued
+    }
+
     /// The most attachments the journal accepts on one comment (its
     /// `ATTACHMENTS_MAX`). A reply with more is queued as several comments.
     public static let maxAttachmentsPerComment = 20
@@ -1162,19 +1209,39 @@ public actor ItemsSync {
         }
     }
 
+    /// `commentBatches` for a reply some of whose attachments are still
+    /// files on this device: the uploaded ones first, then the files, in
+    /// order, at most `maxAttachmentsPerComment` of both to a comment.
+    static func replyParts(localID: String, body: String, attachments: [TrackerAttachment], files: [QueuedReplyFile],
+                           action: String?, replyTo: String?)
+        -> [(localID: String, body: String, attachments: [TrackerAttachment], files: [QueuedReplyFile], action: String?, replyTo: String?)] {
+        let size = maxAttachmentsPerComment
+        let uploaded = attachments.count
+        let total = uploaded + files.count
+        guard total > size else { return [(localID, body, attachments, files, action, replyTo)] }
+        return stride(from: 0, to: total, by: size).enumerated().map { index, start in
+            let end = min(start + size, total)
+            let sent = Array(attachments[min(start, uploaded)..<min(end, uploaded)])
+            let local = Array(files[max(start - uploaded, 0)..<max(end - uploaded, 0)])
+            return index == 0 ? (localID, body, sent, local, action, replyTo)
+                : (ItemOutboxRecord.replyPartID(localID, index: index + 1), "", sent, local, nil, nil)
+        }
+    }
+
     @discardableResult
     private func insertCommentRow(itemID: String, localID: String, body: String, attachments: [TrackerAttachment], action: String?, replyTo: String? = nil, replaces: String? = nil,
-                                  seenDigest: String? = nil) -> Bool {
+                                  files: [QueuedReplyFile] = [], seenDigest: String? = nil) -> Bool {
         // One timestamp for every part: the outbox orders by time, then
         // local id, and the parts' ids sort in order and together, so no
         // other reply queued in the same instant can land between them.
         let now = Int64(Date().timeIntervalSince1970 * 1000)
-        let rows = Self.commentBatches(localID: localID, body: body, attachments: attachments, action: action, replyTo: replyTo)
+        let rows = Self.replyParts(localID: localID, body: body, attachments: attachments, files: files, action: action, replyTo: replyTo)
             .map { batch in
                 // Only the reply's first part stands in for the original.
                 let payload = (try? String(data: JSONEncoder().encode(CommentPayload(body: batch.body, attachments: batch.attachments,
                                                                                      action: batch.action, replyTo: batch.replyTo,
                                                                                      replaces: batch.localID == localID ? replaces : nil,
+                                                                                     files: batch.files.isEmpty ? nil : batch.files,
                                                                                      seenDigest: batch.action == nil ? nil : seenDigest,
                                                                                      queuedAt: batch.action == nil ? nil : now)),
                                            encoding: .utf8)) ?? "{}"
@@ -1339,6 +1406,9 @@ public actor ItemsSync {
     /// retryable — the safe default for something we don't recognize is to
     /// not silently drop or freeze a user's data.
     private func disposition(for error: Error) -> FailureDisposition {
+        // A queued file that has gone from this device can't be uploaded
+        // on any later try.
+        if error is QueuedReplyFileMissing { return .poison }
         guard let apiError = error as? JournalAPIError else { return .retryable }
         switch apiError {
         case .unauthenticated, .badCredentials, .forbidden:
@@ -1380,6 +1450,7 @@ public actor ItemsSync {
     /// `message`), otherwise the status. The For you list shows it too,
     /// when a tap on one of its rows is refused.
     static func rejectionReason(for error: Error) -> String {
+        if let missing = error as? QueuedReplyFileMissing { return missing.localizedDescription }
         switch error as? JournalAPIError {
         case .http(_, "unknown_action"):
             // A tap on a button the question no longer offers.
@@ -1476,6 +1547,32 @@ public actor ItemsSync {
         cancelQueuedComment(localID: localID)
     }
 
+    /// Uploads the files a queued reply still holds on this device, in
+    /// order, recording each upload on the row as it lands (so a later
+    /// attempt names the same upload instead of making another) and
+    /// removing the file. Returns the payload ready to post, or `nil` when
+    /// the reply was cancelled or held back, or sync stopped, meanwhile.
+    /// Throws what an upload threw: the caller's failure handling applies
+    /// to it as to the post.
+    private func uploadQueuedFiles(localID: String, payload: CommentPayload) async throws -> CommentPayload? {
+        var p = payload
+        while let next = p.files?.first {
+            guard FileManager.default.fileExists(atPath: next.fileURL.path) else {
+                throw QueuedReplyFileMissing(name: next.name)
+            }
+            // Streamed from the file: a large video is never read into memory.
+            let blobRef = try await api.uploadMedia(fileAt: next.fileURL, contentType: next.mime)
+            guard !stopped else { return nil }
+            p.attachments.append(TrackerAttachment(blobRef: blobRef, mime: next.mime, name: next.name, size: next.size))
+            p.files?.removeFirst()
+            if p.files?.isEmpty == true { p.files = nil }
+            guard let current = try store.itemOutboxRecord(localID: localID), !current.isRejected else { return nil }
+            let json = String(data: try JSONEncoder().encode(p), encoding: .utf8) ?? "{}"
+            guard try store.itemOutboxSetPayload(localID: localID, payloadJSON: json, uploadedFile: next.file) else { return nil }
+        }
+        return p
+    }
+
     private func drainOnce() async -> DrainOutcome {
         // Rows wait until a `refresh` proves the tracker routes exist on
         // this journal (fix round 2, IMPORTANT #3a) — draining against an
@@ -1510,7 +1607,7 @@ public actor ItemsSync {
                 switch row.op {
                 case "comment":
                     guard let itemID = row.itemID, let data = row.payloadJSON.data(using: .utf8),
-                          let p = try? JSONDecoder().decode(CommentPayload.self, from: data) else { try store.itemOutboxDelete(localID: row.localID); continue }
+                          var p = try? JSONDecoder().decode(CommentPayload.self, from: data) else { try store.itemOutboxDelete(localID: row.localID); continue }
                     if p.isTap {
                         // A tap that waited is only sent if the question is
                         // still the one the user answered.
@@ -1534,6 +1631,16 @@ public actor ItemsSync {
                             await refreshItem(id: itemID)
                             continue
                         }
+                    }
+                    if p.files?.isEmpty == false {
+                        // Nothing of the comment has been posted while its
+                        // files upload, so Cancel can still withdraw it.
+                        postingLocalID = nil
+                        guard let ready = try await uploadQueuedFiles(localID: row.localID, payload: p) else { continue }
+                        p = ready
+                        postingLocalID = row.localID
+                        // Cancelled between the last upload and here.
+                        guard (try? store.itemOutboxContains(localID: row.localID)) != false else { continue }
                     }
                     let r = try await postComment(itemID: itemID, payload: p, idempotencyKey: row.localID)
                     guard !stopped else { return .clean }
@@ -1631,6 +1738,28 @@ public actor ItemsSync {
         if let retryAttempts { return .retry(attempts: retryAttempts) }
         return .clean
     }
+}
+
+/// A queued reply's file is no longer on this device, so the reply can't
+/// be sent as it was written.
+struct QueuedReplyFileMissing: LocalizedError {
+    let name: String
+    var errorDescription: String? {
+        name.isEmpty ? "Not sent: an attached file is no longer on this device."
+                     : "Not sent: \(name) is no longer on this device."
+    }
+}
+
+/// What queueing a reply with its files still on the device did
+/// (`ItemsSync.queueReply`).
+public enum ReplyQueueResult: Equatable, Sendable {
+    /// Kept on the device: the sync uploads the files and posts it.
+    case queued
+    /// Nothing was queued, and the files are where they were.
+    case notQueued
+    /// This sync keeps no files (a test double): the caller uploads them
+    /// itself and queues the comment with the uploads.
+    case unavailable
 }
 
 /// What `ItemsSync.sendTap` did with a tap.

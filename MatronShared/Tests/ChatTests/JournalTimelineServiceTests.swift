@@ -1000,6 +1000,121 @@ final class JournalTimelineServiceTests: XCTestCase {
         try await waitUntil { await collector.values.last?.contains { $0.id == "echo:F" } == false }
     }
 
+    // MARK: a queued voice note shows as a waiting bubble until its own row lands
+
+    private func recording() throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("timeline-queue-tests-\(UUID().uuidString).m4a")
+        try Data("audio".utf8).write(to: url)
+        return url
+    }
+
+    func testQueuedVoiceNoteOfflineRendersAsAWaitingVoiceNote() async throws {
+        let store = try makeStore()
+        let api = JournalAPI(serverURL: URL(string: "https://x")!)
+        // Never started: no connection, as when genuinely offline.
+        let engine = makeEngine(store: store, connector: FakeJournalConnector([]), api: api)
+        let service = JournalTimelineService(convoID: "c1", store: store, engine: engine, api: api, session: makeSession())
+        XCTAssertTrue(service.queuesMedia)
+        let (collector, task) = collectItems(service.items())
+        defer { task.cancel() }
+        try await waitUntil { await collector.values.last != nil }
+
+        try await service.sendText("typed first", inReplyTo: nil)
+        try await service.queueMedia(
+            [QueuedMediaAttachment(fileURL: try recording(), type: "file", name: "voice-note.m4a",
+                                   contentType: "audio/mp4")],
+            caption: "with words")
+
+        try await waitUntil { await collector.values.last?.count == 2 }
+        let items = await collector.values.last!
+        XCTAssertEqual(items.map(\.sendState), [.queued, .queued])
+        let note = try XCTUnwrap(items.last)
+        XCTAssertTrue(note.isOwn)
+        XCTAssertEqual(note.voiceNote, VoiceNoteTranscript.none, "drawn as a voice note, not a file")
+        guard case let .file(url, filename, caption, _, expired, contentType) = note.kind else {
+            return XCTFail("expected a file bubble")
+        }
+        XCTAssertNil(url)
+        XCTAssertEqual(filename, "voice-note.m4a")
+        XCTAssertEqual(caption, "with words")
+        XCTAssertFalse(expired)
+        XCTAssertEqual(contentType, "audio/mp4")
+        let row = try XCTUnwrap(try store.mediaOutboxPending().first)
+        XCTAssertEqual(note.id, "echo:\(row.localID)")
+    }
+
+    /// A queued photo's bubble names its file in the queue, so the picture
+    /// shows while it waits; a queued file's has nothing to open.
+    func testAQueuedImageNamesItsFileOnThisDevice() {
+        let photo = MediaOutboxRecord(localID: "M1", convoID: "c1", createdAt: 1_000, file: "M1.png", type: "image",
+                                      name: "pic.png", contentType: "image/png", size: 7, caption: "look")
+        let item = JournalTimelineService.pendingMediaItem(photo, ownSender: "user:alice", sendState: .queued)
+        XCTAssertEqual(item.id, "echo:M1")
+        XCTAssertEqual(item.sendState, .queued)
+        XCTAssertNil(item.voiceNote)
+        guard case let .image(url, caption, sizeBytes, expired) = item.kind else { return XCTFail("expected an image bubble") }
+        XCTAssertEqual(url, MediaOutboxFiles.url(for: "M1.png"))
+        XCTAssertEqual(caption, "look")
+        XCTAssertEqual(sizeBytes, 7)
+        XCTAssertFalse(expired)
+
+        let document = MediaOutboxRecord(localID: "M2", convoID: "c1", createdAt: 1_000, file: "M2.pdf", type: "file",
+                                         name: "notes.pdf", contentType: "application/pdf", size: 9)
+        guard case let .file(fileURL, filename, _, _, _, _) = JournalTimelineService.pendingMediaItem(
+            document, ownSender: "user:alice", sendState: .queued).kind else { return XCTFail("expected a file bubble") }
+        XCTAssertNil(fileURL)
+        XCTAssertEqual(filename, "notes.pdf")
+    }
+
+    func testQueuedVoiceNoteLeavesWhenItsOwnRowArrives() async throws {
+        let store = try makeStore()
+        let api = JournalAPI(serverURL: URL(string: "https://x")!)
+        let engine = makeEngine(store: store, connector: FakeJournalConnector([]), api: api)
+        let service = JournalTimelineService(convoID: "c1", store: store, engine: engine, api: api, session: makeSession())
+        try store.mediaOutboxInsert([MediaOutboxRecord(
+            localID: "M1", convoID: "c1", createdAt: 1_000, file: "M1.m4a", type: "file",
+            name: "voice-note.m4a", contentType: "audio/mp4", size: 5, blobRef: "b1", attempts: 1)])
+        let (collector, task) = collectItems(service.items())
+        defer { task.cancel() }
+        try await waitUntil { await collector.values.last?.contains { $0.id == "echo:M1" } == true }
+
+        // Its own journal row confirms it: one bubble, the delivered one.
+        _ = try store.applyJournal(JournalEvent(
+            seq: 1, convoID: "c1", ts: Date(timeIntervalSince1970: 2), sender: "user:alice", type: JournalEventType.file,
+            payloadData: Data(#"{"blob_ref":"b1","name":"voice-note.m4a","content_type":"audio/mp4"}"#.utf8)))
+        try await waitUntil {
+            guard let last = await collector.values.last else { return false }
+            return last.map(\.id) == ["1"]
+        }
+        let items = await collector.values.last!
+        XCTAssertEqual(items.first?.sendState, .sent)
+        XCTAssertTrue(try store.mediaOutboxPending().isEmpty)
+    }
+
+    func testFailedQueuedVoiceNoteShowsFailedAndCanBeRetriedOrDiscarded() async throws {
+        let store = try makeStore()
+        let api = JournalAPI(serverURL: URL(string: "https://x")!)
+        let engine = makeEngine(store: store, connector: FakeJournalConnector([]), api: api)
+        let service = JournalTimelineService(convoID: "c1", store: store, engine: engine, api: api, session: makeSession())
+        try store.mediaOutboxInsert([MediaOutboxRecord(
+            localID: "M1", convoID: "c1", createdAt: 1_000, file: "M1.m4a", type: "file",
+            name: "voice-note.m4a", contentType: "audio/mp4", size: 5,
+            state: .failed, lastError: "This file is too large")])
+        let (collector, task) = collectItems(service.items())
+        defer { task.cancel() }
+        try await waitUntil { await collector.values.last?.contains { $0.id == "echo:M1" } == true }
+        let shown = await collector.values.last!
+        XCTAssertEqual(shown.first?.sendState, .failed(reason: "This file is too large"))
+
+        await service.retrySend(itemID: "echo:M1")
+        XCTAssertEqual(try store.mediaOutboxPending().map(\.localID), ["M1"])
+
+        await service.discardSend(itemID: "echo:M1")
+        XCTAssertNil(try store.mediaOutboxRow(localID: "M1"))
+        try await waitUntil { await collector.values.last?.contains { $0.id == "echo:M1" } == false }
+    }
+
     // MARK: prompt replies must target a real journal row
 
     func testSendButtonResponseRejectsNonNumericPromptID() async throws {

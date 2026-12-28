@@ -1183,6 +1183,12 @@ public final class JournalStore: @unchecked Sendable {
                 t.add(column: "marked_unread", .boolean).notNull().defaults(to: false)
             }
         }
+        // Attachments waiting to be sent (`MediaOutboxRecord`): the media
+        // twin of `outbox`, so a voice note sent with no connection is
+        // kept and goes out when the connection returns.
+        migrator.registerMigration("media_outbox") { db in
+            try Self.createMediaOutbox(db)
+        }
         return migrator
     }
 
@@ -1918,6 +1924,13 @@ public final class JournalStore: @unchecked Sendable {
                let body = payload["body"] as? String {
                 try Self.outboxDeleteFirstMatching(db, convoID: event.convoID, body: body)
             }
+            // The same for a queued attachment: its own file or image event
+            // names the upload it sent, which is an exact match.
+            if event.sender == ownSender,
+               event.type == JournalEventType.file || event.type == JournalEventType.image,
+               let blobRef = payload["blob_ref"] as? String {
+                try Self.mediaOutboxConfirm(db, convoID: event.convoID, blobRef: blobRef)
+            }
             return true
     }
 
@@ -2102,6 +2115,14 @@ public final class JournalStore: @unchecked Sendable {
                     _ = confirmedSeqs.withLock { $0.remove(seq) }
                 })
             }
+        }
+        // Queued attachments are confirmed the same way, by the upload the
+        // event names.
+        for e in events where e.sender == ownSender
+            && (e.type == JournalEventType.file || e.type == JournalEventType.image) {
+            guard let blobRef = e.payload["blob_ref"] as? String else { continue }
+            try Self.mediaOutboxConfirm(db, convoID: e.convoID, blobRef: blobRef,
+                                        journaledAtMs: Int64(e.ts.timeIntervalSince1970 * 1000))
         }
         // Paginated rows can include unread messages (e.g. the refill
         // after a snapshot_required wipe re-fetches the newest page).
@@ -2853,7 +2874,12 @@ public final class JournalStore: @unchecked Sendable {
     /// tracker comments/creates — clears both `outbox` and `item_outbox`.
     public func wipeOutbox() throws {
         try metrics.measureWrite("wipeOutbox", on: db) { db in
-            try db.execute(sql: "DELETE FROM outbox; DELETE FROM item_outbox;")
+            // Queued attachments go with their files.
+            let queuedFiles = try String.fetchAll(db, sql: "SELECT file FROM media_outbox")
+            // And the files queued replies on items still hold.
+            try Self.dropQueuedReplyFiles(db)
+            try db.execute(sql: "DELETE FROM outbox; DELETE FROM item_outbox; DELETE FROM media_outbox;")
+            db.afterNextTransaction(onCommit: { _ in queuedFiles.forEach(MediaOutboxFiles.remove) }, onRollback: { _ in })
             try db.execute(sql: "DELETE FROM meta WHERE key IN (?, ?)",
                            arguments: [Self.unmarkRetriesKey, Self.unmarkRetryEchoesKey])
         }
