@@ -39,8 +39,15 @@ enum BackgroundCatchUp {
 
     /// Returns whether the run brought anything new: journal events, or
     /// sends delivered. `false` also when signed out.
+    ///
+    /// `drainWait` is how long to wait for queued sends to go out once the
+    /// socket is up (the settle time when `nil`). A run that ends with some
+    /// still queued asks iOS for another turn and tells the user once
+    /// (`QueuedSendsNotice`); one that empties the queues takes that notice
+    /// away.
     @discardableResult
-    static func run(dependencies: AppDependencies) async -> Bool {
+    static func run(dependencies: AppDependencies, drainWait: Duration? = nil,
+                    notice: QueuedSendsNotice = .shared) async -> Bool {
         // Installed by the window's bootstrap too; a cold background launch
         // has no window, and a parked engine needs this to hear of a resume.
         dependencies.installLifecycleHooks()
@@ -51,7 +58,8 @@ enum BackgroundCatchUp {
         guard let restored = try? await dependencies.auth.restoreSession() else { return false }
         let engine = dependencies.syncEngine(for: restored)
         let eventsBefore = await engine.appliedEventCount
-        let outboxBefore = await engine.hasPendingOutbox
+        let queued = dependencies.queuedSends(for: restored)
+        let queuedBefore = await queued.snapshot()
         // No-op when already running.
         await engine.beginSync()
         await engine.nudge()
@@ -74,14 +82,27 @@ enum BackgroundCatchUp {
         }
         await wait.value
         cap.cancel()
+        // The item outbox retries on a timer that does not run while the
+        // process is suspended: start it now rather than wait for one.
+        if queuedBefore.pending { dependencies.drainItemOutbox(for: restored) }
         // Owed only when there was a catch-up or sends are still pending.
         var needsSettle = !alreadyCaughtUp
-        if !needsSettle { needsSettle = await engine.hasPendingOutbox }
+        if !needsSettle { needsSettle = await queued.hasPending }
+        let settleStarted = ContinuousClock.now
         if needsSettle {
             try? await Task.sleep(for: settle)
         }
+        var queuedAfter = await queued.snapshot()
+        while queuedAfter.pending, !Task.isCancelled, ContinuousClock.now - settleStarted < (drainWait ?? settle) {
+            try? await Task.sleep(for: .milliseconds(500))
+            queuedAfter = await queued.snapshot()
+        }
         let eventsAfter = await engine.appliedEventCount
-        let outboxAfter = await engine.hasPendingOutbox
-        return eventsAfter > eventsBefore || (outboxBefore && !outboxAfter)
+        // Called off (iOS's time ran out): whoever cancelled reports the
+        // run, and the queue's state is for the next one to judge.
+        guard !Task.isCancelled else { return eventsAfter > eventsBefore }
+        if queuedAfter.pending { MatronAppDelegate.scheduleQueuedSend() }
+        await notice.update(queuedAfter, stuck: queuedAfter.pending)
+        return eventsAfter > eventsBefore || (queuedBefore.pending && !queuedAfter.pending)
     }
 }

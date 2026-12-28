@@ -166,14 +166,19 @@ targets:
         # backgrounded (switching apps mid-note). Only bites while the
         # recorder holds an active audio session; the rest of the time the
         # app suspends as before.
+        # processing — a BGProcessingTask that sends what was still queued
+        # when the app left the screen, once the device has a network
+        # again. Identifier must match MatronAppDelegate.queuedSendTaskID.
         UIBackgroundModes:
           - fetch
           - audio
           # Silent pushes from the journal wake the app to catch up, so
           # opening it doesn't start with a long replay.
           - remote-notification
+          - processing
         BGTaskSchedulerPermittedIdentifiers:
           - chat.matron.refresh
+          - chat.matron.send-queued
         # Production talks to https://chat.example.com, so ATS stays on.
         # The one carve-out is cleartext to loopback, so a locally-run
         # matron-journal dev server (http://127.0.0.1:9810, per the README

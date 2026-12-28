@@ -103,6 +103,8 @@ struct MatronApp: App {
                     // so a send-then-pocket actually delivers.
                     .onChange(of: scenePhase) { _, phase in
                         if phase == .active {
+                            // In front, every waiting send says so itself.
+                            QueuedSendsNotice.shared.clear()
                             Task {
                                 let engine = dependencies.syncEngine(for: session)
                                 await engine.nudge()
@@ -250,7 +252,8 @@ struct MatronApp: App {
                 DatabaseLifecycle.sceneDidChange(to: phase) {
                     guard let session else { return }
                     OutboxBackgroundGrace.holdIfNeeded(
-                        engine: dependencies.syncEngine(for: session))
+                        engine: dependencies.syncEngine(for: session),
+                        queued: dependencies.queuedSends(for: session))
                 }
             }
             // Shareable tracker links opened from outside the app

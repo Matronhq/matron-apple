@@ -501,6 +501,19 @@ final class AppDependencies {
     /// Settings → Sync on this device: the scope and the day's sync counts.
     func syncEngine(for session: UserSession) -> JournalSyncEngine { core(for: session).engine }
 
+    /// Everything this account still has queued to send: the chat outbox
+    /// and the item outbox.
+    func queuedSends(for session: UserSession) -> QueuedSends {
+        let core = core(for: session)
+        return QueuedSends(engine: core.engine, store: core.store)
+    }
+
+    /// Starts an item outbox pass now, without waiting for it.
+    func drainItemOutbox(for session: UserSession) {
+        let items = core(for: session).items
+        Task { await items.drainOutbox() }
+    }
+
     func chatService(for session: UserSession) -> any ChatService {
         let core = core(for: session)
         return JournalChatService(store: core.store, engine: core.engine)
@@ -790,6 +803,8 @@ final class AppDependencies {
         // account must not find them in its reply boxes.
         unsentReplies.wipeAll()
         UnsentStorage.removeFailedVoiceNotes()
+        // Nothing of this account's is waiting to send any more.
+        QueuedSendsNotice.shared.clear()
         // So do quotes waiting to be sent.
         ChatQuoteStore.shared.removeAll()
         // Disarm first: the teardown below still talks to the server with

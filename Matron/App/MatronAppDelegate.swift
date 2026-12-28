@@ -32,6 +32,13 @@ final class MatronAppDelegate: NSObject, UIApplicationDelegate {
     /// BGAppRefresh identifier — must match
     /// `BGTaskSchedulerPermittedIdentifiers` in project.yml.
     static let refreshTaskID = "chat.matron.refresh"
+    /// BGProcessing identifier for sending what is still queued — must
+    /// match `BGTaskSchedulerPermittedIdentifiers` in project.yml.
+    static let queuedSendTaskID = "chat.matron.send-queued"
+    /// How long the run that exists to send what is queued waits for the
+    /// queues to empty once connected. iOS allows that task minutes, not
+    /// seconds.
+    static let queuedSendDrainWait: Duration = .seconds(20)
     private static let logger = Logger(subsystem: "chat.matron", category: "app-delegate")
 
     /// Set by `MatronApp`'s push `.task` once a session is signed in.
@@ -69,6 +76,11 @@ final class MatronAppDelegate: NSObject, UIApplicationDelegate {
             forTaskWithIdentifier: Self.refreshTaskID, using: nil
         ) { task in
             Self.handleRefresh(task as! BGAppRefreshTask)
+        }
+        BGTaskScheduler.shared.register(
+            forTaskWithIdentifier: Self.queuedSendTaskID, using: nil
+        ) { task in
+            Self.handleQueuedSend(task as! BGProcessingTask)
         }
         // Database suspension (0xdead10cc): a launch straight into the
         // background (a BGAppRefresh wake) starts suspended until the
@@ -122,6 +134,30 @@ final class MatronAppDelegate: NSObject, UIApplicationDelegate {
         // Denied submissions (background refresh off, low power) are not
         // actionable — the foreground reconnect path still covers catch-up.
         try? BGTaskScheduler.shared.submit(request)
+    }
+
+    /// Asks iOS for time to send what is still queued, once the device has
+    /// a network again. Called when the app leaves the screen with sends it
+    /// could not get out, and by a background run that ends with some left.
+    /// Unlike the periodic refresh it waits for connectivity, so a wake is
+    /// not spent while there is still no way out.
+    static func scheduleQueuedSend() {
+        let request = BGProcessingTaskRequest(identifier: queuedSendTaskID)
+        request.requiresNetworkConnectivity = true
+        request.requiresExternalPower = false
+        // Denied submissions are not actionable: the periodic refresh, a
+        // silent push and the next foreground all flush the queues too.
+        try? BGTaskScheduler.shared.submit(request)
+    }
+
+    private static func handleQueuedSend(_ task: BGProcessingTask) {
+        // The run itself asks for another turn if it ends with sends left.
+        let run = startCatchUp(drainWait: queuedSendDrainWait) { outcome in
+            task.setTaskCompleted(success: outcome.completed)
+        }
+        task.expirationHandler = {
+            run.expire()
+        }
     }
 
     private static func handleRefresh(_ task: BGAppRefreshTask) {
@@ -182,7 +218,8 @@ final class MatronAppDelegate: NSObject, UIApplicationDelegate {
         let newData: Bool
     }
 
-    private static func startCatchUp(finished: @escaping @Sendable (CatchUpOutcome) -> Void) -> CatchUpRun {
+    private static func startCatchUp(drainWait: Duration? = nil,
+                                     finished: @escaping @Sendable (CatchUpOutcome) -> Void) -> CatchUpRun {
         // The catch-up writes the journal with the app backgrounded, so the
         // databases stay resumed for its lifetime and are suspended again as
         // it completes — normal path and expiry alike.
@@ -209,7 +246,7 @@ final class MatronAppDelegate: NSObject, UIApplicationDelegate {
             finished(outcome)
         }
         let work = Task { @MainActor in
-            let newData = await BackgroundCatchUp.run(dependencies: AppRoot.dependencies)
+            let newData = await BackgroundCatchUp.run(dependencies: AppRoot.dependencies, drainWait: drainWait)
             completeOnce(CatchUpOutcome(completed: true, newData: newData))
         }
         return CatchUpRun(expire: {
