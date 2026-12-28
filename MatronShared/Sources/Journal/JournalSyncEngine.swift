@@ -1144,6 +1144,7 @@ public actor JournalSyncEngine {
         refreshSummariesTask?.cancel()
         // Frames from before must never land on the new mirror.
         dropLiveBuffer()
+        let replacedCursor = store.cursor
         try store.replaceMirror(with: snapshot.conversations, headSeq: snapshot.seq)
         mirrorRebuildOwed = false
         storeEpoch += 1
@@ -1157,7 +1158,7 @@ public actor JournalSyncEngine {
         // were never indexed. Its backfill bookkeeping is cleared so it
         // never claims coverage it does not have. Best-effort.
         await resetSearchBackfill()
-        await confirmSendsAfterRebuild(generation: generation)
+        await confirmSendsAfterRebuild(generation: generation, replacedCursor: replacedCursor)
     }
 
     /// At most this many conversations are checked for delivered sends
@@ -1168,22 +1169,31 @@ public actor JournalSyncEngine {
     /// a send written just before it. The journal dedups the re-send and
     /// answers with no new frame, so such a row would wait out the
     /// confirmation timeout and then show as failed although it was
-    /// delivered. Fetches the newest page of each conversation that has a
-    /// written-but-unconfirmed row and stores it as history, which confirms
-    /// the rows it carries (`JournalStore.insertHistoryRows`). Best-effort:
-    /// a failed fetch leaves the row to the re-send, as before.
-    private func confirmSendsAfterRebuild(generation: Int) async {
+    /// delivered. Fetches the newest events of each conversation that has a
+    /// written-but-unconfirmed row and stores them as history, which
+    /// confirms the rows they carry (`JournalStore.insertHistoryRows`). The
+    /// confirming frame is newer than `replacedCursor`, the cursor of the
+    /// mirror that was replaced, so paging stops once it reaches that (or
+    /// after `conversationMaxPages` pages). Best-effort: a failed fetch
+    /// leaves the row to the re-send, as before.
+    private func confirmSendsAfterRebuild(generation: Int, replacedCursor: Int64) async {
         let owed = ((try? store.outboxPending()) ?? []).filter { $0.attempts > 0 }.map(\.convoID)
         var seen: Set<String> = []
         let convoIDs = owed.filter { seen.insert($0).inserted }.prefix(Self.rebuildConfirmationConvoLimit)
         let epoch = storeEpoch
         for convoID in convoIDs {
-            guard let page = try? await api.messages(convoID: convoID, beforeSeq: nil,
-                                                     limit: Self.conversationPageSize) else { continue }
-            guard !Task.isCancelled, isCurrent(generation), epoch == storeEpoch else { return }
-            // Nothing past the snapshot head: the socket brings those.
-            let head = store.cursor
-            try? store.insertHistory(page.filter { $0.seq <= head })
+            var before: Int64?
+            for _ in 0..<Self.conversationMaxPages {
+                guard let page = try? await api.messages(convoID: convoID, beforeSeq: before,
+                                                         limit: Self.conversationPageSize) else { break }
+                guard !Task.isCancelled, isCurrent(generation), epoch == storeEpoch else { return }
+                // Nothing past the snapshot head: the socket brings those.
+                let head = store.cursor
+                try? store.insertHistory(page.filter { $0.seq <= head })
+                guard let oldest = page.first, page.count >= Self.conversationPageSize,
+                      oldest.seq > replacedCursor else { break }
+                before = oldest.seq
+            }
         }
     }
 

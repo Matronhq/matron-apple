@@ -1515,6 +1515,49 @@ class JournalSyncEngineTests: XCTestCase {
         await engine.endSync()
     }
 
+    /// The confirming frame can sit behind a full page of newer messages:
+    /// the rebuild pages back towards the cursor of the mirror it replaced.
+    func testARebuildPagesBackToConfirmASendBehindNewerMessages() async throws {
+        SnapshotRequiredStubURLProtocol.reset()
+        defer { SnapshotRequiredStubURLProtocol.reset() }
+        SnapshotRequiredStubURLProtocol.snapshotBody = #"""
+            {"conversations":[{"id":"c1","title":"t","session_state":"running","last_seq":400,"unread_count":0,"snippet":"s","created_at":0}],"seq":400}
+            """#
+        let newest = (201...400).map {
+            #"{"kind":"journal","seq":\#($0),"convo_id":"c1","ts":\#($0)000,"sender":"agent:a","type":"text","payload":{"body":"m\#($0)"}}"#
+        }.joined(separator: ",")
+        SnapshotRequiredStubURLProtocol.messagesBody = #"{"events":[\#(newest)]}"#
+        SnapshotRequiredStubURLProtocol.olderMessagesBody = #"""
+            {"events":[{"kind":"journal","seq":150,"convo_id":"c1","ts":150000,"sender":"user:alice","type":"text","payload":{"body":"delivered"}}]}
+            """#
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SnapshotRequiredStubURLProtocol.self]
+        let api = JournalAPI(serverURL: URL(string: "https://x")!,
+                             urlSession: URLSession(configuration: config))
+
+        let store = try makeStore()
+        try store.applyColdSnapshot([ConvoSummaryDTO(id: "c1", title: "", sessionState: "running",
+                                                     lastSeq: 0, snippet: "", createdAt: 0)], headSeq: 5)
+        try store.outboxInsert(localID: "L1", convoID: "c1", body: "delivered", now: Date(timeIntervalSince1970: 1))
+        try store.outboxMarkAttempt(localID: "L1")
+
+        let socket1 = FakeWebSocketConnection()
+        socket1.serve(helloOK(500))
+        socket1.serve(#"{"kind":"control","op":"snapshot_required"}"#)
+        let socket2 = FakeWebSocketConnection()
+        socket2.serve(helloOK(400))
+        let engine = JournalSyncEngine(api: api, store: store, connector: FakeConnector([socket1, socket2]),
+                                       token: "t", ownSender: "user:alice", search: nil,
+                                       backoffBaseSeconds: 0.001)
+        await engine.beginSync()
+        for _ in 0..<500 {
+            if try store.outboxRow(localID: "L1") == nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(try store.outboxRow(localID: "L1"), "a send behind a full page of newer messages must be confirmed")
+        await engine.endSync()
+    }
+
     /// Epoch-fence regression: an externally-triggered refreshSummaries()
     /// (e.g. pull-to-refresh → JournalChatService.forceSnapshot) that is
     /// suspended on its /snapshot request across a snapshot_required wipe
@@ -1919,6 +1962,9 @@ final class SnapshotRequiredStubURLProtocol: URLProtocol {
     nonisolated(unsafe) static var failRequests = false
     /// Answers `GET /convo/<id>/messages` when set; `snapshotBody` otherwise.
     nonisolated(unsafe) static var messagesBody: String?
+    /// Answers a `messages` request for an older page (`before_seq`) when
+    /// set; `messagesBody` otherwise.
+    nonisolated(unsafe) static var olderMessagesBody: String?
 
     private static let countLock = NSLock()
     nonisolated(unsafe) private static var requestCount = 0
@@ -1939,6 +1985,7 @@ final class SnapshotRequiredStubURLProtocol: URLProtocol {
         gatedBody = nil
         failRequests = false
         messagesBody = nil
+        olderMessagesBody = nil
     }
 
     /// Suspends until the gated request's startLoading() has actually been
@@ -1978,7 +2025,8 @@ final class SnapshotRequiredStubURLProtocol: URLProtocol {
             return
         }
         if let messages = Self.messagesBody, request.url?.path.hasSuffix("/messages") == true {
-            respond(body: messages)
+            let older = request.url?.query?.contains("before_seq") == true
+            respond(body: older ? (Self.olderMessagesBody ?? messages) : messages)
             return
         }
         if let gatedIndex = Self.gatedRequestIndex, myIndex == gatedIndex {
