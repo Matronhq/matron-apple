@@ -125,6 +125,9 @@ public actor JournalSyncEngine {
     /// (no `.offline` blip in the UI, no backoff sleep) — the network is
     /// there, we're just rebinding to it.
     private var pathChangeReconnect = false
+    /// A `replayQueuedReads` pass is running: one at a time.
+    private var replayingQueuedReads = false
+    private var replayQueuedReadsAgain = false
     /// Sync stopped because the journal refused this device's token. A new
     /// token (an unlock) starts it again.
     private var stoppedByRejection = false
@@ -216,6 +219,9 @@ public actor JournalSyncEngine {
     static let suspensionParkRecheck: Duration = .seconds(30)
     /// How long the watchdog or a send-confirmation check waits for one pong.
     private static let watchdogPingTimeout: Duration = .seconds(10)
+    /// How long `probeUnconfirmedSends` waits for its one pong. Short: it
+    /// is only asked once sends have already gone unanswered for a while.
+    private static let unconfirmedSendPingTimeout: Duration = .seconds(5)
     private var refreshSummariesTask: Task<Void, Never>?
     /// Bumped on every store wipe; in-flight refreshSummaries results from
     /// before the wipe are discarded (pull-to-refresh racing snapshot_required).
@@ -299,6 +305,10 @@ public actor JournalSyncEngine {
     /// only exists so WE notice a black-holed socket; the path monitor
     /// covers the common cause (interface change) far faster than any ping.
     private let pingInterval: Duration
+    /// How long sends may sit written to a socket, with nothing confirming
+    /// them and no frame arriving, before the socket is asked to prove it
+    /// is alive (`probeUnconfirmedSends`).
+    private let unconfirmedSendProbeAfter: Duration
     /// When the last server frame arrived on the live socket. A frame is
     /// proof of liveness — the watchdog skips its ping (and the radio wake
     /// it costs) whenever one arrived within the last interval.
@@ -316,6 +326,7 @@ public actor JournalSyncEngine {
         backoffBaseSeconds: Double = 1.0, pingInterval: Duration = .seconds(60),
         startIntentWindow: Duration = .seconds(60),
         sendConfirmationTimeout: Duration = .seconds(60),
+        unconfirmedSendProbeAfter: Duration = .seconds(15),
         unreadMarksWriter: (any UnreadMarksWriting)? = nil,
         databasesSuspended: @escaping @Sendable () -> Bool = { false },
         credentialSignals: (@Sendable (CredentialSignal) -> Void)? = nil,
@@ -342,6 +353,7 @@ public actor JournalSyncEngine {
         self.backoffBaseSeconds = backoffBaseSeconds
         self.pingInterval = pingInterval
         self.sendConfirmationTimeout = sendConfirmationTimeout
+        self.unconfirmedSendProbeAfter = unconfirmedSendProbeAfter
     }
 
     /// Hands the engine a search index it was built without.
@@ -650,30 +662,46 @@ public actor JournalSyncEngine {
     /// its mark. Each conversation sent drops its local mark at once
     /// (`UnreadMarksSync.noteRead`). A conversation with no event yet has
     /// no seq to send: its mark is taken off with `POST /unread-marks`
-    /// instead. Throws `offline` with no socket.
+    /// instead.
+    ///
+    /// With no socket, or one that fails the write, nothing is lost: the
+    /// conversations still read as read at once, and their markers are kept
+    /// and sent when the next socket has caught up (`replayQueuedReads`).
     public func markRead(_ convoIDs: [String]) async throws {
         // A Mark as Unread chosen while the markers go out stands, and is
         // sent once the journal has them.
         let read = await unreadMarks.readStarting(convoIDs)
         var sent: [String: Int64] = [:]
+        var queued: [String: Int64] = [:]
         var empty: [String] = []
         var failure: Error?
         for id in convoIDs {
+            let upTo: Int64
             do {
                 let lastSeq = try store.conversation(id: id)?.lastSeq ?? 0
-                let upTo = max(try store.maxSeq(convoID: id) ?? 0, lastSeq)
-                guard upTo > 0 else {
-                    empty.append(id)
-                    continue
-                }
-                try await sendOp(.readMarker(convoID: id, upToSeq: upTo))
-                sent[id] = upTo
+                upTo = max(try store.maxSeq(convoID: id) ?? 0, lastSeq)
             } catch {
                 failure = error
                 break
             }
+            guard upTo > 0 else {
+                empty.append(id)
+                continue
+            }
+            // Once one marker could not go out, the rest wait with it.
+            guard queued.isEmpty else {
+                queued[id] = upTo
+                continue
+            }
+            do {
+                try await sendOp(.readMarker(convoID: id, upToSeq: upTo))
+                sent[id] = upTo
+            } catch {
+                queued[id] = upTo
+            }
         }
         await unreadMarks.noteRead(Array(sent.keys), upTo: sent, since: read)
+        await unreadMarks.queueRead(queued, since: read)
         // No event to mark read up to: take the mark off directly.
         await unreadMarks.clearWithoutMarker(empty, since: read)
         let marks = unreadMarks
@@ -689,6 +717,121 @@ public actor JournalSyncEngine {
             }
         }
         if let failure { throw failure }
+    }
+
+    /// Whether anything written to the current socket is still waiting for
+    /// its confirmation: a queued message whose journal frame has not come,
+    /// or a media send whose frame has not.
+    private func hasUnconfirmedSends() -> Bool {
+        if !mediaSendsThisConnection.isEmpty { return true }
+        guard !sentOnThisConnection.isEmpty else { return false }
+        let queued = (try? store.outboxPending()) ?? []
+        return queued.contains { sentOnThisConnection.contains($0.localID) }
+    }
+
+    /// Notices a socket that takes sends and answers nothing.
+    ///
+    /// On Wi-Fi that needs a sign-in page, or that has lost its way out,
+    /// the path still reads as satisfied and the socket as open: writes
+    /// succeed and nothing comes back. The watchdog would find out within
+    /// a minute or two; a person who has just sent a message should not
+    /// wait that long. So when sends have been unconfirmed for
+    /// `unconfirmedSendProbeAfter` with no frame arriving either, one ping
+    /// decides: answered, the journal is only slow and the sends keep
+    /// waiting; unanswered, the socket is closed and the reconnect loop
+    /// starts a new one, which sends them again (the journal drops a send
+    /// it already has).
+    private func probeUnconfirmedSends(on connection: JournalConnection) async {
+        let window = unconfirmedSendProbeAfter
+        var waitingSince: ContinuousClock.Instant?
+        while !Task.isCancelled {
+            try? await Task.sleep(for: window / 5)
+            guard !Task.isCancelled, liveConnection?.id == connection.id else { return }
+            guard hasUnconfirmedSends() else {
+                waitingSince = nil
+                continue
+            }
+            let now = ContinuousClock.now
+            guard let since = waitingSince else {
+                waitingSince = now
+                continue
+            }
+            guard now - since >= window else { continue }
+            // A frame in the window is proof enough that the socket lives.
+            if let last = lastFrameAt, now - last < window { continue }
+            do {
+                try await connection.ping(timeout: Self.unconfirmedSendPingTimeout)
+                // Alive: ask again only after another quiet window.
+                waitingSince = ContinuousClock.now
+            } catch {
+                guard !Task.isCancelled, let current = liveConnection, current.id == connection.id else { return }
+                // A frame during the ping's wait also counts.
+                if let last = lastFrameAt, ContinuousClock.now - last < window {
+                    waitingSince = ContinuousClock.now
+                    continue
+                }
+                Self.logger.info("sends unconfirmed and the socket answers no ping; reconnecting")
+                pathChangeReconnect = true
+                setState(.connecting)
+                current.close()
+                return
+            }
+        }
+    }
+
+    /// Sends the `read_marker`s of reads made with no connection
+    /// (`UnreadMarksSync.queueRead`), once this socket has caught up. By
+    /// then the mirror knows what other devices read meanwhile: a marker
+    /// they have passed is dropped unsent, since the journal counts unread
+    /// from the last marker it gets and an older one would bring read
+    /// messages back. A marker stays queued until a ping shows the journal
+    /// has handled it, so a socket that dies under it only means it is
+    /// sent again.
+    private func replayQueuedReads() async {
+        guard !replayingQueuedReads else {
+            // A pass is out on an earlier socket: it goes round again on
+            // this one once it is done.
+            replayQueuedReadsAgain = true
+            return
+        }
+        replayingQueuedReads = true
+        defer { replayingQueuedReads = false }
+        repeat {
+            replayQueuedReadsAgain = false
+            await replayQueuedReadsOnce()
+        } while replayQueuedReadsAgain
+    }
+
+    private func replayQueuedReadsOnce() async {
+        guard let connection = liveConnection else { return }
+        let queued = await unreadMarks.queuedReadMarkers()
+        guard !queued.isEmpty else { return }
+        let read = await unreadMarks.readStarting(Array(queued.keys))
+        var sent: [String: Int64] = [:]
+        var passed: [String: Int64] = [:]
+        for (id, upTo) in queued.sorted(by: { $0.key < $1.key }) {
+            let known = (try? store.conversation(id: id))?.readUpToSeq ?? 0
+            if known > upTo {
+                passed[id] = upTo
+                continue
+            }
+            do {
+                try await connection.send(.readMarker(convoID: id, upToSeq: upTo))
+                sent[id] = upTo
+            } catch {
+                break
+            }
+        }
+        await unreadMarks.queuedReadMarkersHandled(passed)
+        if !sent.isEmpty {
+            do {
+                try await connection.ping(timeout: Self.watchdogPingTimeout)
+                await unreadMarks.queuedReadMarkersHandled(sent)
+            } catch {
+                Self.logger.info("queued reads not confirmed on this socket; kept for the next")
+            }
+        }
+        await unreadMarks.readSettled(read)
     }
 
     /// Returns once the journal has handled what this socket sent so far:
@@ -2071,6 +2214,8 @@ public actor JournalSyncEngine {
         if case .running = new {
             readyWaiters.forEach { $0.resume() }
             readyWaiters = []
+            // Reads made while there was no connection.
+            Task { await self.replayQueuedReads() }
             // First time the replay reaches the live cursor. Cleared right
             // after firing so a later reconnect's `.running` transition
             // does not re-invoke the app target's handler.
@@ -2264,6 +2409,8 @@ public actor JournalSyncEngine {
                     }
                 }
                 defer { watchdog.cancel() }
+                let sendProbe = Task { await self.probeUnconfirmedSends(on: connection) }
+                defer { sendProbe.cancel() }
 
                 var appliedSinceAck: Int64 = 0
                 // Batches flush by size OR elapsed time, so a slow link

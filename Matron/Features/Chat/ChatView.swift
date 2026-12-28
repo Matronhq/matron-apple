@@ -478,6 +478,9 @@ struct ChatView: View {
 
     private var chatPage: some View {
         VStack(spacing: 0) {
+            // The connection has been down for a few seconds: say so here
+            // too, since the chat list's indicator is out of sight.
+            ChatConnectionBanner()
             // QA finding #10: surface upstream stream failures (e.g.
             // `SyncReadyError.timeout`) in a banner above the timeline
             // so the user understands why nothing is loading instead

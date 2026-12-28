@@ -1776,6 +1776,12 @@ public final class ChatViewModel {
     private var observationTask: Task<Void, Never>?
     private var statusTask: Task<Void, Never>?
     private var sessionStateTask: Task<Void, Never>?
+    private var connectionTask: Task<Void, Never>?
+    /// The entries of `failedRequests` whose fetch brought no bytes at all
+    /// (no connection, a server error), as opposed to bytes that would not
+    /// decode. These are asked for again when the connection is back
+    /// (`connectionRestored`); a file that does not decode never will.
+    @ObservationIgnored private var unreachedMedia: Set<URL> = []
     /// Tracks attachment URLs with a request already in flight so we don't
     /// fire duplicate fetches on every SwiftUI re-render.
     private var inFlightRequests: Set<URL> = []
@@ -2381,6 +2387,14 @@ public final class ChatViewModel {
             }
         }
 
+        connectionTask?.cancel()
+        connectionTask = Task { [weak self] in
+            for await state in timeline.connectionStates() {
+                guard let self else { return }
+                await MainActor.run { self.noteConnection(state) }
+            }
+        }
+
         await firstSignal.wait()
         return task
     }
@@ -2407,6 +2421,8 @@ public final class ChatViewModel {
         statusTask = nil
         sessionStateTask?.cancel()
         sessionStateTask = nil
+        connectionTask?.cancel()
+        connectionTask = nil
         emptyDebounceTask?.cancel()
         emptyDebounceTask = nil
         resumeTask?.cancel()
@@ -2657,11 +2673,33 @@ public final class ChatViewModel {
                     // doesn't expose an insert-key-only API so the value
                     // is the unit type.
                     self.failedRequests[url] = ()
+                    if case .failure = outcome { self.unreachedMedia.insert(url) }
                 }
                 self.inFlightRequests.remove(url)
             }
         }
         return nil
+    }
+
+    /// The connection to the journal is back: images whose fetch failed
+    /// for want of one are forgotten as failures, so the rows showing them
+    /// ask again (`failedRequests` is observed) instead of staying blank
+    /// until the chat is reopened. Decode failures stay remembered.
+    public func connectionRestored() {
+        guard !unreachedMedia.isEmpty else { return }
+        let retry = unreachedMedia
+        unreachedMedia = []
+        for url in retry { failedRequests[url] = nil }
+    }
+
+    /// Follows the connection. A fetch can also fail on a socket that only
+    /// looked alive, so every arrival at a live connection retries what
+    /// failed, not only one that follows a known drop.
+    func noteConnection(_ state: SyncConnectionState) {
+        switch state {
+        case .connecting, .offline: break
+        case .catchingUp, .running: connectionRestored()
+        }
     }
 
     /// Fetches bytes for an attachment URL and writes them to

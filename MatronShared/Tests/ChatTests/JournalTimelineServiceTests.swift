@@ -927,6 +927,24 @@ final class JournalTimelineServiceTests: XCTestCase {
         XCTAssertEqual(seqs, [1])
     }
 
+    /// Opening a chat with no connection reads it at once, and keeps the
+    /// marker to send when the connection is back.
+    func testMarkAsReadOfflineReadsNowAndKeepsTheMarker() async throws {
+        let store = try makeStore()
+        try store.refreshSummaries([ConvoSummaryDTO(id: "c1", title: "", sessionState: "running", lastSeq: 3,
+                                                    snippet: "", createdAt: 0, unreadCount: 2)], adoptUnread: true)
+        XCTAssertEqual(try store.conversation(id: "c1")?.displayUnreadCount, 2)
+        let api = JournalAPI(serverURL: URL(string: "https://x")!)
+        // Never begun: no socket, as when offline.
+        let engine = makeEngine(store: store, connector: FakeJournalConnector([]), api: api)
+        let service = JournalTimelineService(convoID: "c1", store: store, engine: engine, api: api, session: makeSession())
+
+        try await service.markAsRead()
+
+        XCTAssertEqual(try store.conversation(id: "c1")?.displayUnreadCount, 0)
+        XCTAssertEqual(try store.queuedReads(), ["c1": 3])
+    }
+
     // MARK: (f) an offline sendText queues durably instead of throwing —
     // the echo renders as .queued and the composer keeps nothing back.
 

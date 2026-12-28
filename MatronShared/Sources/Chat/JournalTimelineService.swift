@@ -995,6 +995,10 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         store.sessionStateStream(convoID: convoID)
     }
 
+    public func connectionStates() -> AsyncStream<SyncConnectionState> {
+        engine.stateStream()
+    }
+
     public func newestOwnMessageSeq() async throws -> Int64? {
         try store.newestOwnMessageSeq(convoID: convoID)
     }
@@ -1035,7 +1039,9 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
             try await engine.sendOp(.readMarker(convoID: convoID, upToSeq: maxSeq))
             await marks.noteRead([convoID], upTo: [convoID: maxSeq], since: read)
         } catch JournalSyncError.offline {
-            // Best-effort; the next markAsRead after reconnect converges devices.
+            // No connection: the chat reads as read now, and the marker is
+            // kept and sent when the connection is back.
+            await marks.queueRead([convoID: maxSeq], since: read)
             await marks.readSettled(read)
             return
         } catch {

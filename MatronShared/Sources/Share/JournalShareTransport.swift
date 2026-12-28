@@ -241,7 +241,15 @@ public struct JournalShareTransport: ShareTransport {
             return .signedOut
         case JournalConnectionError.handshakeTimeout, JournalConnectionError.socketClosed,
              JournalConnectionError.badHandshake:
-            return .failed("Couldn't reach the server. Check the connection and try again.")
+            return .noConnection
+        case let error as JournalAPIError:
+            // No answer at all (offline, a network with no way out), as
+            // opposed to an answer that says no.
+            if case .transport = error, !error.isCancellation { return .noConnection }
+            return .failed(error.localizedDescription)
+        case is URLError:
+            // The socket could not be opened.
+            return .noConnection
         default:
             return .failed(error.localizedDescription)
         }
