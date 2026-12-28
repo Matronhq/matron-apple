@@ -45,11 +45,13 @@ final class JournalSyncEngineMediaOutboxTests: XCTestCase {
     }
 
     private func makeEngine(store: JournalStore, connector: any WebSocketConnecting,
-                            uploader: Uploader) -> JournalSyncEngine {
+                            uploader: Uploader,
+                            confirmationTimeout: Duration = .seconds(60)) -> JournalSyncEngine {
         JournalSyncEngine(api: JournalAPI(serverURL: URL(string: "https://example.com")!),
                           store: store, connector: connector,
                           token: "t", ownSender: "user:alice", search: nil,
                           backoffBaseSeconds: 0.01,
+                          sendConfirmationTimeout: confirmationTimeout,
                           mediaUploader: { try await uploader.upload($0, $1) },
                           mediaUploadRetryBase: .milliseconds(20))
     }
@@ -328,6 +330,104 @@ final class JournalSyncEngineMediaOutboxTests: XCTestCase {
         XCTAssertEqual(payloads.first?["batch_id"] as? String, payloads.last?["batch_id"] as? String)
         XCTAssertEqual(payloads.map { ($0["batch_index"] as? NSNumber)?.intValue }, [1, 2])
         XCTAssertEqual(payloads.map { ($0["batch_total"] as? NSNumber)?.intValue }, [2, 2])
+        await engine.endSync()
+    }
+
+    func testARefusedAttachmentFailsTheWholeMessageAndSendsNoneOfIt() async throws {
+        let store = try seededStore()
+        let uploader = Uploader([.failure(JournalAPIError.http(status: 413, message: "too_large"))])
+        let socket = FakeWebSocketConnection()
+        socket.serve(helloOK(0))
+        let engine = makeEngine(store: store, connector: FakeConnector([socket]), uploader: uploader)
+        let photo = QueuedMediaAttachment(fileURL: try recording("png"), type: "image", name: "x.png",
+                                          contentType: "image/png")
+        let ids = try await engine.sendMedia(convoID: "c1", attachments: [voiceNote(try recording()), photo],
+                                             caption: "both")
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        await waitFor((try? store.mediaOutboxRow(localID: ids[1])?.state) == .failed)
+        XCTAssertEqual(try store.mediaOutboxRow(localID: ids[0])?.state, .failed)
+        XCTAssertEqual(try store.mediaOutboxRow(localID: ids[1])?.state, .failed)
+        try? await Task.sleep(for: .milliseconds(80))
+        XCTAssertTrue(sentSendOps(socket).isEmpty, "the photo must not go without the note and its caption")
+        // Retry on either bubble sends the whole message, in order.
+        await engine.retryOutboxItem(localID: ids[1])
+        await waitFor(self.sentSendOps(socket).count >= 2)
+        XCTAssertEqual(sentSendOps(socket).compactMap { $0["local_id"] as? String }, ids)
+        await engine.endSync()
+    }
+
+    func testAttachmentsSentTogetherWaitUntilAllHaveUploaded() async throws {
+        let store = try seededStore()
+        // The note uploads; the photo's upload doesn't get through once.
+        let uploader = Uploader([.success("blob-note"), .failure(JournalAPIError.transport("offline"))])
+        let socket = FakeWebSocketConnection()
+        socket.serve(helloOK(0))
+        let engine = makeEngine(store: store, connector: FakeConnector([socket]), uploader: uploader)
+        let photo = QueuedMediaAttachment(fileURL: try recording("png"), type: "image", name: "x.png",
+                                          contentType: "image/png")
+        let ids = try await engine.sendMedia(convoID: "c1", attachments: [voiceNote(try recording()), photo],
+                                             caption: nil)
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        await waitFor(uploader.calls.count >= 2)
+        XCTAssertTrue(sentSendOps(socket).isEmpty, "the note waits for the photo")
+        await waitFor(self.sentSendOps(socket).count >= 2)
+        XCTAssertEqual(sentSendOps(socket).compactMap { $0["local_id"] as? String }, ids)
+        await engine.endSync()
+    }
+
+    func testDiscardingOneAttachmentDiscardsTheMessageItCameWith() async throws {
+        let store = try seededStore()
+        let engine = makeEngine(store: store, connector: FakeConnector([]), uploader: Uploader())
+        let photo = QueuedMediaAttachment(fileURL: try recording("png"), type: "image", name: "x.png",
+                                          contentType: "image/png")
+        let ids = try await engine.sendMedia(convoID: "c1", attachments: [voiceNote(try recording()), photo],
+                                             caption: nil)
+        let files = try store.mediaOutboxPending().map(\.fileURL)
+        await engine.discardOutboxItem(localID: ids[0])
+        XCTAssertTrue(try store.mediaOutboxPending().isEmpty)
+        await waitFor(!files.contains { FileManager.default.fileExists(atPath: $0.path) })
+        XCTAssertFalse(files.contains { FileManager.default.fileExists(atPath: $0.path) })
+    }
+
+    func testAnAttachmentTheServerNeverConfirmsFailsInsteadOfSendingForever() async throws {
+        let store = try seededStore()
+        let socket = FakeWebSocketConnection()
+        socket.serve(helloOK(0))
+        let engine = makeEngine(store: store, connector: FakeConnector([socket]), uploader: Uploader(),
+                                confirmationTimeout: .milliseconds(50))
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        let ids = try await engine.sendMedia(convoID: "c1", attachments: [voiceNote(try recording())],
+                                             caption: nil)
+        await waitFor((try? store.mediaOutboxRow(localID: ids[0])?.state) == .failed)
+        let row = try XCTUnwrap(try store.mediaOutboxRow(localID: ids[0]))
+        XCTAssertEqual(row.state, .failed)
+        XCTAssertEqual(row.lastError, "No delivery confirmation")
+        XCTAssertEqual(sentSendOps(socket).count, 1)
+        // Its frame turning up late still clears it.
+        socket.serve(ownFileLine(1, blobRef: try XCTUnwrap(row.blobRef)))
+        await waitFor(((try? store.mediaOutboxRow(localID: ids[0])) ?? nil) == nil)
+        XCTAssertNil(try store.mediaOutboxRow(localID: ids[0]))
+        await engine.endSync()
+    }
+
+    func testAnAttachmentQueuedInTheSameMillisecondAsATextGoesAfterIt() async throws {
+        let store = try seededStore()
+        let socket = FakeWebSocketConnection()
+        let engine = makeEngine(store: store, connector: FakeConnector([socket]), uploader: Uploader())
+        let now = Date(timeIntervalSince1970: 1_700_000_000)
+        try store.outboxInsert(localID: "T1", convoID: "c1", body: "first", now: now)
+        let ids = try await engine.sendMedia(convoID: "c1", attachments: [voiceNote(try recording())],
+                                             caption: nil, now: now)
+        socket.serve(helloOK(0))
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        await waitFor(self.sentSendOps(socket).count >= 2)
+        let sends = sentSendOps(socket)
+        XCTAssertEqual((sends.first?["payload"] as? [String: Any])?["body"] as? String, "first")
+        XCTAssertEqual(sends.last?["local_id"] as? String, ids[0])
         await engine.endSync()
     }
 

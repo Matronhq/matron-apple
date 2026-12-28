@@ -265,10 +265,16 @@ extension JournalStore {
         }
     }
 
+    /// Matches a row and the rows queued with it as one message (the same
+    /// batch). Attachments sent together fail, retry and are discarded
+    /// together, so a message is never split. Binds the local id twice.
+    static let mediaOutboxSameMessage =
+        "(local_id = ? OR batch_id = (SELECT batch_id FROM media_outbox WHERE local_id = ?))"
+
     public func mediaOutboxMarkFailed(localID: String, error: String?) throws {
         try metrics.measureWrite("mediaOutboxMarkFailed", on: db) { db in
-            try db.execute(sql: "UPDATE media_outbox SET state = 'failed', last_error = ? WHERE local_id = ?",
-                           arguments: [error, localID])
+            try db.execute(sql: "UPDATE media_outbox SET state = 'failed', last_error = ? WHERE \(Self.mediaOutboxSameMessage)",
+                           arguments: [error, localID, localID])
         }
     }
 
@@ -276,19 +282,24 @@ extension JournalStore {
     /// kept and sent again.
     public func mediaOutboxRequeue(localID: String) throws {
         try metrics.measureWrite("mediaOutboxRequeue", on: db) { db in
-            try db.execute(sql: "UPDATE media_outbox SET state = 'queued', last_error = NULL WHERE local_id = ?",
-                           arguments: [localID])
+            try db.execute(sql: "UPDATE media_outbox SET state = 'queued', last_error = NULL WHERE \(Self.mediaOutboxSameMessage)",
+                           arguments: [localID, localID])
         }
     }
 
     /// Removes a row and its file (the user discarded the send).
     public func mediaOutboxDelete(localID: String) throws {
         try metrics.measureWrite("mediaOutboxDelete", on: db) { db in
-            let file = try String.fetchOne(db, sql: "SELECT file FROM media_outbox WHERE local_id = ?",
-                                           arguments: [localID])
-            try db.execute(sql: "DELETE FROM media_outbox WHERE local_id = ?", arguments: [localID])
-            if let file {
-                db.afterNextTransaction(onCommit: { _ in MediaOutboxFiles.remove(file) }, onRollback: { _ in })
+            // Read before the delete: the match looks the row's batch up.
+            let files = try String.fetchAll(db, sql: "SELECT file FROM media_outbox WHERE \(Self.mediaOutboxSameMessage)",
+                                            arguments: [localID, localID])
+            let ids = try String.fetchAll(db, sql: "SELECT local_id FROM media_outbox WHERE \(Self.mediaOutboxSameMessage)",
+                                          arguments: [localID, localID])
+            for id in ids {
+                try db.execute(sql: "DELETE FROM media_outbox WHERE local_id = ?", arguments: [id])
+            }
+            if !files.isEmpty {
+                db.afterNextTransaction(onCommit: { _ in files.forEach(MediaOutboxFiles.remove) }, onRollback: { _ in })
             }
         }
     }
