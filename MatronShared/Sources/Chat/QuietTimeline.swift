@@ -8,14 +8,15 @@ import MatronJournal
 /// routine and alert replies that say nothing new) folds into one
 /// expandable row.
 ///
-/// Which replies stay:
-/// - a picture, a file or a briefing: always;
-/// - a reply in a turn the user started (their message, their reply or tap
-///   on a tracker item) or a helper room started (`Rooms`): always;
-/// - a reply in a turn only routines and alerts started: when it has a
-///   link or asks a question;
-/// - any other reply (after a room message, a reminder, a session start,
-///   a carry-on): unless it is a one-line sign-off ("Got it.").
+/// Which replies stay, checked in this order:
+/// 1. a reply in a turn the user started (their message, their reply or
+///    tap on a tracker item) or a helper room started (`Rooms`): always;
+/// 2. a picture, a file or a briefing: always;
+/// 3. a reply in a turn only routines and alerts started: when it has a
+///    link or asks a question;
+/// 4. any other reply (after a room message, a reminder, a session start,
+///    a carry-on, a cause the app cannot read): unless the whole of it is
+///    a sign-off ("Got it.", "Noted, thanks.").
 /// A reply the rule cannot place is shown.
 ///
 /// Pure: `ChatViewModel` asks `plan(_:rooms:)` which rows to hide and what
@@ -156,16 +157,13 @@ public enum QuietTimeline {
         if item.isOwn { return .show(isUserInput: true) }
         if item.isEphemeralStreamingPlaceholder { return .show(isUserInput: false) }
         switch item.kind {
-        case .image, .file:
-            return .show(isUserInput: false)
-        case .text(let body, _):
-            if item.isBriefing { return .show(isUserInput: false) }
-            let shown: Bool
-            switch turnStart(of: item, lastInput: lastInput, helperRooms: helperRooms) {
-            case .user: shown = true
-            case .scheduled: shown = hasLinkOrQuestion(body)
-            case .background: shown = !isSignOff(body)
-            }
+        case .text, .image, .file:
+            let start = turnStart(of: item, lastInput: lastInput, helperRooms: helperRooms)
+            // A tagged answer to the user: an untagged reply after it is
+            // part of the same answer.
+            if start == .user { return .show(isUserInput: !item.turnCauses.isEmpty) }
+            guard case .text(let body, _) = item.kind, !item.isBriefing else { return .show(isUserInput: false) }
+            let shown = start == .scheduled ? hasLinkOrQuestion(body) : !isSignOff(body)
             return shown ? .show(isUserInput: false) : .hide(input: nil)
         case .askUser, .agentChatRequest, .agentSpawnRequest, .personConsentCard, .itemMarker:
             // Cards the user may need to act on.
@@ -195,35 +193,42 @@ public enum QuietTimeline {
 
     // MARK: - What a reply says
 
-    /// Openings of a reply that only acknowledges: nothing in it is news.
-    static let signOffOpenings: [String] = [
-        "got it", "noted", "ok", "okay", "understood", "acknowledged", "ack", "thanks", "thank you",
-        "will do", "standing by", "all good", "all clear", "no action needed", "no action required",
-        "nothing needs you", "nothing to do", "nothing to report", "nothing new", "nothing further",
-    ]
+    /// One phrase that only acknowledges. "Nothing needs <name>" captures
+    /// the name, which must be capitalised (`isSignOff`).
+    static let signOffPhrase = #"nothing (?:else needs you|needs (?:you|([\p{L}][\p{L}'’–-]*))|to do|(?:more )?to reply)"#
+        + "|no (?:reply|action) needed|noted|got it|understood|thanks|still waiting|no change"
 
-    /// A one-line sign-off: a single short line with no link and no
-    /// question that opens with an acknowledgement ("Got it.", "Nothing
-    /// needs you."). Anything longer, or anything the list does not know,
-    /// is not one, so it shows.
+    /// The whole of a sign-off: one phrase, or two joined by punctuation, a
+    /// dash or "and", with closing full stops or exclamation marks.
+    static let signOffPattern: NSRegularExpression = {
+        let pattern = "^(?:\(signOffPhrase))(?:[ \\t]*(?:[,;.!]|[–—]|\\band\\b)[ \\t]*(?:\(signOffPhrase)))?[.!…]*$"
+        // The pattern is a constant: it compiles or the tests fail.
+        return try! NSRegularExpression(pattern: pattern, options: [.caseInsensitive])
+    }()
+
+    /// A sign-off: at most 140 characters, all of it one or two
+    /// acknowledging phrases ("Got it.", "Noted, thanks.", "Nothing needs
+    /// you."). The whole text must match, so news after the phrase ("Got
+    /// it, the build failed."), a link or a question makes it a real reply.
     static func isSignOff(_ body: String) -> Bool {
         let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !text.isEmpty else { return true }
-        guard text.count <= 80, !text.contains(where: \.isNewline), !hasLinkOrQuestion(text) else { return false }
-        let lowered = text.lowercased()
-        return signOffOpenings.contains { opening in
-            guard lowered.hasPrefix(opening) else { return false }
-            // A whole word: "ok." and "ok, noted", never "okra".
-            guard let next = lowered.dropFirst(opening.count).first else { return true }
-            return !next.isLetter && !next.isNumber
+        guard text.utf16.count <= 140 else { return false }
+        let whole = NSRange(text.startIndex..., in: text)
+        guard let match = signOffPattern.firstMatch(in: text, options: [], range: whole) else { return false }
+        // "Nothing needs Alice" is a sign-off; "nothing needs fixing" is news.
+        for group in 1..<match.numberOfRanges {
+            guard let range = Range(match.range(at: group), in: text), let first = text[range].first else { continue }
+            if !first.isUppercase { return false }
         }
+        return true
     }
 
     /// Whether a reply carries a link or asks something.
     static func hasLinkOrQuestion(_ body: String) -> Bool {
-        if body.contains("?") || body.contains("\u{FF1F}") { return true }
+        if body.contains(where: { $0 == "?" || $0 == "\u{FF1F}" || $0 == "\u{061F}" }) { return true }
+        if ["](", "][", "]:"].contains(where: body.contains) { return true }
         let lowered = body.lowercased()
-        return ["http://", "https://", "matron://", "www."].contains(where: lowered.contains)
+        return ["://", "mailto:", "www."].contains(where: lowered.contains)
     }
 
     // MARK: - The fold row

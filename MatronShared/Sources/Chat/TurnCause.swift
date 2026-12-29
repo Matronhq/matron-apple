@@ -42,15 +42,24 @@ public struct TurnCause: Equatable, Sendable {
         return Int64(ref.dropFirst(prefix.count))
     }
 
-    /// The payload's list, or `[]` when it is missing or malformed. Entries
-    /// without a string `kind` are dropped; at most 16 are kept.
+    /// The kind an entry the app cannot read is kept as. It counts as
+    /// background, so a turn it shares with a routine or an alert is not
+    /// taken for one that only they started.
+    public static let malformedKind = "malformed"
+
+    /// The payload's list, or `[]` when it is missing or not a list. An
+    /// entry without a string `kind` is kept as `malformedKind`; at most 16
+    /// are kept.
     public static func parseList(_ value: Any?) -> [TurnCause] {
         guard let list = value as? [Any] else { return [] }
         var out: [TurnCause] = []
         for entry in list.prefix(16) {
             guard let dict = entry as? [String: Any],
                   let kind = dict["kind"] as? String, !kind.isEmpty, kind.count <= 64
-            else { continue }
+            else {
+                out.append(TurnCause(kind: malformedKind))
+                continue
+            }
             let ref = (dict["ref"] as? String).map { String($0.prefix(200)) }
             out.append(TurnCause(kind: kind, ref: ref))
         }

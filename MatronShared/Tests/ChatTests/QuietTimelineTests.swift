@@ -60,36 +60,69 @@ final class QuietTimelineTests: XCTestCase {
         }
     }
 
-    func testAOneLineSignOffAfterABackgroundTurnFolds() {
+    func testASignOffAfterABackgroundTurnFolds() {
         let room = notice("room", "infra desk: backup done")
-        let signOffs = ["Got it.", "Nothing needs you.", "Noted, thanks.", "OK", "  Understood.  ", ""].map {
+        let signOffs = ["Got it.", "Nothing needs you.", "Noted, thanks.", "  Understood.  "].map {
             reply($0, causes: [TurnCause(kind: "room_message", ref: "room:r@4")])
         }
         XCTAssertEqual(visibleIDs([room] + signOffs), ["quiet-fold:\(room.id)"])
     }
 
-    func testEveryListedOpeningIsASignOff() {
-        XCTAssertFalse(QuietTimeline.signOffOpenings.isEmpty)
-        for opening in QuietTimeline.signOffOpenings {
-            XCTAssertTrue(QuietTimeline.isSignOff(opening), opening)
-            XCTAssertTrue(QuietTimeline.isSignOff(opening.capitalized + "."), opening)
-            XCTAssertTrue(QuietTimeline.isSignOff(opening.uppercased() + ", all quiet here"), opening)
-            XCTAssertFalse(QuietTimeline.isSignOff(opening + "x"), opening)
-            XCTAssertFalse(QuietTimeline.isSignOff(opening + "?"), opening)
+    func testEverySignOffPhraseFolds() {
+        for phrase in ["Nothing else needs you", "Nothing needs you", "Nothing needs Alice", "Nothing needs Mary-Jane",
+                       "Nothing to do", "Nothing to reply", "Nothing more to reply", "No reply needed",
+                       "No action needed", "Noted", "Got it", "Understood", "Thanks", "Still waiting", "No change"] {
+            XCTAssertTrue(QuietTimeline.isSignOff(phrase), phrase)
+            XCTAssertTrue(QuietTimeline.isSignOff(phrase.uppercased().replacingOccurrences(of: "ALICE", with: "Alice")
+                .replacingOccurrences(of: "MARY-JANE", with: "Mary-Jane") + "."), phrase)
+            XCTAssertTrue(QuietTimeline.isSignOff("  " + phrase + "!…\n"), phrase)
+            XCTAssertFalse(QuietTimeline.isSignOff(phrase + "?"), phrase)
+            XCTAssertFalse(QuietTimeline.isSignOff(phrase + ", the build failed."), phrase)
         }
     }
 
-    func testOnlyAShortAcknowledgementIsASignOff() {
-        XCTAssertTrue(QuietTimeline.isSignOff("Got it."))
-        XCTAssertTrue(QuietTimeline.isSignOff("Nothing needs you right now."))
-        XCTAssertTrue(QuietTimeline.isSignOff("No action needed"))
-        // Not sure: show.
-        XCTAssertFalse(QuietTimeline.isSignOff("The backup is still running."))
-        XCTAssertFalse(QuietTimeline.isSignOff("Okra is in season."))
-        XCTAssertFalse(QuietTimeline.isSignOff("Got it. Shall I restart it?"))
-        XCTAssertFalse(QuietTimeline.isSignOff("Noted: https://example.com/report"))
-        XCTAssertFalse(QuietTimeline.isSignOff("Got it.\nThe disk check ran long, so the backup started late."))
-        XCTAssertFalse(QuietTimeline.isSignOff("Noted. " + String(repeating: "The run took longer than usual. ", count: 4)))
+    func testTwoSignOffPhrasesFoldAndThreeShow() {
+        for text in ["Got it, thanks.", "Noted and understood.", "Got it — thanks", "Noted; no change.",
+                     "Thanks. Nothing needs you.", "Got it! Thanks!", "Noted – still waiting…"] {
+            XCTAssertTrue(QuietTimeline.isSignOff(text), text)
+        }
+        XCTAssertFalse(QuietTimeline.isSignOff("Got it, noted, thanks."))
+        XCTAssertFalse(QuietTimeline.isSignOff("Got it thanks"))
+    }
+
+    func testNewsAfterASignOffPhraseShows() {
+        for text in ["Got it — the review is READY at 85b3b551.",
+                     "Noted: the backup failed again on box-a.",
+                     "OK, the pull request merged and main is green.",
+                     "All clear on box-a: disk at 40%.",
+                     "Got it, the build failed.",
+                     "Got it?",
+                     "Noted, see https://example.com/report",
+                     "The backup is still running.",
+                     "Nothing needs fixing",
+                     "nothing needs alice",
+                     "Got it.\nThe disk check ran long.",
+                     "OK",
+                     ""] {
+            XCTAssertFalse(QuietTimeline.isSignOff(text), text)
+            let r = reply(text, causes: [TurnCause(kind: "room_message", ref: "room:r@4")])
+            XCTAssertEqual(visibleIDs([r]), [r.id], text)
+        }
+    }
+
+    func testASignOffIsAtMost140Characters() {
+        let dots = String(repeating: ".", count: 134)
+        XCTAssertTrue(QuietTimeline.isSignOff("Got it" + dots))
+        XCTAssertFalse(QuietTimeline.isSignOff("Got it" + dots + "."))
+    }
+
+    func testLinksAndQuestions() {
+        for text in ["See https://example.com", "ssh://box-a/repo", "Write to mailto:alice@example.com",
+                     "The [report](reports/7) is in.", "The [report][1] is in.", "[1]: reports/7", "www.example.com",
+                     "Close them?", "Close them？", "هل انتهى؟"] {
+            XCTAssertTrue(QuietTimeline.hasLinkOrQuestion(text), text)
+        }
+        XCTAssertFalse(QuietTimeline.hasLinkOrQuestion("Swept 14 sessions [all healthy]. Nothing changed: see above."))
     }
 
     func testARoutineOrAlertReplyShowsOnlyWithALinkOrAQuestion() {
@@ -105,6 +138,23 @@ final class QuietTimelineTests: XCTestCase {
     func testARoutineTurnThatAlsoTookARoomMessageCountsAsBackground() {
         let r = reply("The desk finished the export.", causes: [TurnCause(kind: "routine"), TurnCause(kind: "room_message", ref: "room:r@2")])
         XCTAssertEqual(visibleIDs([r]), [r.id])
+    }
+
+    func testAMalformedCauseBesideARoutineCountsAsBackground() {
+        let causes = TurnCause.parseList([["kind": "routine", "ref": "routine:sweep@x"], ["ref": "no kind"]])
+        let plain = reply("Swept 14 sessions. All healthy.", causes: causes)
+        let signOff = reply("Noted.", causes: causes)
+        XCTAssertEqual(visibleIDs([plain, signOff]), [plain.id, "quiet-fold:\(signOff.id)"])
+    }
+
+    func testAnUntaggedReplyAfterATaggedAnswerToTheUserIsPartOfIt() {
+        let room = notice("room", "desk: done")
+        let answer = reply("Here is what the desk found.", causes: [TurnCause(kind: "user_message", ref: "c:1")])
+        let more = reply("Noted.")
+        let fired = notice("routine", "nightly sweep")
+        let swept = reply("Noted.")
+        XCTAssertEqual(visibleIDs([room, answer, more, fired, swept]),
+                       ["quiet-fold:\(room.id)", answer.id, more.id, "quiet-fold:\(fired.id)"])
     }
 
     func testPicturesAndFilesAlwaysShow() {
@@ -225,14 +275,15 @@ final class QuietTimelineTests: XCTestCase {
 }
 
 final class TurnCauseTests: XCTestCase {
-    func testParseListKeepsKindAndRefAndDropsJunk() {
+    func testParseListKeepsKindAndRefAndMarksJunk() {
         let parsed = TurnCause.parseList([
             ["kind": "user_message", "ref": "c1:42"],
             ["kind": "alert"],
             ["ref": "no kind"],
             "not a dict",
         ])
-        XCTAssertEqual(parsed, [TurnCause(kind: "user_message", ref: "c1:42"), TurnCause(kind: "alert")])
+        XCTAssertEqual(parsed, [TurnCause(kind: "user_message", ref: "c1:42"), TurnCause(kind: "alert"),
+                                TurnCause(kind: TurnCause.malformedKind), TurnCause(kind: TurnCause.malformedKind)])
         XCTAssertEqual(TurnCause.parseList(nil), [])
         XCTAssertEqual(TurnCause.parseList("x"), [])
     }
