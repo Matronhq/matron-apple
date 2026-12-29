@@ -177,8 +177,8 @@ public extension ItemsProviding {
     }
 
     /// A provider that knows nothing of multi-select answers refuses one as
-    /// the journal refuses labels it doesn't offer, so the outbox re-sends
-    /// the words as a typed reply.
+    /// the journal refuses labels it doesn't offer; the outbox keeps the
+    /// answer as not sent.
     func answerItem(id: String, selected: [String], body: String, replyTo: String?, idempotencyKey: String?) async throws -> (item: TrackerItem, comment: TrackerComment?) {
         throw JournalAPIError.http(status: 400, message: "unknown_action")
     }

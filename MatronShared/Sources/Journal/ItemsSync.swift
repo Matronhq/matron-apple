@@ -133,6 +133,8 @@ public actor ItemsSync {
     /// own read on return to the front, or the catch-up's), and keeps the
     /// background from reading it at all unless an item changed.
     private let listPacer: RefreshPacer
+    /// This device's id on the journal: see `answeredFromHere`.
+    private let ownDeviceID: Int64?
     /// Whether the socket is replaying what this device missed.
     private var catchingUp = false
     /// Tests wait on this rather than on time: a state and a marker reach
@@ -231,8 +233,10 @@ public actor ItemsSync {
                 retryBase: TimeInterval = 2,
                 reconcileInterval: TimeInterval? = 6 * 60 * 60,
                 sharedMissions: (@Sendable () -> AsyncStream<SharedMissionSignal>)? = nil,
-                listPacer: RefreshPacer = RefreshPacer(interval: .seconds(30))) {
+                listPacer: RefreshPacer = RefreshPacer(interval: .seconds(30)),
+                ownDeviceID: Int64? = nil) {
         self.api = api; self.store = store; self.markers = markers; self.connectionStates = connectionStates
+        self.ownDeviceID = ownDeviceID
         self.listPacer = listPacer
         self.retryBase = retryBase
         self.reconcileInterval = reconcileInterval
@@ -893,12 +897,22 @@ public actor ItemsSync {
     /// `replaces` (an edited resend's cancelled original) likewise.
     /// `selected` (a multi-select answer's ticked labels) likewise; a row
     /// carries it or `action`, never both.
-    /// `files` (a reply's attachments not uploaded yet) likewise: the drain
-    /// uploads each and moves it to `attachments` before it posts.
+    /// `seenDigest` and `queuedAt` ride a tap (a row with `action` or
+    /// `selected`): what the question looked like when the user tapped
+    /// (`tapPromptDigest`) and when. The drain compares them with the
+    /// question as it is now before it sends (`queuedTapVerdict`). Absent
+    /// on typed replies and on rows queued by an older build.
+    /// `files` (a reply's attachments not uploaded yet) likewise optional:
+    /// the drain uploads each and moves it to `attachments` before it posts.
     private struct CommentPayload: Codable {
         var body: String; var attachments: [TrackerAttachment]; var action: String?; var replyTo: String?; var replaces: String?
         var selected: [String]?
         var files: [QueuedReplyFile]?
+        var seenDigest: String?
+        var queuedAt: Int64?
+
+        /// A tap on a button, or a multi-select answer.
+        var isTap: Bool { action != nil || selected?.isEmpty == false }
     }
     /// Only the fields the apps-side create flow currently needs.
     /// `labels`/`links`/`awaiting`/`position`/`supersedes` are deliberately
@@ -915,9 +929,213 @@ public actor ItemsSync {
         // already cleared or about to be, and a fresh row landing after
         // that would survive into the next session's fresh sign-in.
         guard !stopped else { return }
+        // A tap: checked for what it answers first (`sendTap`).
+        if let action, attachments.isEmpty {
+            _ = await sendTap(itemID: itemID, localID: localID, label: action, replyTo: replyTo, body: body)
+            return
+        }
         insertCommentRow(itemID: itemID, localID: localID, body: body, attachments: attachments, action: action, replyTo: replyTo)
         await drainOutbox()
     }
+
+    // MARK: Taps
+
+    /// What the thread says under a tap that was held back because the
+    /// question is no longer the one the user answered.
+    public static let questionChangedReason = "This question changed while you were offline. Your tap was not sent."
+    /// The same, for a tap the journal itself turned down as out of date.
+    public static let questionChangedOnArrivalReason = "This question changed before your tap arrived. Your tap was not sent."
+    /// An approval that could not be sent because there is no connection.
+    public static let approvalOfflineReason = "You're offline. Approvals can't wait for a connection: tap again when you're back online."
+    /// An approval found waiting in the outbox (queued by an older build).
+    public static let approvalNeverQueuedReason = "Approvals can't wait for a connection. Your tap was not sent: tap again now."
+    static let tapNotQueuedReason = "Couldn't send that answer. Try again."
+
+    /// How long a tap counts as going out as the user made it. A tap this
+    /// new, on its first attempt, is posted without reading the question
+    /// again; any tap that has waited longer, or failed once, is checked.
+    static let tapFreshWindow: TimeInterval = 20
+
+    /// What the user was looking at when they tapped: the question's words
+    /// (the digest a signed tap is made over, `PromptDigest`) and the
+    /// buttons it offered, in order. `comment` is the follow-up question
+    /// whose button was tapped; nil for the item's own.
+    public static func tapPromptDigest(item: TrackerItem, comment: TrackerComment?) -> String {
+        let words = comment.map { PromptDigest.comment(body: $0.body) } ?? PromptDigest.item(title: item.title, body: item.body)
+        let labels = comment?.actions ?? item.actions
+        return ApprovalSubjects.sha256(([words] + labels).joined(separator: "\u{1F}"))
+    }
+
+    /// Whether a tap on `item` approves an action the journal then carries
+    /// out itself, rather than answering an agent's question: a consent
+    /// ask (starting a session, an agent chat, a file transfer, a memory
+    /// change, a share), or the journal's own "Hand this item over?"
+    /// question. Such a tap is never queued: it is sent at once or not at
+    /// all. The stored copy of an item keeps its labels but not its consent
+    /// kind, so the `consent` label, which the journal puts on every such
+    /// ask, is what marks one there.
+    public static func isApprovalTap(item: TrackerItem, replyTo: String?) -> Bool {
+        if item.consentKind != nil || item.labels.contains(TrackerItem.consentLabel) { return true }
+        return replyTo != nil && item.handover?.state == .awaitingUser
+    }
+
+    /// Sends a tap on one of an item's buttons (`replyTo` nil) or on a
+    /// follow-up question's (`replyTo` its comment id).
+    ///
+    /// An answer to an agent's question goes through the outbox, with a
+    /// record of what the question looked like (`tapPromptDigest`), and is
+    /// drained at once: `.queued` means it is durable, and usually already
+    /// posted. An approval (`isApprovalTap`) is never queued: it is posted
+    /// now, and `.notSent` says why when it could not be.
+    @discardableResult
+    public func sendTap(itemID: String, localID: String, label: String, replyTo: String?) async -> ItemTapOutcome {
+        await sendTap(itemID: itemID, localID: localID, label: label, replyTo: replyTo, body: label)
+    }
+
+    private func sendTap(itemID: String, localID: String, label: String, replyTo: String?, body: String) async -> ItemTapOutcome {
+        guard !stopped else { return .notSent(Self.tapNotQueuedReason) }
+        let item: TrackerItem? = (try? store.item(id: itemID)) ?? nil
+        if let item, Self.isApprovalTap(item: item, replyTo: replyTo) {
+            return await postApprovalTap(itemID: itemID, localID: localID, label: label, replyTo: replyTo, body: body)
+        }
+        withdrawRefusedTaps(itemID: itemID, replyTo: replyTo)
+        guard insertCommentRow(itemID: itemID, localID: localID, body: body, attachments: [], action: label, replyTo: replyTo,
+                               seenDigest: seenDigest(item: item, itemID: itemID, replyTo: replyTo)) else {
+            return .notSent(Self.tapNotQueuedReason)
+        }
+        await drainOutbox()
+        return .queued
+    }
+
+    /// The digest of the question a tap answers, from the stored copy (the
+    /// one on screen); nil when this device does not hold it.
+    private func seenDigest(item: TrackerItem?, itemID: String, replyTo: String?) -> String? {
+        guard let item else { return nil }
+        guard let replyTo else { return Self.tapPromptDigest(item: item, comment: nil) }
+        guard let asking = ((try? store.comments(itemID: itemID)) ?? []).first(where: { $0.id == replyTo }) else { return nil }
+        return Self.tapPromptDigest(item: item, comment: asking)
+    }
+
+    /// Clears the taps on this question that were held back or refused: the
+    /// user is answering it again, so the old note has done its job.
+    private func withdrawRefusedTaps(itemID: String, replyTo: String?) {
+        let stale = ((try? store.itemOutboxRows(itemID: itemID)) ?? [])
+            .filter { $0.isRejected && ($0.commentAction != nil || $0.commentSelected != nil) && $0.commentReplyTo == replyTo }
+            .map(\.localID)
+        guard !stale.isEmpty else { return }
+        try? store.itemOutboxDelete(localIDs: stale)
+    }
+
+    /// Posts an approval now, without the outbox. Offline it fails at once
+    /// with a sentence that says so; nothing is kept to send later.
+    private func postApprovalTap(itemID: String, localID: String, label: String, replyTo: String?, body: String) async -> ItemTapOutcome {
+        do {
+            let r = try await api.commentItem(id: itemID, body: body, attachments: [], action: label, replyTo: replyTo,
+                                              idempotencyKey: localID)
+            guard !stopped else { return .sent }
+            do {
+                try store.commitOutboxResult(item: r.item, comment: r.comment, deletingLocalID: localID)
+            } catch {
+                Self.logger.error("storing approval tap \(localID, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            }
+            await refreshItem(id: itemID)
+            return .sent
+        } catch {
+            guard !stopped else { return .notSent(Self.tapNotQueuedReason) }
+            switch error as? JournalAPIError {
+            case .transport, .none:
+                return .notSent(Self.approvalOfflineReason)
+            default:
+                // Refused: most often answered already, here or elsewhere.
+                // Show the request as it stands now.
+                await refreshItem(id: itemID)
+                return .notSent(Self.rejectionReason(for: error))
+            }
+        }
+    }
+
+    /// One question a tap can answer: an item's own (`replyTo` nil), or a
+    /// follow-up's.
+    private struct TappedQuestion: Hashable {
+        let itemID: String
+        let replyTo: String?
+    }
+
+    /// Taps that were refused or held back and that Send now put back in the
+    /// drain: the question may have moved on since, so they are checked
+    /// however recent they are.
+    private var releasedTaps: Set<String> = []
+
+    /// What the drain does with a queued tap.
+    private enum QueuedTapVerdict {
+        /// The question is the one the user answered: post the tap.
+        case send
+        /// The question already carries exactly this answer (this tap
+        /// reached the journal and its response was lost, or the same
+        /// answer was given on another device): nothing is owed. The row
+        /// goes without a word. `fromHere`: this device gave the answer.
+        case alreadyAnswered(fromHere: Bool)
+        /// Not sent; the sentence says why, on the item.
+        case refuse(String)
+    }
+
+    /// Decides whether a queued tap may be sent.
+    ///
+    /// The question is read again from the journal and compared with what
+    /// the user answered: it must still be open and waiting on the user,
+    /// with the same words and the same buttons. `answeredHere` is set
+    /// when this pass has itself just posted a reply on the item: the item
+    /// is then waiting on the agent because of the user's own earlier
+    /// words, which is no reason to hold back the tap that followed them.
+    /// `tappedHere` is set when this pass posted a tap on this very
+    /// question, or found an earlier one from this device there: the
+    /// answer it carries is then the user's own earlier one.
+    /// A typed reply does not excuse that check, since it answers no button.
+    ///
+    /// Throws when the question could not be read: the tap waits, it is
+    /// not sent unchecked.
+    private func queuedTapVerdict(itemID: String, payload p: CommentPayload, row: ItemOutboxRecord,
+                                  answeredHere: Bool, tappedHere: Bool) async throws -> QueuedTapVerdict {
+        if row.attempts == 0, !releasedTaps.contains(row.localID), let queuedAt = p.queuedAt,
+           abs(Date().timeIntervalSince1970 * 1000 - Double(queuedAt)) < Self.tapFreshWindow * 1000 {
+            return .send
+        }
+        let fresh = try await api.item(id: itemID)
+        if Self.isApprovalTap(item: fresh.item, replyTo: p.replyTo) { return .refuse(Self.approvalNeverQueuedReason) }
+        let answer = p.selected ?? p.action.map { [$0] } ?? []
+        var asking: TrackerComment?
+        if let replyTo = p.replyTo {
+            // The asking comment has gone.
+            guard let found = fresh.comments.first(where: { $0.id == replyTo }) else { return .refuse(Self.questionChangedReason) }
+            if !tappedHere, !found.chosenActions.isEmpty {
+                // Answered elsewhere: the same way, or differently.
+                guard found.chosenActions == answer else { return .refuse(Self.questionChangedReason) }
+                return .alreadyAnswered(fromHere: answeredFromHere(replyTo: replyTo, in: fresh.comments))
+            }
+            asking = found
+        } else if !tappedHere, !fresh.item.chosenActions.isEmpty {
+            if fresh.item.chosenActions == answer {
+                return .alreadyAnswered(fromHere: answeredFromHere(replyTo: nil, in: fresh.comments))
+            }
+            // Answered differently elsewhere. Whom the item waits on says so
+            // too, but not once a reply of this pass has changed that.
+            if answeredHere { return .refuse(Self.questionChangedReason) }
+        }
+        guard fresh.item.state == .open, answeredHere || fresh.item.awaiting == .user else { return .refuse(Self.questionChangedReason) }
+        if let seen = p.seenDigest, seen != Self.tapPromptDigest(item: fresh.item, comment: asking) {
+            return .refuse(Self.questionChangedReason)
+        }
+        return .send
+    }
+
+    /// Whether the answer a question carries was given on this device: the
+    /// journal says which device each tap came from.
+    private func answeredFromHere(replyTo: String?, in comments: [TrackerComment]) -> Bool {
+        guard let ownDeviceID else { return false }
+        return comments.last { $0.action != nil && $0.replyTo == replyTo }?.deviceID == ownDeviceID
+    }
+
+    // MARK: Queueing
 
     /// Queues a multi-select answer — the ticked labels, `replyTo` naming
     /// the asking comment (`nil` for the item's own question) — through the
@@ -925,12 +1143,17 @@ public actor ItemsSync {
     /// for the answer while it waits.
     public func enqueueSelection(itemID: String, localID: String, selected: [String], body: String, replyTo: String?) async {
         guard !stopped, !selected.isEmpty else { return }
+        let item: TrackerItem? = (try? store.item(id: itemID)) ?? nil
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        withdrawRefusedTaps(itemID: itemID, replyTo: replyTo)
         let payload = (try? String(data: JSONEncoder().encode(CommentPayload(body: body, attachments: [], action: nil, replyTo: replyTo,
-                                                                             replaces: nil, selected: selected)),
+                                                                             replaces: nil, selected: selected,
+                                                                             seenDigest: seenDigest(item: item, itemID: itemID, replyTo: replyTo),
+                                                                             queuedAt: now)),
                                    encoding: .utf8)) ?? "{}"
         do {
             try store.itemOutboxInsert([ItemOutboxRecord(localID: localID, itemID: itemID, op: "comment", payloadJSON: payload,
-                                                          createdAt: Int64(Date().timeIntervalSince1970 * 1000), attempts: 0, lastError: nil)])
+                                                          createdAt: now, attempts: 0, lastError: nil)])
         } catch {
             Self.logger.error("enqueueSelection insert failed for \(localID, privacy: .public): \(error.localizedDescription, privacy: .public)")
             return
@@ -1041,7 +1264,8 @@ public actor ItemsSync {
     }
 
     @discardableResult
-    private func insertCommentRow(itemID: String, localID: String, body: String, attachments: [TrackerAttachment], action: String?, replyTo: String? = nil, replaces: String? = nil, files: [QueuedReplyFile] = []) -> Bool {
+    private func insertCommentRow(itemID: String, localID: String, body: String, attachments: [TrackerAttachment], action: String?, replyTo: String? = nil, replaces: String? = nil,
+                                  files: [QueuedReplyFile] = [], seenDigest: String? = nil) -> Bool {
         // One timestamp for every part: the outbox orders by time, then
         // local id, and the parts' ids sort in order and together, so no
         // other reply queued in the same instant can land between them.
@@ -1052,7 +1276,9 @@ public actor ItemsSync {
                 let payload = (try? String(data: JSONEncoder().encode(CommentPayload(body: batch.body, attachments: batch.attachments,
                                                                                      action: batch.action, replyTo: batch.replyTo,
                                                                                      replaces: batch.localID == localID ? replaces : nil,
-                                                                                     files: batch.files.isEmpty ? nil : batch.files)),
+                                                                                     files: batch.files.isEmpty ? nil : batch.files,
+                                                                                     seenDigest: batch.action == nil ? nil : seenDigest,
+                                                                                     queuedAt: batch.action == nil ? nil : now)),
                                            encoding: .utf8)) ?? "{}"
                 return ItemOutboxRecord(localID: batch.localID, itemID: itemID, op: "comment", payloadJSON: payload,
                                         createdAt: now, attempts: 0, lastError: nil)
@@ -1119,6 +1345,9 @@ public actor ItemsSync {
     public func retryComments(itemID: String) async {
         guard !stopped else { return }
         do {
+            let refused = try store.itemOutboxRows(itemID: itemID)
+                .filter { $0.isRejected && ($0.commentAction != nil || $0.commentSelected != nil) }
+            releasedTaps.formUnion(refused.map(\.localID))
             try store.itemOutboxReleaseRejected(itemID: itemID)
         } catch {
             Self.logger.error("releasing refused replies on \(itemID, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
@@ -1261,6 +1490,9 @@ public actor ItemsSync {
     static func rejectionReason(for error: Error) -> String {
         if let missing = error as? QueuedReplyFileMissing { return missing.localizedDescription }
         switch error as? JournalAPIError {
+        case .http(_, "unknown_action"):
+            // A tap on a button the question no longer offers.
+            return questionChangedOnArrivalReason
         case .http(_, "too_many_attachments"):
             // Replies are split before sending, so only a journal with a
             // lower limit than this app's says this.
@@ -1297,24 +1529,60 @@ public actor ItemsSync {
         case paused
     }
 
-    /// POSTs a queued comment. A queued TAP whose button the agent has
-    /// since removed (the journal's 400 `unknown_action` — the offer
-    /// changed while the user was offline, or the asking comment is gone)
-    /// is still the user's reply:
-    /// it is re-sent once as a typed reply, same body, no action. The
-    /// same idempotency key is safe to reuse — the journal checks the
-    /// action before it inserts, so the rejected request stored nothing
-    /// under that key (matron-journal `addComment`).
+    /// POSTs a queued comment. A tap whose button the journal no longer
+    /// offers (its 400 `unknown_action`) is refused like any other: the
+    /// label is NOT sent again as a typed reply. The question it answered
+    /// has changed, and words the user tapped under one question must not
+    /// arrive as their answer to another.
     private func postComment(itemID: String, payload p: CommentPayload, idempotencyKey: String) async throws -> (item: TrackerItem, comment: TrackerComment?) {
-        do {
-            if let selected = p.selected, !selected.isEmpty {
-                return try await api.answerItem(id: itemID, selected: selected, body: p.body, replyTo: p.replyTo, idempotencyKey: idempotencyKey)
-            }
-            return try await api.commentItem(id: itemID, body: p.body, attachments: p.attachments, action: p.action, replyTo: p.replyTo, replaces: p.replaces, idempotencyKey: idempotencyKey)
-        } catch JournalAPIError.http(status: 400, message: "unknown_action") where (p.action != nil || p.selected?.isEmpty == false) && !stopped {
-            Self.logger.notice("outbox row \(idempotencyKey, privacy: .public): action no longer offered — re-sending as a typed reply")
-            return try await api.commentItem(id: itemID, body: p.body, attachments: p.attachments, action: nil, replyTo: nil, idempotencyKey: idempotencyKey)
+        if let selected = p.selected, !selected.isEmpty {
+            return try await api.answerItem(id: itemID, selected: selected, body: p.body, replyTo: p.replyTo, idempotencyKey: idempotencyKey)
         }
+        return try await api.commentItem(id: itemID, body: p.body, attachments: p.attachments, action: p.action, replyTo: p.replyTo, replaces: p.replaces, idempotencyKey: idempotencyKey)
+    }
+
+    /// Whether a retryable failure says something about the connection or
+    /// the whole journal (offline, rate-limited, locked out, or an error
+    /// this app does not recognise), so every other row would fail the same
+    /// way. A failure that is about one request (a server error, a missing
+    /// route) holds back only that item's rows.
+    private static func stopsThePass(_ error: Error) -> Bool {
+        switch error as? JournalAPIError {
+        case .notFound: return false
+        case .http(let status, _): return status == 429
+        default: return true
+        }
+    }
+
+    /// What a refused create's row says about why it was not created.
+    static func createRejectionReason(for error: Error) -> String {
+        switch error as? JournalAPIError {
+        case .http(let status, let message):
+            let detail = message.isEmpty || message == "bad_request" ? "" : ": \(message)"
+            return "The journal refused this item (error \(status)\(detail))."
+        case .conflict(let message?) where !message.isEmpty:
+            return message
+        default:
+            return "The journal refused this item: \(error.localizedDescription)"
+        }
+    }
+
+    /// Send again on a create the journal refused: it goes back in the
+    /// drain, which runs at once.
+    public func retryCreate(localID: String) async {
+        guard !stopped else { return }
+        do {
+            try store.itemOutboxRelease(localID: localID)
+        } catch {
+            Self.logger.error("releasing refused create \(localID, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+        }
+        await drainOutbox()
+    }
+
+    /// Discard on a create still in the outbox, refused or waiting.
+    @discardableResult
+    public func discardCreate(localID: String) -> OutboxCancelResult {
+        cancelQueuedComment(localID: localID)
     }
 
     /// Uploads the files a queued reply still holds on this device, in
@@ -1351,8 +1619,21 @@ public actor ItemsSync {
         guard isSupported else { return .paused }
         guard !stopped else { return .clean }
         guard let rows = try? store.itemOutboxPending() else { return .clean }
+        // Items with a row that failed in this pass and will be retried:
+        // their later rows wait behind it, so one item's replies still
+        // arrive in the order they were made. Other items' rows go on.
+        var heldItems: Set<String> = []
+        // The fewest attempts among the rows left for the retry: the
+        // backoff is paced by the row that has waited least.
+        var retryAttempts: Int?
+        // Items this pass posted a reply on: see `queuedTapVerdict`.
+        var answeredHere: Set<String> = []
+        // The questions this pass posted a tap on, or found this device's
+        // tap already on, for the same check.
+        var tappedHere: Set<TappedQuestion> = []
         for row in rows {
             guard !stopped else { return .clean }
+            if let itemID = row.itemID, heldItems.contains(itemID) { continue }
             // Cancelled (deleted) since this pass read the outbox: it stays
             // unsent. A failed read keeps the row — dropping a reply on a
             // read error would be worse than posting one the user cancelled
@@ -1368,6 +1649,40 @@ public actor ItemsSync {
                 case "comment":
                     guard let itemID = row.itemID, let data = row.payloadJSON.data(using: .utf8),
                           var p = try? JSONDecoder().decode(CommentPayload.self, from: data) else { try store.itemOutboxDelete(localID: row.localID); continue }
+                    if p.isTap {
+                        // A tap that waited is only sent if the question is
+                        // still the one the user answered.
+                        let verdict = try await queuedTapVerdict(itemID: itemID, payload: p, row: row,
+                                                                 answeredHere: answeredHere.contains(itemID),
+                                                                 tappedHere: tappedHere.contains(TappedQuestion(itemID: itemID, replyTo: p.replyTo)))
+                        guard !stopped else { return .clean }
+                        switch verdict {
+                        case .send:
+                            break
+                        case .alreadyAnswered(let fromHere):
+                            // This tap reached the journal and its response
+                            // was lost, so an answer that follows is the
+                            // user changing their own. From another device
+                            // the same answer is somebody else's.
+                            if fromHere {
+                                answeredHere.insert(itemID)
+                                tappedHere.insert(TappedQuestion(itemID: itemID, replyTo: p.replyTo))
+                            }
+                            releasedTaps.remove(row.localID)
+                            try store.itemOutboxDelete(localID: row.localID)
+                            await refreshItem(id: itemID)
+                            continue
+                        case .refuse(let reason):
+                            Self.logger.notice("outbox tap \(row.localID, privacy: .public) not sent: the question is not the one it answered")
+                            // Kept, out of the drain, with the reason: the
+                            // thread shows it under the question, whose
+                            // buttons are live again for a fresh tap.
+                            try store.itemOutboxReject(localID: row.localID, reason: reason, holdingLaterPartsWith: reason,
+                                                       at: Int64(Date().timeIntervalSince1970 * 1000))
+                            await refreshItem(id: itemID)
+                            continue
+                        }
+                    }
                     if p.files?.isEmpty == false {
                         // Nothing of the comment has been posted while its
                         // files upload, so Cancel can still withdraw it.
@@ -1380,6 +1695,11 @@ public actor ItemsSync {
                     }
                     let r = try await postComment(itemID: itemID, payload: p, idempotencyKey: row.localID)
                     guard !stopped else { return .clean }
+                    answeredHere.insert(itemID)
+                    if p.isTap {
+                        tappedHere.insert(TappedQuestion(itemID: itemID, replyTo: p.replyTo))
+                        releasedTaps.remove(row.localID)
+                    }
                     // Keep the posted comment locally BEFORE deleting the
                     // outbox row and BEFORE the coalesced `refreshItem`
                     // below (fix wave, item A): `refreshItem` is a plain
@@ -1421,10 +1741,14 @@ public actor ItemsSync {
                     } catch let markError {
                         Self.logger.error("itemOutboxMarkAttempt failed for \(row.localID, privacy: .public): \(markError.localizedDescription, privacy: .public)")
                     }
-                    // Stop at the first retryable failure: the rest will
-                    // fail the same way (offline) and order matters for
-                    // comments on one item.
-                    return .retry(attempts: row.attempts + 1)
+                    retryAttempts = min(retryAttempts ?? .max, row.attempts + 1)
+                    // Offline, or the journal as a whole is not taking
+                    // requests: the rest would fail the same way.
+                    if Self.stopsThePass(error) { return .retry(attempts: retryAttempts ?? row.attempts + 1) }
+                    // About this request alone: this item's later rows wait
+                    // behind it (order matters for replies on one item);
+                    // other items' rows, and other creates, still go.
+                    if let itemID = row.itemID { heldItems.insert(itemID) }
                 case .poison where row.op == "comment":
                     // A reply the journal refused outright (409, other 4xx)
                     // will not succeed on an automatic retry, but it is the
@@ -1447,14 +1771,18 @@ public actor ItemsSync {
                         return .retry(attempts: row.attempts + 1)
                     }
                 case .poison:
-                    // A refused create has nothing of the person's beyond a
-                    // title they can type again, and no thread to show it
-                    // in: drop it and keep draining the rest of the queue.
-                    Self.logger.error("outbox row \(row.localID, privacy: .public) rejected non-retryably (\(error.localizedDescription, privacy: .public)) — dropping")
+                    // A refused create is the person's title and text: keep
+                    // it, out of the drain, with the reason, so the list
+                    // shows it as not created until they send it again or
+                    // discard it. Deleting it here made it vanish without a
+                    // word.
+                    Self.logger.error("outbox create \(row.localID, privacy: .public) refused (\(error.localizedDescription, privacy: .public)) — kept for the user")
                     do {
-                        try store.itemOutboxDelete(localID: row.localID)
-                    } catch let delError {
-                        Self.logger.error("itemOutboxDelete failed for poisoned row \(row.localID, privacy: .public): \(delError.localizedDescription, privacy: .public)")
+                        try store.itemOutboxReject(localID: row.localID, reason: Self.createRejectionReason(for: error),
+                                                   holdingLaterPartsWith: "", at: Int64(Date().timeIntervalSince1970 * 1000))
+                    } catch let markError {
+                        Self.logger.error("itemOutboxReject failed for refused create \(row.localID, privacy: .public): \(markError.localizedDescription, privacy: .public)")
+                        retryAttempts = min(retryAttempts ?? .max, row.attempts + 1)
                     }
                 case .pause:
                     Self.logger.notice("outbox row \(row.localID, privacy: .public) paused (auth/session rejected): \(error.localizedDescription, privacy: .public) — left queued")
@@ -1462,6 +1790,7 @@ public actor ItemsSync {
                 }
             }
         }
+        if let retryAttempts { return .retry(attempts: retryAttempts) }
         return .clean
     }
 }
@@ -1486,6 +1815,18 @@ public enum ReplyQueueResult: Equatable, Sendable {
     /// This sync keeps no files (a test double): the caller uploads them
     /// itself and queues the comment with the uploads.
     case unavailable
+}
+
+/// What `ItemsSync.sendTap` did with a tap.
+public enum ItemTapOutcome: Equatable, Sendable {
+    /// In the outbox, and usually posted already: the outbox row, or the
+    /// stored item, says which.
+    case queued
+    /// An approval, posted now and accepted.
+    case sent
+    /// Not sent and not kept; the sentence says why. The button is free
+    /// for another tap.
+    case notSent(String)
 }
 
 /// What Cancel on an outbox reply did (`ItemsSync.cancelQueuedComment`).

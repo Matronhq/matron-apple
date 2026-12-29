@@ -62,6 +62,12 @@ private final class FakeItems: ItemsProviding, @unchecked Sendable {
     private var _blockNextItem = false
     private var _itemGate: CheckedContinuation<Void, Never>?
     private var _itemCalls = 0
+    /// Answers for `item(id:)` that are served once and then forgotten, so
+    /// a test can let the drain's own read of a question succeed while the
+    /// refetch after the post still fails (no `detail`).
+    private var _detailOnce: [String: (TrackerItem, [TrackerComment])] = [:]
+    private var _createError: Error?
+    private var _createCalls = 0
     /// Every id `item(id:)` was asked for, in order.
     private var _itemIDsFetched: [String] = []
     /// Fix round 3: the gate for `listItems`, so a test can hold one
@@ -87,6 +93,16 @@ private final class FakeItems: ItemsProviding, @unchecked Sendable {
         get { lock.withLock { _detail } }
         set { lock.withLock { _detail = newValue } }
     }
+    var detailOnce: [String: (TrackerItem, [TrackerComment])] {
+        get { lock.withLock { _detailOnce } }
+        set { lock.withLock { _detailOnce = newValue } }
+    }
+    /// Thrown by every `createItem` while set.
+    var createError: Error? {
+        get { lock.withLock { _createError } }
+        set { lock.withLock { _createError = newValue } }
+    }
+    var createCalls: Int { lock.withLock { _createCalls } }
     var commentCalls: [(String, String)] { lock.withLock { _commentCalls } }
     /// The `action` each `commentItem` call carried, in call order.
     var commentActions: [String?] { lock.withLock { _commentActions } }
@@ -219,6 +235,7 @@ private final class FakeItems: ItemsProviding, @unchecked Sendable {
         if shouldGate {
             await withCheckedContinuation { cont in lock.withLock { _itemGate = cont } }
         }
+        if let once = lock.withLock({ _detailOnce.removeValue(forKey: id) }) { return (once.0, once.1) }
         guard let d = detail[id] else { throw JournalAPIError.notFound }
         return (d.0, d.1)
     }
@@ -231,6 +248,8 @@ private final class FakeItems: ItemsProviding, @unchecked Sendable {
         if shouldGate {
             await withCheckedContinuation { cont in lock.withLock { _createGate = cont } }
         }
+        lock.withLock { _createCalls += 1 }
+        if let err = createError { throw err }
         return TrackerItem(id: "it_new", num: 9, kind: new.kind, title: new.title, originConvoID: new.convoID)
     }
     func updateItem(id: String, _ patch: ItemPatch) async throws -> TrackerItem { fatalError() }
@@ -322,7 +341,7 @@ class ItemsSyncTests: XCTestCase {
         let (markers, mc) = AsyncStream<(convoID: String, marker: ItemMarkerEvent)>.makeStream()
         let (states, sc) = AsyncStream<SyncConnectionState>.makeStream()
         let sync = ItemsSync(api: api, store: store, markers: { markers }, connectionStates: { states }, retryBase: retryBase,
-                             reconcileInterval: reconcileInterval, listPacer: listPacer)
+                             reconcileInterval: reconcileInterval, listPacer: listPacer, ownDeviceID: 7)
         return (sync, store, mc, sc)
     }
 
@@ -1341,37 +1360,37 @@ class ItemsSyncTests: XCTestCase {
         let api = FakeItems(); api.failComments = true
         let (sync, store, _, states) = try make(api: api)
         await sync.start()
+        try store.upsertItems([question()])
         await sync.enqueueComment(itemID: "it_1", localID: "L1", body: "Go", attachments: [], action: "Go")
         try await waitUntil { try store.itemOutboxRows(itemID: "it_1").first?.attempts == 1 }
         XCTAssertEqual(try store.itemOutboxRows(itemID: "it_1").first?.commentAction, "Go",
                        "the queued row itself says which action it is")
         api.failComments = false
+        // The retry reads the question again first: it is unchanged.
+        api.detailOnce["it_1"] = (question(), [])
         states.yield(.running)
         try await waitUntil { try store.itemOutboxPending().isEmpty }
         XCTAssertEqual(api.commentActions, ["Go", "Go"])
         XCTAssertEqual(try store.comments(itemID: "it_1").first?.action, "Go")
     }
 
-    /// Review (PR #242): the agent changed the item's buttons while the
-    /// user's tap sat queued offline, so the journal answers 400
-    /// `unknown_action`. That tap is still the user's reply — it must be
-    /// re-sent as a typed reply (same body, no action, SAME idempotency
-    /// key: the rejected request stored nothing), not dropped as poison.
-    func testQueuedTapOnAVanishedActionIsResentAsATypedReply() async throws {
+    /// The item's buttons changed just as the tap went out, so the journal
+    /// answers 400 `unknown_action`. The tap is kept as not sent, with the
+    /// reason. The label is NOT sent again as a typed reply: it answered a
+    /// question that is no longer there.
+    func testATapOnAVanishedActionIsKeptAsNotSentAndNeverResentAsText() async throws {
         let api = FakeItems(); api.staleActionItemIDs = ["it_1"]
         let (sync, store, _, _) = try make(api: api)
         await sync.start()
         await sync.enqueueComment(itemID: "it_1", localID: "L1", body: "Go", attachments: [], action: "Go")
-        try await waitUntil { try store.itemOutboxPending().isEmpty && api.commentCalls.count == 2 }
-        XCTAssertEqual(api.commentActions, ["Go", nil], "the tap is retried once without its action")
-        XCTAssertEqual(api.commentCalls.map(\.1), ["L1", "L1"], "the typed re-send reuses the row's idempotency key")
-        let posted = try store.comments(itemID: "it_1")
-        XCTAssertEqual(posted.map(\.body), ["Go"], "the user's reply lands, as the label they tapped")
-        XCTAssertNil(posted.first?.action)
+        try await waitUntil { try store.itemOutboxRows(itemID: "it_1").first?.isRejected == true }
+        XCTAssertEqual(api.commentActions, ["Go"], "one attempt, and no second one without the action")
+        XCTAssertEqual(try store.itemOutboxRows(itemID: "it_1").first?.lastError, ItemsSync.questionChangedOnArrivalReason)
+        XCTAssertTrue(try store.comments(itemID: "it_1").isEmpty, "nothing of the tap reached the thread")
     }
 
-    /// Only `unknown_action` downgrades a tap: any other 400 on an action
-    /// comment is still poison and is not re-sent.
+    /// Any other 400 on a tap is refused the same way, with the journal's
+    /// own reason.
     func testOtherBadRequestOnATapIsStillPoison() async throws {
         let api = FakeItems(); api.commentErrorForItemID = ["it_1": JournalAPIError.http(status: 400, message: "bad request")]
         let (sync, store, _, _) = try make(api: api)
@@ -1399,6 +1418,7 @@ class ItemsSyncTests: XCTestCase {
         let (sync, store, _, states) = try make(api: api)
         try store.replaceComments(itemID: "it_1", [askingComment()])
         await sync.start()
+        try store.upsertItems([question()])
         await sync.enqueueComment(itemID: "it_1", localID: "L1", body: "Go", attachments: [], action: "Go", replyTo: "ic_ask")
         try await waitUntil { try store.itemOutboxRows(itemID: "it_1").first?.attempts == 1 }
         let row = try XCTUnwrap(try store.itemOutboxRows(itemID: "it_1").first)
@@ -1406,6 +1426,8 @@ class ItemsSyncTests: XCTestCase {
         XCTAssertEqual(row.commentReplyTo, "ic_ask", "the queued row itself says which comment it answers")
         XCTAssertNil(try store.comments(itemID: "it_1").first?.chosenAction, "nothing is recorded until the journal takes the tap")
         api.failComments = false
+        // The retry reads the question again first: it is unchanged.
+        api.detailOnce["it_1"] = (question(), [askingComment()])
         states.yield(.running)
         try await waitUntil { try store.itemOutboxPending().isEmpty }
         XCTAssertEqual(api.commentReplyTos, ["ic_ask", "ic_ask"])
@@ -1427,19 +1449,401 @@ class ItemsSyncTests: XCTestCase {
         XCTAssertEqual(api.commentReplyTos, [nil])
     }
 
-    /// The asking comment's buttons changed (or it went) while the tap sat
-    /// queued: `unknown_action`, and the tap is re-sent as a typed reply
-    /// with neither `action` nor `replyTo`, marking nothing.
-    func testQueuedCommentTapOnAVanishedActionIsResentAsATypedReply() async throws {
+    /// The asking comment's buttons changed just as the tap went out:
+    /// `unknown_action`. The tap is kept as not sent and never re-sent as
+    /// a typed reply; nothing is marked.
+    func testACommentTapOnAVanishedActionIsKeptAsNotSent() async throws {
         let api = FakeItems(); api.staleActionItemIDs = ["it_1"]
         let (sync, store, _, _) = try make(api: api)
         try store.replaceComments(itemID: "it_1", [askingComment()])
         await sync.start()
         await sync.enqueueComment(itemID: "it_1", localID: "L1", body: "Go", attachments: [], action: "Go", replyTo: "ic_ask")
-        try await waitUntil { try store.itemOutboxPending().isEmpty && api.commentCalls.count == 2 }
-        XCTAssertEqual(api.commentActions, ["Go", nil])
-        XCTAssertEqual(api.commentReplyTos, ["ic_ask", nil])
+        try await waitUntil { try store.itemOutboxRows(itemID: "it_1").first?.isRejected == true }
+        XCTAssertEqual(api.commentActions, ["Go"])
+        XCTAssertEqual(api.commentReplyTos, ["ic_ask"])
         XCTAssertNil(try store.comments(itemID: "it_1").first { $0.id == "ic_ask" }?.chosenAction)
+    }
+
+    // MARK: A queued tap is checked against the question before it is sent
+
+    /// An open question waiting on the user, with two buttons.
+    private func question(_ id: String = "it_1", title: String = "Ship it?", body: String = "The build is green.",
+                          actions: [String] = ["Go", "Wait"], state: ItemState = .open,
+                          awaiting: ItemAwaiting? = .user, chosen: String? = nil, labels: [String] = [],
+                          consent: String? = nil) -> TrackerItem {
+        TrackerItem(id: id, num: 1, kind: .question, state: state, awaiting: awaiting, title: title, body: body, labels: labels,
+                    originConvoID: "c1", actions: actions, chosenAction: chosen, consentKind: consent)
+    }
+
+    /// Queues a tap on "Go" while offline, then lets the drain see
+    /// `current` as the journal's copy of the question.
+    private func drainQueuedTap(now current: (TrackerItem, [TrackerComment]), replyTo: String? = nil,
+                                thread: [TrackerComment] = []) async throws -> (FakeItems, JournalStore) {
+        let api = FakeItems(); api.failComments = true
+        let (sync, store, _, states) = try make(api: api)
+        try store.upsertItems([question()])
+        if !thread.isEmpty { try store.replaceComments(itemID: "it_1", thread) }
+        await sync.start()
+        await sync.enqueueComment(itemID: "it_1", localID: "L1", body: "Go", attachments: [], action: "Go", replyTo: replyTo)
+        try await waitUntil { try store.itemOutboxRows(itemID: "it_1").first?.attempts == 1 }
+        api.failComments = false
+        api.detail["it_1"] = current
+        states.yield(.running)
+        try await waitUntil { try store.itemOutboxPending().isEmpty }
+        await sync.stop()
+        return (api, store)
+    }
+
+    private func assertNotSent(_ result: (FakeItems, JournalStore), _ why: String, file: StaticString = #filePath, line: UInt = #line) throws {
+        let (api, store) = result
+        XCTAssertEqual(api.commentCalls.count, 1, "only the attempt made offline; \(why)", file: file, line: line)
+        let row = try XCTUnwrap(try store.itemOutboxRows(itemID: "it_1").first, why, file: file, line: line)
+        XCTAssertTrue(row.isRejected, why, file: file, line: line)
+        XCTAssertEqual(row.lastError, ItemsSync.questionChangedReason, why, file: file, line: line)
+        XCTAssertEqual(row.lastError, "This question changed while you were offline. Your tap was not sent.", file: file, line: line)
+    }
+
+    func testAQueuedTapIsNotSentWhenTheQuestionWasReworded() async throws {
+        try assertNotSent(try await drainQueuedTap(now: (question(body: "The build is red. Ship anyway?"), [])), "the words changed")
+        try assertNotSent(try await drainQueuedTap(now: (question(title: "Roll back?"), [])), "the title changed")
+    }
+
+    func testAQueuedTapIsNotSentWhenTheButtonsChanged() async throws {
+        try assertNotSent(try await drainQueuedTap(now: (question(actions: ["Go", "Cancel"]), [])), "re-asked with other buttons")
+        // The same labels in another order are another question on screen.
+        try assertNotSent(try await drainQueuedTap(now: (question(actions: ["Wait", "Go"]), [])), "buttons reordered")
+    }
+
+    func testAQueuedTapIsNotSentWhenTheItemWasClosed() async throws {
+        try assertNotSent(try await drainQueuedTap(now: (question(state: .closed, awaiting: nil), [])), "closed")
+    }
+
+    func testAQueuedTapIsNotSentWhenTheItemNoLongerAwaitsTheUser() async throws {
+        try assertNotSent(try await drainQueuedTap(now: (question(awaiting: .agent, chosen: "Wait"), [])), "answered elsewhere")
+        try assertNotSent(try await drainQueuedTap(now: (question(awaiting: .agent), [])), "handed back to the agent")
+    }
+
+    func testAQueuedTapIsSentWhenTheQuestionIsUnchanged() async throws {
+        let (api, store) = try await drainQueuedTap(now: (question(), []))
+        XCTAssertEqual(api.commentActions, ["Go", "Go"])
+        XCTAssertEqual(api.commentCalls.map(\.1), ["L1", "L1"], "one id for the tap's whole life")
+        XCTAssertTrue(try store.itemOutboxRows(itemID: "it_1").isEmpty)
+    }
+
+    /// The tap reached the journal and only its response was lost (or the
+    /// same answer was given on another device): the question carries this
+    /// very answer, so nothing is sent again and nothing is reported.
+    func testAQueuedTapWhoseAnswerIsAlreadyRecordedGoesQuietly() async throws {
+        let (api, store) = try await drainQueuedTap(now: (question(awaiting: .agent, chosen: "Go"), []))
+        XCTAssertEqual(api.commentCalls.count, 1)
+        XCTAssertTrue(try store.itemOutboxRows(itemID: "it_1").isEmpty, "no row, and no note of a failure")
+    }
+
+    func testAQueuedCommentTapIsNotSentWhenItsQuestionChangedOrWent() async throws {
+        let reworded = TrackerComment(id: "ic_ask", itemID: "it_1", author: .agent, body: "Ship it on Friday?",
+                                      createdAt: Date(timeIntervalSince1970: 1), actions: ["Go", "Wait"])
+        try assertNotSent(try await drainQueuedTap(now: (question(), [reworded]), replyTo: "ic_ask", thread: [askingComment()]),
+                          "the follow-up was reworded")
+        try assertNotSent(try await drainQueuedTap(now: (question(), []), replyTo: "ic_ask", thread: [askingComment()]),
+                          "the follow-up has gone")
+        try assertNotSent(try await drainQueuedTap(now: (question(), [askingComment(chosen: "Wait")]), replyTo: "ic_ask",
+                                                   thread: [askingComment()]), "answered elsewhere")
+    }
+
+    /// Drains a typed reply and, behind it, a tap on "Go" that has waited
+    /// since long ago, with `current` as the journal's copy of the question.
+    private func drainReplyThenTap(now current: (TrackerItem, [TrackerComment]), replyTo: String? = nil) async throws -> (FakeItems, JournalStore) {
+        let api = FakeItems()
+        let (sync, store, _, _) = try make(api: api)
+        try store.upsertItems([question()])
+        api.detail["it_1"] = current
+        let target = replyTo.map { #","replyTo":"\#($0)""# } ?? ""
+        try store.itemOutboxInsert([
+            ItemOutboxRecord(localID: "L1", itemID: "it_1", op: "comment", payloadJSON: #"{"body":"One more thing","attachments":[]}"#,
+                             createdAt: 1, attempts: 0, lastError: nil),
+            ItemOutboxRecord(localID: "L2", itemID: "it_1", op: "comment",
+                             payloadJSON: #"{"body":"Go","attachments":[],"action":"Go","queuedAt":2\#(target)}"#,
+                             createdAt: 2, attempts: 0, lastError: nil)
+        ])
+        await sync.start()
+        await sync.drainOutbox()
+        try await waitUntil { try store.itemOutboxPending().isEmpty }
+        await sync.stop()
+        return (api, store)
+    }
+
+    /// The reply that went first made the item wait on the agent, so whom it
+    /// waits on says nothing. The answer it already carries does.
+    func testATapBehindAReplyIsNotSentWhenTheQuestionWasAnsweredElsewhere() async throws {
+        for (result, why) in [
+            (try await drainReplyThenTap(now: (question(awaiting: .agent, chosen: "Wait"), [])), "the item's own question"),
+            (try await drainReplyThenTap(now: (question(awaiting: .agent), [askingComment(chosen: "Wait")]), replyTo: "ic_ask"), "a follow-up")
+        ] {
+            let (api, store) = result
+            XCTAssertEqual(api.commentCalls.map(\.1), ["L1"], why)
+            let row = try XCTUnwrap(try store.itemOutboxRows(itemID: "it_1").first, why)
+            XCTAssertEqual(row.localID, "L2", why)
+            XCTAssertTrue(row.isRejected, why)
+            XCTAssertEqual(row.lastError, ItemsSync.questionChangedReason, why)
+        }
+    }
+
+    func testATapBehindAReplyIsSentWhenTheQuestionIsUnanswered() async throws {
+        for (result, why) in [
+            (try await drainReplyThenTap(now: (question(awaiting: .agent), [])), "the item's own question"),
+            (try await drainReplyThenTap(now: (question(awaiting: .agent), [askingComment()]), replyTo: "ic_ask"), "a follow-up")
+        ] {
+            XCTAssertEqual(result.0.commentCalls.map(\.1), ["L1", "L2"], why)
+            XCTAssertTrue(try result.1.itemOutboxRows(itemID: "it_1").isEmpty, why)
+        }
+    }
+
+    /// Drains two taps on one question, "Go" and then "Wait", when the
+    /// journal already carries "Go", tapped on `device` (this one is 7).
+    private func drainTwoTaps(device: Int64, firstAttempts: Int, replyTo: String?) async throws -> (FakeItems, JournalStore) {
+        let api = FakeItems()
+        let (sync, store, _, _) = try make(api: api)
+        try store.upsertItems([question()])
+        let tap = TrackerComment(id: "ic_tap", itemID: "it_1", author: .user, deviceID: device, body: "Go",
+                                 createdAt: Date(timeIntervalSince1970: 2), action: "Go", replyTo: replyTo)
+        api.detail["it_1"] = replyTo == nil
+            ? (question(awaiting: .agent, chosen: "Go"), [tap])
+            : (question(awaiting: .agent), [askingComment(chosen: "Go"), tap])
+        let target = replyTo.map { #","replyTo":"\#($0)""# } ?? ""
+        try store.itemOutboxInsert([("L1", "Go", firstAttempts), ("L2", "Wait", 0)].enumerated().map { index, tap in
+            ItemOutboxRecord(localID: tap.0, itemID: "it_1", op: "comment",
+                             payloadJSON: #"{"body":"\#(tap.1)","attachments":[],"action":"\#(tap.1)","queuedAt":\#(index + 1)\#(target)}"#,
+                             createdAt: Int64(index + 1), attempts: tap.2, lastError: nil)
+        })
+        await sync.start()
+        await sync.drainOutbox()
+        try await waitUntil { try store.itemOutboxPending().isEmpty }
+        await sync.stop()
+        return (api, store)
+    }
+
+    /// The first tap reached the journal and its response was lost, or the
+    /// app stopped before the failure was noted. The answer it left there
+    /// is the user's own, so a second one queued after it is sent.
+    func testASecondTapIsSentWhenTheFirstTurnsOutToBeDelivered() async throws {
+        for (attempts, replyTo) in [(1, nil), (0, nil), (1, "ic_ask"), (0, "ic_ask")] {
+            let why = "\(replyTo ?? "the item's own question"), tried \(attempts) times"
+            let (api, store) = try await drainTwoTaps(device: 7, firstAttempts: attempts, replyTo: replyTo)
+            XCTAssertEqual(api.commentCalls.map(\.1), ["L2"], why)
+            XCTAssertTrue(try store.itemOutboxRows(itemID: "it_1").isEmpty, why)
+        }
+    }
+
+    /// The same answer came from another device, so the question was
+    /// answered elsewhere, whether or not the first tap was tried.
+    func testASecondTapIsNotSentWhenTheFirstNeverWentOut() async throws {
+        for (attempts, replyTo) in [(0, nil), (1, nil), (0, "ic_ask"), (1, "ic_ask")] {
+            let why = "\(replyTo ?? "the item's own question"), tried \(attempts) times"
+            let (api, store) = try await drainTwoTaps(device: 8, firstAttempts: attempts, replyTo: replyTo)
+            XCTAssertTrue(api.commentCalls.isEmpty, why)
+            let row = try XCTUnwrap(try store.itemOutboxRows(itemID: "it_1").first, why)
+            XCTAssertEqual(row.localID, "L2", why)
+            XCTAssertEqual(row.lastError, ItemsSync.questionChangedReason, why)
+        }
+    }
+
+    /// Send now puts a refused tap back in the drain. However recent the tap
+    /// is, the question is read again first.
+    func testSendNowOnARecentRefusedTapChecksTheQuestion() async throws {
+        let api = FakeItems()
+        api.commentErrorForItemID = ["it_1": JournalAPIError.http(status: 400, message: "bad_request")]
+        let (sync, store, _, _) = try make(api: api)
+        try store.upsertItems([question()])
+        await sync.start()
+        let outcome = await sync.sendTap(itemID: "it_1", localID: "L1", label: "Go", replyTo: nil)
+        XCTAssertEqual(outcome, .queued)
+        try await waitUntil { try store.itemOutboxRows(itemID: "it_1").first?.isRejected == true }
+        api.commentErrorForItemID = [:]
+        api.detail["it_1"] = (question(awaiting: .agent, chosen: "Wait"), [])
+        await sync.retryComments(itemID: "it_1")
+        try await waitUntil { try store.itemOutboxRows(itemID: "it_1").first?.isRejected == true }
+        XCTAssertEqual(api.commentCalls.count, 1, "nothing is posted: the question was answered elsewhere")
+        XCTAssertEqual(try store.itemOutboxRows(itemID: "it_1").first?.lastError, ItemsSync.questionChangedReason)
+        await sync.stop()
+    }
+
+    /// The question could not be read: the tap waits. It is not sent
+    /// unchecked, and it is not given up on.
+    func testAQueuedTapWaitsWhileTheQuestionCannotBeRead() async throws {
+        let api = FakeItems(); api.failComments = true
+        let (sync, store, _, states) = try make(api: api, retryBase: 60)
+        try store.upsertItems([question()])
+        await sync.start()
+        await sync.enqueueComment(itemID: "it_1", localID: "L1", body: "Go", attachments: [], action: "Go")
+        try await waitUntil { try store.itemOutboxRows(itemID: "it_1").first?.attempts == 1 }
+        api.failComments = false
+        states.yield(.running)
+        // More than one pass can run on a reconnect; each counts an attempt.
+        try await waitUntil { (try store.itemOutboxRows(itemID: "it_1").first?.attempts ?? 0) >= 2 }
+        XCTAssertEqual(api.commentCalls.count, 1, "nothing is posted without the check")
+        XCTAssertFalse(try XCTUnwrap(try store.itemOutboxRows(itemID: "it_1").first).isRejected)
+        await sync.stop()
+    }
+
+    /// Tapping again on a question whose earlier tap was held back clears
+    /// the old note: the new tap is the answer.
+    func testTappingAgainClearsTheHeldBackTap() async throws {
+        let (_, store) = try await drainQueuedTap(now: (question(body: "The build is red. Ship anyway?"), []))
+        XCTAssertEqual(try store.itemOutboxRows(itemID: "it_1").map(\.localID), ["L1"])
+        let api = FakeItems()
+        let (markers, _) = AsyncStream<(convoID: String, marker: ItemMarkerEvent)>.makeStream()
+        let (states, _) = AsyncStream<SyncConnectionState>.makeStream()
+        let sync = ItemsSync(api: api, store: store, markers: { markers }, connectionStates: { states }, reconcileInterval: nil)
+        await sync.start()
+        let outcome = await sync.sendTap(itemID: "it_1", localID: "L2", label: "Wait", replyTo: nil)
+        XCTAssertEqual(outcome, .queued)
+        try await waitUntil { try store.itemOutboxRows(itemID: "it_1").isEmpty }
+        XCTAssertEqual(api.commentCalls.map(\.1), ["L2"])
+        XCTAssertEqual(api.commentActions, ["Wait"])
+        await sync.stop()
+    }
+
+    func testTheTapDigestCoversTheWordsAndTheButtons() {
+        let base = ItemsSync.tapPromptDigest(item: question(), comment: nil)
+        XCTAssertEqual(base, ItemsSync.tapPromptDigest(item: question(awaiting: .agent, chosen: "Go"), comment: nil),
+                       "who it waits on and what was chosen are not part of what was asked")
+        XCTAssertNotEqual(base, ItemsSync.tapPromptDigest(item: question(body: "Other words"), comment: nil))
+        XCTAssertNotEqual(base, ItemsSync.tapPromptDigest(item: question(actions: ["Go"]), comment: nil))
+        XCTAssertNotEqual(base, ItemsSync.tapPromptDigest(item: question(), comment: askingComment()))
+    }
+
+    // MARK: Approvals are never queued
+
+    /// Approve on a consent ask (starting a session, here) with no
+    /// connection: it fails at once with a sentence that says so, and
+    /// nothing is left in the outbox to be sent later.
+    func testAnApprovalTapOfflineFailsAtOnceAndIsNotQueued() async throws {
+        let api = FakeItems(); api.failComments = true
+        let (sync, store, _, _) = try make(api: api)
+        try store.upsertItems([question(actions: ["Approve", "Decline"], labels: ["consent"], consent: "spawn")])
+        await sync.start()
+        let outcome = await sync.sendTap(itemID: "it_1", localID: "L1", label: "Approve", replyTo: nil)
+        XCTAssertEqual(outcome, .notSent(ItemsSync.approvalOfflineReason))
+        XCTAssertTrue(try store.itemOutboxRows(itemID: "it_1").isEmpty, "an approval never waits in the outbox")
+        XCTAssertEqual(api.commentCalls.count, 1)
+        // Every way in: the plain enqueue of an action reply too.
+        await sync.enqueueComment(itemID: "it_1", localID: "L2", body: "Approve", attachments: [], action: "Approve")
+        XCTAssertTrue(try store.itemOutboxRows(itemID: "it_1").isEmpty)
+        await sync.stop()
+    }
+
+    func testAnApprovalTapOnlineIsPostedOnceWithItsOwnId() async throws {
+        let api = FakeItems()
+        let (sync, store, _, _) = try make(api: api)
+        // An item the journal labelled as a consent ask, of a kind this
+        // app does not know by name.
+        try store.upsertItems([question(actions: ["Approve", "Decline"], labels: ["consent"])])
+        await sync.start()
+        let outcome = await sync.sendTap(itemID: "it_1", localID: "L1", label: "Approve", replyTo: nil)
+        XCTAssertEqual(outcome, .sent)
+        XCTAssertEqual(api.commentCalls.map(\.1), ["L1"])
+        XCTAssertEqual(api.commentActions, ["Approve"])
+        XCTAssertTrue(try store.itemOutboxRows(itemID: "it_1").isEmpty)
+        await sync.stop()
+    }
+
+    /// A refusal (answered already, most often) comes back in the
+    /// journal's own words, and is not queued either.
+    func testARefusedApprovalTapSaysWhyAndIsNotQueued() async throws {
+        let api = FakeItems()
+        api.commentErrorForItemID = ["it_1": JournalAPIError.conflict(message: "Already answered: this request was approved.")]
+        let (sync, store, _, _) = try make(api: api)
+        try store.upsertItems([question(actions: ["Approve", "Decline"], labels: ["consent"], consent: "chat")])
+        await sync.start()
+        let outcome = await sync.sendTap(itemID: "it_1", localID: "L1", label: "Approve", replyTo: nil)
+        XCTAssertEqual(outcome, .notSent("Already answered: this request was approved."))
+        XCTAssertTrue(try store.itemOutboxRows(itemID: "it_1").isEmpty)
+        await sync.stop()
+    }
+
+    /// An approval left in the outbox by a build that still queued them is
+    /// not sent when the drain reaches it.
+    func testAnApprovalFoundInTheOutboxIsNotSent() async throws {
+        let api = FakeItems()
+        api.detail["it_1"] = (question(actions: ["Approve", "Decline"], labels: ["consent"], consent: "spawn"), [])
+        let (sync, store, _, _) = try make(api: api)
+        try store.itemOutboxInsert(ItemOutboxRecord(localID: "L1", itemID: "it_1", op: "comment",
+                                                    payloadJSON: #"{"body":"Approve","attachments":[],"action":"Approve"}"#,
+                                                    createdAt: 0, attempts: 0, lastError: nil))
+        await sync.drainOutbox()
+        XCTAssertTrue(api.commentCalls.isEmpty)
+        let row = try XCTUnwrap(try store.itemOutboxRows(itemID: "it_1").first)
+        XCTAssertTrue(row.isRejected)
+        XCTAssertEqual(row.lastError, ItemsSync.approvalNeverQueuedReason)
+    }
+
+    // MARK: Creates and the drain's order
+
+    /// A create the journal refuses is kept as not created, with the
+    /// reason, until it is retried or discarded.
+    func testARefusedCreateIsKeptWithTheReasonAndCanBeRetried() async throws {
+        let api = FakeItems(); api.createError = JournalAPIError.http(status: 400, message: "title_too_long")
+        let (sync, store, _, _) = try make(api: api)
+        await sync.start()
+        let queued = await sync.enqueueCreate(localID: "L1", NewItem(kind: .task, title: "T", body: "", convoID: "c1"))
+        XCTAssertTrue(queued)
+        try await waitUntil { try store.itemOutboxRecord(localID: "L1")?.isRejected == true }
+        XCTAssertEqual(try store.itemOutboxRecord(localID: "L1")?.lastError, "The journal refused this item (error 400: title_too_long).")
+        XCTAssertEqual(api.createCalls, 1, "a refused create is not retried on its own")
+        api.createError = nil
+        await sync.retryCreate(localID: "L1")
+        try await waitUntil { try store.itemOutboxRecord(localID: "L1") == nil }
+        XCTAssertEqual(api.createCalls, 2)
+        XCTAssertNotNil(try store.item(id: "it_new"))
+        await sync.stop()
+    }
+
+    func testARefusedCreateCanBeDiscarded() async throws {
+        let api = FakeItems(); api.createError = JournalAPIError.http(status: 400, message: "bad request")
+        let (sync, store, _, _) = try make(api: api)
+        await sync.start()
+        _ = await sync.enqueueCreate(localID: "L1", NewItem(kind: .task, title: "T", body: "", convoID: "c1"))
+        try await waitUntil { try store.itemOutboxRecord(localID: "L1")?.isRejected == true }
+        let result = await sync.discardCreate(localID: "L1")
+        XCTAssertEqual(result, .cancelled)
+        XCTAssertNil(try store.itemOutboxRecord(localID: "L1"))
+        await sync.stop()
+    }
+
+    /// A failure that is about one request (a server error on one item)
+    /// holds back that item's later rows, in order, and lets every other
+    /// item's rows through.
+    func testARetryableFailureOnOneItemDoesNotBlockTheOthers() async throws {
+        let api = FakeItems()
+        api.commentErrorForItemID = ["it_a": JournalAPIError.http(status: 500, message: "boom")]
+        let (sync, store, _, _) = try make(api: api, retryBase: 60)
+        for (index, row) in [("L1", "it_a"), ("L2", "it_a"), ("L3", "it_b"), ("L4", "it_b")].enumerated() {
+            try store.itemOutboxInsert(ItemOutboxRecord(localID: row.0, itemID: row.1, op: "comment",
+                                                        payloadJSON: #"{"body":"x","attachments":[]}"#,
+                                                        createdAt: Int64(index), attempts: 0, lastError: nil))
+        }
+        await sync.drainOutbox()
+        XCTAssertEqual(api.commentCalls.map(\.1), ["L1", "L3", "L4"], "it_a's second reply waits behind its first; it_b's go")
+        XCTAssertEqual(try store.itemOutboxPending().map(\.localID), ["L1", "L2"])
+        XCTAssertEqual(try store.itemOutboxRecord(localID: "L1")?.attempts, 1)
+        XCTAssertEqual(try store.itemOutboxRecord(localID: "L2")?.attempts, 0)
+        await sync.stop()
+    }
+
+    /// No connection is not about one request: the pass stops at the first
+    /// failure, as before, rather than time out on every row in turn.
+    func testNoConnectionStillStopsThePassAtTheFirstRow() async throws {
+        let api = FakeItems(); api.failComments = true
+        let (sync, store, _, _) = try make(api: api, retryBase: 60)
+        for (index, row) in [("L1", "it_a"), ("L2", "it_b")].enumerated() {
+            try store.itemOutboxInsert(ItemOutboxRecord(localID: row.0, itemID: row.1, op: "comment",
+                                                        payloadJSON: #"{"body":"x","attachments":[]}"#,
+                                                        createdAt: Int64(index), attempts: 0, lastError: nil))
+        }
+        await sync.drainOutbox()
+        XCTAssertEqual(api.commentCalls.map(\.1), ["L1"])
+        XCTAssertEqual(try store.itemOutboxPending().map(\.localID), ["L1", "L2"])
+        await sync.stop()
     }
 
     /// A tap made on another device arrives as a `commented` marker with

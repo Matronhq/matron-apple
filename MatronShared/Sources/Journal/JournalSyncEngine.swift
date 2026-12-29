@@ -217,9 +217,14 @@ public actor JournalSyncEngine {
     /// How long the watchdog or a send-confirmation check waits for one pong.
     private static let watchdogPingTimeout: Duration = .seconds(10)
     private var refreshSummariesTask: Task<Void, Never>?
-    /// Bumped on every store wipe; in-flight refreshSummaries results from
-    /// before the wipe are discarded (pull-to-refresh racing snapshot_required).
+    /// Bumped each time the mirror is replaced; in-flight refreshSummaries
+    /// results from before are discarded (pull-to-refresh racing
+    /// snapshot_required).
     private var storeEpoch = 0
+    /// The journal answered `snapshot_required`: the mirror is replaced
+    /// from a fresh snapshot before the next hello (`rebuildMirrorIfOwed`).
+    /// Until that succeeds the old mirror stays as it is.
+    private var mirrorRebuildOwed = false
 
     private var state: SyncConnectionState = .connecting
     private var stateContinuations: [UUID: AsyncStream<SyncConnectionState>.Continuation] = [:]
@@ -1444,22 +1449,86 @@ public actor JournalSyncEngine {
         liveConnection.close()
     }
 
-    /// Wipes the mirror for a fresh bootstrap (`snapshot_required`, or the
-    /// switch back to `everything`). The next connect's
-    /// `coldStartIfNeeded()` refills it from `/snapshot`.
-    private func resetMirror() {
-        // An in-flight refresh's answer predates the wipe: landing it after
-        // would repopulate the store and defeat the cold start's
-        // empty-store check.
+    /// Replaces the mirror with a fresh snapshot when a re-sync is owed: the
+    /// journal answered `snapshot_required`, or the sync scope is back on
+    /// `everything` with a mirror that was `forYou` (it lacks whatever that
+    /// socket never carried). Read from the store rather than remembered
+    /// for the scope switch, so one made offline, or just before the app
+    /// was killed, still takes effect.
+    ///
+    /// The snapshot is fetched FIRST. Only once it is in hand is the old
+    /// mirror dropped, in the same transaction that stores the new one
+    /// (`JournalStore.replaceMirror`). A failed fetch or write throws with
+    /// the old mirror untouched and still on screen; the run loop backs off
+    /// and tries again, and nothing connects on the stale cursor meanwhile.
+    private func rebuildMirrorIfOwed(generation: Int) async throws {
+        let scopeWidened = syncScope == .everything && (try? store.forYouSince()) != nil
+        guard mirrorRebuildOwed || scopeWidened else { return }
+        if scopeWidened {
+            Self.logger.info("sync scope back to everything — rebuilding the local mirror")
+        }
+        let snapshot = try await api.snapshot()
+        // `endSync()` (or a restart) landed during the fetch: a stopped
+        // loop must not write, least of all after a sign-out.
+        guard !Task.isCancelled, isCurrent(generation) else { return }
+        // An in-flight refresh's answer predates the new mirror: landing it
+        // after would put the old conversations back.
         refreshSummariesTask?.cancel()
+        // Frames from before must never land on the new mirror.
+        dropLiveBuffer()
+        let replacedCursor = store.cursor
+        try store.replaceMirror(with: snapshot.conversations, headSeq: snapshot.seq)
+        mirrorRebuildOwed = false
         storeEpoch += 1
-        // The status replay cache mirrors journal state; a wiped mirror
-        // must not replay pre-wipe meters to post-wipe subscribers.
+        // The status replay cache mirrors journal state; the new mirror
+        // must not replay the old one's meters to new subscribers.
         lastSessionStatus.removeAll()
         caughtUpViewed.removeAll()
-        // Pre-wipe frames must never land on the wiped store.
-        dropLiveBuffer()
-        try? store.wipe()
+        try? store.replaceAgents(snapshot.agents)
+        // The replay gap was unbridgeable: events between the local search
+        // index's last look at each conversation and the snapshot head
+        // were never indexed. Its backfill bookkeeping is cleared so it
+        // never claims coverage it does not have. Best-effort.
+        await resetSearchBackfill()
+        await confirmSendsAfterRebuild(generation: generation, replacedCursor: replacedCursor)
+    }
+
+    /// At most this many conversations are checked for delivered sends
+    /// after a mirror rebuild: one request each, before the socket comes up.
+    static let rebuildConfirmationConvoLimit = 8
+
+    /// A rebuild moves the cursor past the frames that would have confirmed
+    /// a send written just before it. The journal dedups the re-send and
+    /// answers with no new frame, so such a row would wait out the
+    /// confirmation timeout and then show as failed although it was
+    /// delivered. Fetches the newest events of each conversation that has a
+    /// written-but-unconfirmed row and stores them as history, which
+    /// confirms the rows they carry (`JournalStore.insertHistoryRows`). The
+    /// confirming frame is newer than `replacedCursor`, the cursor of the
+    /// mirror that was replaced, so paging stops once it reaches that (or
+    /// after `conversationMaxPages` pages). Best-effort: a failed fetch
+    /// leaves the row to the re-send, as before.
+    private func confirmSendsAfterRebuild(generation: Int, replacedCursor: Int64) async {
+        let owed = ((try? store.outboxPending()) ?? []).filter { $0.attempts > 0 }.map(\.convoID)
+        var seen: Set<String> = []
+        let convoIDs = owed.filter { seen.insert($0).inserted }.prefix(Self.rebuildConfirmationConvoLimit)
+        let epoch = storeEpoch
+        for convoID in convoIDs {
+            var before: Int64?
+            for _ in 0..<Self.conversationMaxPages {
+                guard let page = try? await api.messages(convoID: convoID, beforeSeq: before,
+                                                         limit: Self.conversationPageSize) else { break }
+                guard !Task.isCancelled, isCurrent(generation), epoch == storeEpoch else { return }
+                // Nothing past the snapshot head: the socket brings those.
+                let head = store.cursor
+                // A page that could not be stored ends this conversation's
+                // check: an older page under it would leave a hole.
+                guard (try? store.insertHistory(page.filter { $0.seq <= head })) != nil else { break }
+                guard let oldest = page.first, page.count >= Self.conversationPageSize,
+                      oldest.seq > replacedCursor else { break }
+                before = oldest.seq
+            }
+        }
     }
 
     /// `forYou`: fetches what `convoID` is missing, unless a fetch is
@@ -1667,9 +1736,6 @@ public actor JournalSyncEngine {
     }
 
     private static let maxViewedConvos = 4
-
-    /// The switch back to `everything` could not wipe the mirror.
-    private struct MirrorResetFailed: Error {}
 
     /// The empty `seen` sent on every connect. The journal needs a
     /// `convo_id` but doesn't look it up for an empty `ranges`, so any id
@@ -2452,19 +2518,12 @@ public actor JournalSyncEngine {
             if Task.isCancelled || !isCurrent(generation) { break }
             do {
                 setState(.connecting, generation: generation)
-                // Back on `everything` with a mirror that was `forYou`: it
-                // lacks whatever that socket never carried, so rebuild it.
-                // Read from the store rather than remembered, so a switch
-                // made offline, or just before the app was killed, still
-                // takes effect; a failed wipe leaves the marker to retry.
-                if syncScope == .everything, (try? store.forYouSince()) != nil {
-                    Self.logger.info("sync scope back to everything — rebuilding the local mirror")
-                    resetMirror()
-                    // Connecting on a half-wiped mirror would skip the
-                    // snapshot and leave the gaps for good: back off and
-                    // try the wipe again.
-                    if (try? store.forYouSince()) != nil { throw MirrorResetFailed() }
-                }
+                // A re-sync that is owed comes first: the new snapshot is
+                // fetched, then swapped in for the old mirror in one
+                // transaction. A failure throws to the backoff below with
+                // the old mirror still in place.
+                try await rebuildMirrorIfOwed(generation: generation)
+                guard !Task.isCancelled, isCurrent(generation) else { return }
                 try await coldStartIfNeeded()
                 // `endSync()` (or a restart) may have landed during the
                 // bootstrap; do not start a hello nobody will use.
@@ -2744,35 +2803,33 @@ public actor JournalSyncEngine {
                             entry.continuation.yield(update)
                         }
                     case .snapshotRequired:
-                        // Gap too large to replay (server valve). Cancel any
-                        // in-flight refreshSummaries() first — its response
-                        // is stale relative to the wipe and, if it lands
-                        // after we clear the store, would repopulate it with
-                        // pre-wipe data and defeat coldStartIfNeeded()'s
-                        // empty-store check on the next connect. Then wipe
-                        // the mirror.
-                        Self.logger.warning("snapshot_required: replay gap too large — wiping local mirror (cursor \(self.store.cursor, privacy: .public))")
-                        // Pre-wipe frames must never land post-wipe: drop the
-                        // buffer BEFORE the wipe so the teardown flush below
-                        // can't replay them onto the emptied store. (The
-                        // server sends snapshot_required instead of a replay,
-                        // so the buffer should already be empty — belt and
-                        // braces.)
+                        // Gap too large to replay (server valve): the mirror
+                        // has to be rebuilt from `/snapshot`. It is NOT
+                        // wiped here. The old conversations stay on screen
+                        // until the new snapshot has been fetched, and are
+                        // then replaced in one transaction
+                        // (`rebuildMirrorIfOwed`): on a poor connection the
+                        // fetch can fail many times, and an app emptied
+                        // first would stay empty until one succeeded.
+                        //
+                        // Killed before the rebuild: the next launch says
+                        // hello with the same cursor and is told
+                        // `snapshot_required` again.
+                        Self.logger.warning("snapshot_required: replay gap too large — rebuilding the local mirror (cursor \(self.store.cursor, privacy: .public))")
+                        // The server sends snapshot_required instead of a
+                        // replay, so these should already be empty; nothing
+                        // from this socket is worth landing on a mirror
+                        // about to be replaced.
                         replayBuffer.removeAll()
-                        // A failed wipe leaves stale rows in place; the server will
-                        // simply re-issue snapshot_required on the next connect
-                        // (bounded by the reconnect backoff), so this isn't silently lost.
-                        resetMirror()
-                        // Force the reconnect deterministically rather than relying on
-                        // the server closing the socket right after this frame: if it
-                        // ever kept the connection open, later journal frames would
-                        // apply onto the freshly-wiped store (seq > cursor 0) and skip
-                        // coldStartIfNeeded() on this same connection, diverging the
-                        // mirror. Breaking here always falls through to the same
-                        // close/backoff/reconnect path used for every other exit from
-                        // this loop, and the next iteration's coldStartIfNeeded() picks
-                        // up from /snapshot regardless of what the server does with
-                        // the socket.
+                        dropLiveBuffer()
+                        mirrorRebuildOwed = true
+                        // Force the reconnect rather than relying on the
+                        // server closing the socket right after this frame:
+                        // later journal frames must not apply on top of the
+                        // stale cursor. Breaking here falls through to the
+                        // same close/backoff/reconnect path as every other
+                        // exit from this loop, and the next pass rebuilds
+                        // before it says hello.
                         break frameLoop
                     case .toolStream(let update):
                         for (_, entry) in toolStreamContinuations where entry.convoID == update.convoID {

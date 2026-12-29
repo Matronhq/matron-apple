@@ -555,6 +555,37 @@ class JournalStoreTests: XCTestCase {
         XCTAssertEqual(try store.conversations().count, 0)
     }
 
+    /// The re-sync swap: the old conversations and events go and the
+    /// snapshot's arrive in one write, with the cursor on the snapshot's
+    /// head. Unsent text, unsent tracker writes and the tracker cache are
+    /// not part of the mirror and stay; the tracker's watermark goes, so its
+    /// next list read is a full one.
+    func testReplaceMirrorSwapsTheMirrorAndKeepsWhatIsNotPartOfIt() throws {
+        let store = try makeStore()
+        try store.applyJournal(event(1))
+        try store.applyJournal(event(2, type: "summary",
+                                     payload: ["toc": "Did thing", "detail": "Detail", "model": "m"]))
+        try store.markForYouStart()
+        try store.outboxInsert(localID: "L1", convoID: "c1", body: "unsent")
+        try store.upsertItems([TrackerItem(id: "it_1", num: 1, kind: .task, awaiting: .agent, title: "T",
+                                           originConvoID: "c1")])
+        try store.itemOutboxInsert(ItemOutboxRecord(localID: "I1", itemID: "it_1", op: "comment",
+                                                    payloadJSON: "{}", createdAt: 1, attempts: 0, lastError: nil))
+        try store.setItemsWatermark(Date(timeIntervalSince1970: 100), scope: .all)
+
+        try store.replaceMirror(with: [ConvoSummaryDTO(id: "c9", title: "fresh", sessionState: "running",
+                                                       lastSeq: 400, snippet: "s", createdAt: 0)], headSeq: 400)
+
+        XCTAssertEqual(store.cursor, 400)
+        XCTAssertEqual(try store.conversations().map(\.id), ["c9"])
+        XCTAssertTrue(try store.events(convoID: "c1").isEmpty)
+        XCTAssertNil(try store.forYouSince(), "the new mirror is complete: the scope marker goes with the old one")
+        XCTAssertEqual(try store.outboxRows(convoID: "c1").map(\.localID), ["L1"])
+        XCTAssertEqual(try store.itemOutboxPending().map(\.localID), ["I1"])
+        XCTAssertEqual(try store.items(scope: .all).map(\.id), ["it_1"])
+        XCTAssertNil(try store.itemsWatermark(scope: .all), "the next tracker read must be a full one")
+    }
+
     func testNonMessageFramesDoNotBumpLastActivity() throws {
         // Opening a chat echoes a read_marker journal row with a fresh ts;
         // that must not stamp the conversation "active now" in the chat
