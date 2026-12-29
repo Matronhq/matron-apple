@@ -68,6 +68,17 @@ final class QuietTimelineTests: XCTestCase {
         XCTAssertEqual(visibleIDs([room] + signOffs), ["quiet-fold:\(room.id)"])
     }
 
+    func testEveryListedOpeningIsASignOff() {
+        XCTAssertFalse(QuietTimeline.signOffOpenings.isEmpty)
+        for opening in QuietTimeline.signOffOpenings {
+            XCTAssertTrue(QuietTimeline.isSignOff(opening), opening)
+            XCTAssertTrue(QuietTimeline.isSignOff(opening.capitalized + "."), opening)
+            XCTAssertTrue(QuietTimeline.isSignOff(opening.uppercased() + ", all quiet here"), opening)
+            XCTAssertFalse(QuietTimeline.isSignOff(opening + "x"), opening)
+            XCTAssertFalse(QuietTimeline.isSignOff(opening + "?"), opening)
+        }
+    }
+
     func testOnlyAShortAcknowledgementIsASignOff() {
         XCTAssertTrue(QuietTimeline.isSignOff("Got it."))
         XCTAssertTrue(QuietTimeline.isSignOff("Nothing needs you right now."))
@@ -117,20 +128,20 @@ final class QuietTimelineTests: XCTestCase {
     func testAReplyToAHelperRoomCountsAsTheUsers() {
         let rooms = QuietTimeline.Rooms(
             convoID: "coord",
-            members: ["helper": ["coord", "child"], "titled": ["coord", "hatched"],
-                      "other": ["coord", "session"], "theirs": ["child", "coord"]],
-            startedByAnAgent: ["hatched"])
+            members: ["helper": ["coord", "child"], "mixed": ["coord", "child", "session"],
+                      "other": ["coord", "session"], "theirs": ["child", "coord"]])
         let outcome = started(room: "linked", child: "child")
         func after(_ room: String) -> TimelineItem {
             reply("Got it.", causes: [TurnCause(kind: "room_message", ref: "room:\(room)@7-9")])
         }
-        let linked = after("linked"), helper = after("helper"), titled = after("titled")
-        let other = after("other"), theirs = after("theirs")
-        let items = [outcome, linked, helper, titled, other, theirs]
+        let linked = after("linked"), helper = after("helper"), mixed = after("mixed")
+        let other = after("other"), theirs = after("theirs"), unknown = after("unknown")
+        let items = [outcome, linked, helper, mixed, other, theirs, unknown]
         let plan = QuietTimeline.plan(items, rooms: rooms)
-        XCTAssertEqual(plan.hidden, [outcome.id, other.id, theirs.id])
+        XCTAssertEqual(plan.hidden, [outcome.id, mixed.id, other.id, theirs.id, unknown.id])
         // Without the room list, only the room the session start opened.
-        XCTAssertEqual(QuietTimeline.plan(items).hidden, [outcome.id, helper.id, titled.id, other.id, theirs.id])
+        XCTAssertEqual(QuietTimeline.plan(items).hidden,
+                       [outcome.id, helper.id, mixed.id, other.id, theirs.id, unknown.id])
     }
 
     func testAHelperRoomReplyShowsEvenInARoutineTurn() {

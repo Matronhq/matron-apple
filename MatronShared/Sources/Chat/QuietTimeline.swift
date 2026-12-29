@@ -32,42 +32,36 @@ public enum QuietTimeline {
         public var folds: [TimelineItem.ID: TimelineItem] = [:]
     }
 
-    /// What the room list says about the rooms this chat's agent is in,
-    /// for telling its helper rooms apart: a room this chat's agent opened
-    /// with sessions it started. A helper works on the user's request, so
-    /// what it sends back is an answer to the user.
+    /// The rooms the quiet view's chat opened, from the room list, for
+    /// telling its helper rooms apart: a room this chat's agent opened with
+    /// sessions it started. A helper works on the user's request, so what
+    /// it sends back is an answer to the user.
     public struct Rooms: Equatable, Sendable {
         /// The conversation the quiet view is on.
         public var convoID: String
         /// Room id → its members' conversation ids, the one that opened it
         /// first.
         public var members: [String: [String]]
-        /// Conversations whose title says an agent started them.
-        public var startedByAnAgent: Set<String>
 
-        public init(convoID: String, members: [String: [String]] = [:], startedByAnAgent: Set<String> = []) {
+        public init(convoID: String, members: [String: [String]] = [:]) {
             self.convoID = convoID
             self.members = members
-            self.startedByAnAgent = startedByAnAgent
         }
 
         /// The helper rooms: every room a session start in this chat opened
         /// (`linked`), and every room this chat opened whose other members
-        /// are all sessions an agent started (`started` names the ones this
-        /// chat is known to have started itself).
+        /// are all sessions it started (`started`). A room that cannot be
+        /// placed is not one.
         func helperRooms(started: Set<String>, linked: Set<String>) -> Set<String> {
             var out = linked
             for (room, convos) in members where convos.count >= 2 && convos[0] == convoID {
-                let others = convos.dropFirst()
-                if others.allSatisfy({ started.contains($0) || startedByAnAgent.contains($0) }) { out.insert(room) }
+                if convos.dropFirst().allSatisfy(started.contains) { out.insert(room) }
             }
             return out
         }
     }
 
-    /// `Rooms` for the chat `convoID`, live from the store's room list. Only
-    /// the rooms that chat opened are read, and the titles of their other
-    /// members.
+    /// `Rooms` for the chat `convoID`, live from the store's room list.
     public static func roomsStream(store: JournalStore, convoID: String) -> AsyncStream<Rooms> {
         AsyncStream { continuation in
             let task = Task {
@@ -78,12 +72,6 @@ public enum QuietTimeline {
                         guard let ids = try? JSONDecoder().decode([String].self, from: Data(row.participantConvos.utf8)),
                               ids.count >= 2, ids[0] == convoID else { continue }
                         rooms.members[row.id] = ids
-                        for id in ids.dropFirst() where !rooms.startedByAnAgent.contains(id) {
-                            if let title = (try? store.conversation(id: id))?.title,
-                               JournalEventType.isSpawnedSessionTitle(title) {
-                                rooms.startedByAnAgent.insert(id)
-                            }
-                        }
                     }
                     if rooms != last {
                         last = rooms
