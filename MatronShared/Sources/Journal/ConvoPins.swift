@@ -205,7 +205,7 @@ extension JournalAPI: PinsProviding {
     }
 
     public func keepPins(_ list: ConvoPinList?) async {
-        guard let list else { return forgetLastGood(.pins) }
+        guard let list else { return forgetLastGood(.pins, since: lastGoodMark(.pins)) }
         // Numbered by place: a reorder's answer is the order, whatever the
         // positions say.
         let rows = list.pins.enumerated().map { index, pin in

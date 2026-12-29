@@ -290,6 +290,22 @@ final class LastGoodResponseCacheTests: XCTestCase {
         XCTAssertEqual(kept?.value.count, 1)
     }
 
+    /// "The journal has no such list" is an answer too: one from before a
+    /// good list does not drop it, and a list from before it stays away.
+    func testAnUnsupportedAnswerTakesItsPlaceAmongTheOthers() async {
+        let api = makeStubbedAPI(status: 200, body: [:], cache: makeCache())
+        let marks = [await api.lastGoodMark(.memories), await api.lastGoodMark(.memories),
+                     await api.lastGoodMark(.memories), await api.lastGoodMark(.memories)]
+        await api.rememberLastGood(["memories": [MemoryModelTests.memoryJSON]], as: .memories, since: marks[1])
+        await api.forgetLastGood(.memories, since: marks[0])
+        var kept = await api.lastGoodMemories()
+        XCTAssertEqual(kept?.value.count, 1, "the 404 is older than the list")
+        await api.forgetLastGood(.memories, since: marks[3])
+        await api.rememberLastGood(["memories": [MemoryModelTests.memoryJSON]], as: .memories, since: marks[2])
+        kept = await api.lastGoodMemories()
+        XCTAssertNil(kept, "the list is older than the 404")
+    }
+
     /// After sign-out the files belong to whoever signs in next.
     func testRemoveAfterSignOutLeavesTheNextSessionsCopy() {
         let old = makeCache()

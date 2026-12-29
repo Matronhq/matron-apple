@@ -145,12 +145,19 @@ extension JournalAPI {
     /// extension, one-off clients), and for an answer that is out of date
     /// (`lastGoodMark`).
     func rememberLastGood(_ obj: [String: Any], as key: LastGoodKey, since mark: LastGoodMark) {
-        guard mark.changes == lastGoodChanges[key, default: 0], mark.request > lastGoodKept[key, default: 0] else { return }
-        lastGoodKept[key] = mark.request
+        guard isNewestAnswer(mark, for: key) else { return }
         guard let lastGoodCache, JSONSerialization.isValidJSONObject(obj),
               let data = try? JSONSerialization.data(withJSONObject: obj)
         else { return }
         lastGoodCache.save(data, for: key)
+    }
+
+    /// Whether an answer still counts (`lastGoodMark`), and from here on is
+    /// the one later answers are held against.
+    private func isNewestAnswer(_ mark: LastGoodMark, for key: LastGoodKey) -> Bool {
+        guard mark.changes == lastGoodChanges[key, default: 0], mark.request > lastGoodKept[key, default: 0] else { return false }
+        lastGoodKept[key] = mark.request
+        return true
     }
 
     /// The list a successful write to `path` changes, if one is kept. Pins
@@ -192,8 +199,11 @@ extension JournalAPI {
     }
 
     /// The journal no longer offers this list (an older journal answers
-    /// 404): the copy from when it did goes too.
-    func forgetLastGood(_ key: LastGoodKey) {
+    /// 404): the copy from when it did goes too. An answer like any other:
+    /// one that is out of date changes nothing, and a list from before it
+    /// is not kept after it.
+    func forgetLastGood(_ key: LastGoodKey, since mark: LastGoodMark) {
+        guard isNewestAnswer(mark, for: key) else { return }
         lastGoodCache?.remove(key)
     }
 

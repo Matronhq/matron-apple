@@ -99,7 +99,7 @@ extension JournalAPI: MemoriesProviding {
             obj = try await request(path: "/memories")
         } catch {
             let mapped = Self.memoriesError(error, collection: true)
-            if case MemoriesError.unsupported = mapped { forgetLastGood(.memories) }
+            if case MemoriesError.unsupported = mapped { forgetLastGood(.memories, since: mark) }
             throw mapped
         }
         let memories = try Self.decodeMemories(obj)

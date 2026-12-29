@@ -18,6 +18,9 @@ public final class PinsStore {
     /// In the user's order. Empty until the first answer.
     public private(set) var pins: [ConvoPin] = []
     public private(set) var limit = ConvoPin.defaultLimit
+    /// Whether `limit` is the journal's: a read or a write's answer says it,
+    /// a live frame doesn't.
+    private var limitIsKnown = false
     /// `nil` until the journal answers; `false` once `GET /pins` 404s — a
     /// journal predating pins, where nothing is drawn and Settings says so.
     public private(set) var isSupported: Bool?
@@ -49,6 +52,8 @@ public final class PinsStore {
     /// The list still to be kept on this device, and the task keeping it.
     private var listToKeep: ConvoPinList??
     private var keepTask: Task<Void, Never>?
+    /// Reads the kept list at the start. Nothing is written over it before.
+    private var keptRead: Task<Void, Never>?
 
     public init(api: any PinsProviding,
                 updates: @escaping @Sendable () -> AsyncStream<[ConvoPin]>,
@@ -101,10 +106,17 @@ public final class PinsStore {
         // and wins.
         let startEpoch = epoch
         let api = self.api
-        Task { [weak self] in
+        keptRead = Task { [weak self] in
             guard let kept = await api.lastGoodPins(), let self else { return }
+            // A live frame can be here already. It is newer, but carries no
+            // limit: the kept one stands, also in what is kept of that frame.
+            if !self.limitIsKnown {
+                self.limit = kept.value.limit
+                if let waiting = self.listToKeep, let list = waiting {
+                    self.listToKeep = ConvoPinList(pins: list.pins, limit: kept.value.limit)
+                }
+            }
             guard self.epoch == startEpoch, self.updatesTask != nil, self.isSupported == nil else { return }
-            self.limit = kept.value.limit
             if self.pins != kept.value.pins { self.pins = kept.value.pins }
         }
         let stream = updates()
@@ -280,6 +292,7 @@ public final class PinsStore {
     private func adopt(_ answer: ConvoPinList) {
         epoch += 1
         limit = answer.limit
+        limitIsKnown = true
         if pins != answer.pins { pins = answer.pins }
         keep(answer)
     }
@@ -292,6 +305,7 @@ public final class PinsStore {
         listToKeep = .some(list)
         guard keepTask == nil else { return }
         keepTask = Task { [api] in
+            await keptRead?.value
             while let next = listToKeep {
                 listToKeep = .none
                 await api.keepPins(next)

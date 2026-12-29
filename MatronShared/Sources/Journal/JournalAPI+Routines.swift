@@ -138,7 +138,7 @@ extension JournalAPI: RoutinesProviding {
         do {
             obj = try await routinesRequest(path: "/routines", method: "GET", collection: true)
         } catch {
-            if case RoutinesError.unsupported = error { forgetLastGood(.routines) }
+            if case RoutinesError.unsupported = error { forgetLastGood(.routines, since: mark) }
             throw error
         }
         let routines = try Self.decodeRoutines(obj)

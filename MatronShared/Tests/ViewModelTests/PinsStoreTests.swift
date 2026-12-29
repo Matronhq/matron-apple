@@ -14,7 +14,13 @@ private final class FakePinsAPI: PinsProviding, @unchecked Sendable {
 
     /// The copy kept from the last good answer.
     var kept: LastGood<ConvoPinList>? { get { lock.withLock { _kept } } set { lock.withLock { _kept = newValue } } }
-    func lastGoodPins() async -> LastGood<ConvoPinList>? { kept }
+    func lastGoodPins() async -> LastGood<ConvoPinList>? {
+        while holdsKept { try? await Task.sleep(for: .milliseconds(5)) }
+        return kept
+    }
+    private var _holdsKept = false
+    /// While set, reading the kept copy waits.
+    var holdsKept: Bool { get { lock.withLock { _holdsKept } } set { lock.withLock { _holdsKept = newValue } } }
     func keepPins(_ list: ConvoPinList?) async { kept = list.map { LastGood(value: $0, savedAt: Date()) } }
 
     init(_ pins: [ConvoPin] = []) { _pins = pins }
@@ -344,6 +350,27 @@ final class PinsStoreTests: XCTestCase {
         await eventually("kept") { api.kept != nil }
         XCTAssertEqual(store.pins.map(\.convoID), ["b"])
         XCTAssertEqual(api.kept?.value.pins.map(\.convoID), ["b"])
+    }
+
+    /// A live frame says nothing about how many pins are allowed. One that
+    /// lands before the kept copy is read takes the limit from that copy,
+    /// on screen and in what is kept.
+    func testALiveFrameKeepsTheLimitFromTheKeptCopy() async {
+        let api = FakePinsAPI()
+        api.kept = LastGood(value: ConvoPinList(pins: [pin("a", "Kept")], limit: 3), savedAt: Date())
+        api.holdsKept = true
+        let store = makeStore(api)
+        store.start()
+        frames.continuation.yield([pin("b", "Live")])
+        await eventually("live frame") { store.pins.map(\.label) == ["Live"] }
+        try? await Task.sleep(for: .milliseconds(30))
+        XCTAssertEqual(api.kept?.value.pins.map(\.label), ["Kept"], "not written over before it is read")
+        api.holdsKept = false
+        await eventually("the frame is kept") { api.kept?.value.pins.map(\.label) == ["Live"] }
+        XCTAssertEqual(api.kept?.value.limit, 3)
+        XCTAssertEqual(store.limit, 3)
+        XCTAssertEqual(store.pins.map(\.label), ["Live"])
+        store.stop()
     }
 
     /// A live frame that landed first is newer than anything on disk.
