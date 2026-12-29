@@ -1598,29 +1598,48 @@ class ItemsSyncTests: XCTestCase {
         }
     }
 
+    /// Drains two taps on one question, "Go" and then "Wait", when the
+    /// journal already carries "Go".
+    private func drainTwoTaps(firstAttempts: Int, replyTo: String?) async throws -> (FakeItems, JournalStore) {
+        let api = FakeItems()
+        let (sync, store, _, _) = try make(api: api)
+        try store.upsertItems([question()])
+        api.detail["it_1"] = replyTo == nil
+            ? (question(awaiting: .agent, chosen: "Go"), [])
+            : (question(awaiting: .agent), [askingComment(chosen: "Go")])
+        let target = replyTo.map { #","replyTo":"\#($0)""# } ?? ""
+        try store.itemOutboxInsert([("L1", "Go", firstAttempts), ("L2", "Wait", 0)].enumerated().map { index, tap in
+            ItemOutboxRecord(localID: tap.0, itemID: "it_1", op: "comment",
+                             payloadJSON: #"{"body":"\#(tap.1)","attachments":[],"action":"\#(tap.1)","queuedAt":\#(index + 1)\#(target)}"#,
+                             createdAt: Int64(index + 1), attempts: tap.2, lastError: nil)
+        })
+        await sync.start()
+        await sync.drainOutbox()
+        try await waitUntil { try store.itemOutboxPending().isEmpty }
+        await sync.stop()
+        return (api, store)
+    }
+
     /// The first tap reached the journal and its response was lost. The
     /// answer it left there is the user's own, so a second one queued after
     /// it is sent.
     func testASecondTapIsSentWhenTheFirstTurnsOutToBeDelivered() async throws {
         for replyTo in [nil, "ic_ask"] {
-            let api = FakeItems()
-            let (sync, store, _, _) = try make(api: api)
-            try store.upsertItems([question()])
-            api.detail["it_1"] = replyTo == nil
-                ? (question(awaiting: .agent, chosen: "Go"), [])
-                : (question(awaiting: .agent), [askingComment(chosen: "Go")])
-            let target = replyTo.map { #","replyTo":"\#($0)""# } ?? ""
-            try store.itemOutboxInsert([("L1", "Go", 1), ("L2", "Wait", 0)].enumerated().map { index, tap in
-                ItemOutboxRecord(localID: tap.0, itemID: "it_1", op: "comment",
-                                 payloadJSON: #"{"body":"\#(tap.1)","attachments":[],"action":"\#(tap.1)","queuedAt":\#(index + 1)\#(target)}"#,
-                                 createdAt: Int64(index + 1), attempts: tap.2, lastError: nil)
-            })
-            await sync.start()
-            await sync.drainOutbox()
-            try await waitUntil { try store.itemOutboxPending().isEmpty }
-            await sync.stop()
+            let (api, store) = try await drainTwoTaps(firstAttempts: 1, replyTo: replyTo)
             XCTAssertEqual(api.commentCalls.map(\.1), ["L2"], replyTo ?? "the item's own question")
             XCTAssertTrue(try store.itemOutboxRows(itemID: "it_1").isEmpty, replyTo ?? "the item's own question")
+        }
+    }
+
+    /// The first tap never went out: the same answer came from another
+    /// device, so the question was answered elsewhere.
+    func testASecondTapIsNotSentWhenTheFirstNeverWentOut() async throws {
+        for replyTo in [nil, "ic_ask"] {
+            let (api, store) = try await drainTwoTaps(firstAttempts: 0, replyTo: replyTo)
+            XCTAssertTrue(api.commentCalls.isEmpty, replyTo ?? "the item's own question")
+            let row = try XCTUnwrap(try store.itemOutboxRows(itemID: "it_1").first, replyTo ?? "the item's own question")
+            XCTAssertEqual(row.localID, "L2")
+            XCTAssertEqual(row.lastError, ItemsSync.questionChangedReason)
         }
     }
 

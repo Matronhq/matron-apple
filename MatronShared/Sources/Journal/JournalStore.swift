@@ -1550,6 +1550,7 @@ public final class JournalStore: @unchecked Sendable {
                 try self.throwIfSuspended()
                 stored[c.id] = try Self.upsertSummary(db, c, original: stored[c.id], resetLocalState: true)
             }
+            try Self.noteUnprovenReads(db, snapshot: convos)
             try Self.setCursor(db, headSeq)
         }
     }

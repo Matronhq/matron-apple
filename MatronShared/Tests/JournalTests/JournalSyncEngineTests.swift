@@ -1518,13 +1518,15 @@ class JournalSyncEngineTests: XCTestCase {
     /// Rebuilds the mirror of a device that read `c1` up to 5 with no
     /// connection, while the journal has it at seq 400 with `unread` unread
     /// and `history` as its newest events. Returns the read markers sent.
-    private func markersSentAfterARebuild(unread: Int, history: String) async throws -> [Int64] {
+    /// With `historyFailsFirst` the history can't be fetched on the first
+    /// socket after the rebuild, and can on the next.
+    private func markersSentAfterARebuild(unread: Int, history: String, historyFailsFirst: Bool = false) async throws -> [Int64] {
         SnapshotRequiredStubURLProtocol.reset()
         defer { SnapshotRequiredStubURLProtocol.reset() }
         SnapshotRequiredStubURLProtocol.snapshotBody = #"""
             {"conversations":[{"id":"c1","title":"t","session_state":"running","last_seq":400,"unread_count":\#(unread),"snippet":"s","created_at":0}],"seq":400}
             """#
-        SnapshotRequiredStubURLProtocol.messagesBody = #"{"events":[\#(history)]}"#
+        SnapshotRequiredStubURLProtocol.messagesBody = historyFailsFirst ? "not json" : #"{"events":[\#(history)]}"#
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [SnapshotRequiredStubURLProtocol.self]
         let api = JournalAPI(serverURL: URL(string: "https://x")!,
@@ -1534,20 +1536,28 @@ class JournalSyncEngineTests: XCTestCase {
                                                      lastSeq: 5, snippet: "", createdAt: 0)], headSeq: 5)
         try store.setQueuedReads(["c1": 5])
 
-        let socket1 = FakeWebSocketConnection()
-        socket1.serve(helloOK(500))
-        socket1.serve(#"{"kind":"control","op":"snapshot_required"}"#)
-        let socket2 = FakeWebSocketConnection()
-        socket2.serve(helloOK(400))
-        let engine = JournalSyncEngine(api: api, store: store, connector: FakeConnector([socket1, socket2]),
+        let sockets = (0..<3).map { _ in FakeWebSocketConnection() }
+        sockets[0].serve(helloOK(500))
+        sockets[0].serve(#"{"kind":"control","op":"snapshot_required"}"#)
+        sockets[1].serve(helloOK(400))
+        sockets[2].serve(helloOK(400))
+        let engine = JournalSyncEngine(api: api, store: store, connector: FakeConnector(sockets),
                                        token: "t", ownSender: "user:alice", search: nil,
                                        backoffBaseSeconds: 0.001)
         await engine.beginSync()
         let markers = {
-            socket2.sent.compactMap { text -> Int64? in
+            sockets.flatMap(\.sent).compactMap { text -> Int64? in
                 let op = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
                 return op?["op"] as? String == "read_marker" ? (op?["up_to_seq"] as? NSNumber)?.int64Value : nil
             }
+        }
+        if historyFailsFirst {
+            for _ in 0..<500 where sockets[1].sent.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(markers(), [], "not sent while nobody knows whether another device read further")
+            XCTAssertEqual(try store.queuedReads(), ["c1": 5], "and not given up on")
+            SnapshotRequiredStubURLProtocol.messagesBody = #"{"events":[\#(history)]}"#
+            sockets[1].closeFromServer()
         }
         // Either the marker goes out, or it is dropped from the queue.
         for _ in 0..<500 {
@@ -1555,6 +1565,7 @@ class JournalSyncEngineTests: XCTestCase {
             try await Task.sleep(for: .milliseconds(10))
         }
         XCTAssertEqual(store.cursor, 400)
+        XCTAssertEqual(try store.unprovenReads(), [])
         await engine.endSync()
         return markers()
     }
@@ -1566,6 +1577,13 @@ class JournalSyncEngineTests: XCTestCase {
     /// read, so a chat read with no connection still has its marker sent.
     func testAReadMadeOfflineIsSentAfterARebuild() async throws {
         let sent = try await markersSentAfterARebuild(unread: 3, history: Self.newerMessage)
+        XCTAssertEqual(sent, [5])
+    }
+
+    /// The history that decides it could not be fetched on that socket: the
+    /// read waits for the next one.
+    func testAReadMadeOfflineOutlivesAFailedCheckAfterARebuild() async throws {
+        let sent = try await markersSentAfterARebuild(unread: 3, history: Self.newerMessage, historyFailsFirst: true)
         XCTAssertEqual(sent, [5])
     }
 
