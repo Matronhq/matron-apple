@@ -533,8 +533,9 @@ final class ComposerViewModelTests: XCTestCase {
         XCTAssertEqual(sends, 1)
     }
 
-    /// The message couldn't be stored: everything is back as it was, and
-    /// the reason is returned so the recording keeps its Retry.
+    /// The message couldn't be stored: the text, the note and the tray are
+    /// back in the composer, as after a failed direct send, and the reason
+    /// is returned.
     @MainActor
     func test_sendVoiceNote_withAQueue_whenItCannotBeStored_putsEverythingBack() async throws {
         let recording = try makeRecording()
@@ -548,10 +549,11 @@ final class ComposerViewModelTests: XCTestCase {
 
         let error = await vm.sendVoiceNote(url: recording, duration: 1)
 
-        XCTAssertEqual(error, "The disk is full")
+        XCTAssertEqual(error, "The disk is full — it's back in the composer.")
         XCTAssertEqual(vm.input, "keep me")
-        XCTAssertEqual(vm.stagedAttachments.map(\.filename), ["pic.png"])
-        XCTAssertTrue(FileManager.default.fileExists(atPath: recording.path))
+        XCTAssertEqual(vm.stagedAttachments.map(\.filename), ["voice-note.m4a", "pic.png"])
+        XCTAssertEqual(try vm.stagedAttachments.first.map { try Data(contentsOf: $0.url) }, Data("AUDIO".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: recording.path), "one copy: no second Retry for it")
         XCTAssertTrue(fake.queuedMedia.isEmpty)
         XCTAssertTrue(fake.sentFiles.isEmpty)
     }
@@ -570,6 +572,12 @@ final class ComposerViewModelTests: XCTestCase {
 
         XCTAssertNil(error)
         XCTAssertEqual(fake.queuedMedia.first?.attachments.map(\.fileURL), [recording])
+
+        fake.nextQueueError = NSError(domain: "test", code: 1, userInfo: [NSLocalizedDescriptionKey: "The disk is full"])
+        let failure = await vm.sendVoiceNote(url: recording, duration: 1)
+        XCTAssertEqual(failure, "The disk is full")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recording.path), "still there for its Retry")
+        XCTAssertTrue(vm.stagedAttachments.isEmpty)
     }
 
     // MARK: The send button where the conversation keeps attachments to send later
