@@ -245,9 +245,11 @@ final class MatronAppDelegate: NSObject, UIApplicationDelegate {
                 return true
             }
             guard first else {
-                // The other caller may still be waiting for the writers to
-                // let go; an expiry handler has to wait for them too.
-                activity.end()
+                // An expiry that comes second still has to wait for the
+                // writers: iOS may suspend the app as soon as its handler
+                // returns. A normal end that comes second reports nothing
+                // to iOS, and would only hold up the main thread.
+                if !outcome.completed { activity.end() }
                 return
             }
             // This run's events and catch-up, which the write interval may
