@@ -2615,6 +2615,12 @@ public actor JournalSyncEngine {
         toolStreamContinuations.removeValue(forKey: id)
     }
 
+    /// How many live-frame streams are registered. A stream registers a
+    /// moment after it is made and a frame served before that is dropped,
+    /// so a test waits for this before it serves one.
+    var ephemeralSubscriberCount: Int { ephemeralContinuations.count }
+    var toolStreamSubscriberCount: Int { toolStreamContinuations.count }
+
     private func registerSessionStatus(id: UUID, convoID: String, continuation: AsyncStream<SessionStatusUpdate>.Continuation) {
         sessionStatusContinuations[id] = (convoID, continuation)
         if let cached = lastSessionStatus[convoID] {
