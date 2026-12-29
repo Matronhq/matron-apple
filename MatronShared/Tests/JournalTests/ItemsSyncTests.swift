@@ -1550,6 +1550,74 @@ class ItemsSyncTests: XCTestCase {
                                                    thread: [askingComment()]), "answered elsewhere")
     }
 
+    /// Drains a typed reply and, behind it, a tap on "Go" that has waited
+    /// since long ago, with `current` as the journal's copy of the question.
+    private func drainReplyThenTap(now current: (TrackerItem, [TrackerComment]), replyTo: String? = nil) async throws -> (FakeItems, JournalStore) {
+        let api = FakeItems()
+        let (sync, store, _, _) = try make(api: api)
+        try store.upsertItems([question()])
+        api.detail["it_1"] = current
+        let target = replyTo.map { #","replyTo":"\#($0)""# } ?? ""
+        try store.itemOutboxInsert([
+            ItemOutboxRecord(localID: "L1", itemID: "it_1", op: "comment", payloadJSON: #"{"body":"One more thing","attachments":[]}"#,
+                             createdAt: 1, attempts: 0, lastError: nil),
+            ItemOutboxRecord(localID: "L2", itemID: "it_1", op: "comment",
+                             payloadJSON: #"{"body":"Go","attachments":[],"action":"Go","queuedAt":2\#(target)}"#,
+                             createdAt: 2, attempts: 0, lastError: nil)
+        ])
+        await sync.start()
+        await sync.drainOutbox()
+        try await waitUntil { try store.itemOutboxPending().isEmpty }
+        await sync.stop()
+        return (api, store)
+    }
+
+    /// The reply that went first made the item wait on the agent, so whom it
+    /// waits on says nothing. The answer it already carries does.
+    func testATapBehindAReplyIsNotSentWhenTheQuestionWasAnsweredElsewhere() async throws {
+        for (result, why) in [
+            (try await drainReplyThenTap(now: (question(awaiting: .agent, chosen: "Wait"), [])), "the item's own question"),
+            (try await drainReplyThenTap(now: (question(awaiting: .agent), [askingComment(chosen: "Wait")]), replyTo: "ic_ask"), "a follow-up")
+        ] {
+            let (api, store) = result
+            XCTAssertEqual(api.commentCalls.map(\.1), ["L1"], why)
+            let row = try XCTUnwrap(try store.itemOutboxRows(itemID: "it_1").first, why)
+            XCTAssertEqual(row.localID, "L2", why)
+            XCTAssertTrue(row.isRejected, why)
+            XCTAssertEqual(row.lastError, ItemsSync.questionChangedReason, why)
+        }
+    }
+
+    func testATapBehindAReplyIsSentWhenTheQuestionIsUnanswered() async throws {
+        for (result, why) in [
+            (try await drainReplyThenTap(now: (question(awaiting: .agent), [])), "the item's own question"),
+            (try await drainReplyThenTap(now: (question(awaiting: .agent), [askingComment()]), replyTo: "ic_ask"), "a follow-up")
+        ] {
+            XCTAssertEqual(result.0.commentCalls.map(\.1), ["L1", "L2"], why)
+            XCTAssertTrue(try result.1.itemOutboxRows(itemID: "it_1").isEmpty, why)
+        }
+    }
+
+    /// Send now puts a refused tap back in the drain. However recent the tap
+    /// is, the question is read again first.
+    func testSendNowOnARecentRefusedTapChecksTheQuestion() async throws {
+        let api = FakeItems()
+        api.commentErrorForItemID = ["it_1": JournalAPIError.http(status: 400, message: "bad_request")]
+        let (sync, store, _, _) = try make(api: api)
+        try store.upsertItems([question()])
+        await sync.start()
+        let outcome = await sync.sendTap(itemID: "it_1", localID: "L1", label: "Go", replyTo: nil)
+        XCTAssertEqual(outcome, .queued)
+        try await waitUntil { try store.itemOutboxRows(itemID: "it_1").first?.isRejected == true }
+        api.commentErrorForItemID = [:]
+        api.detail["it_1"] = (question(awaiting: .agent, chosen: "Wait"), [])
+        await sync.retryComments(itemID: "it_1")
+        try await waitUntil { try store.itemOutboxRows(itemID: "it_1").first?.isRejected == true }
+        XCTAssertEqual(api.commentCalls.count, 1, "nothing is posted: the question was answered elsewhere")
+        XCTAssertEqual(try store.itemOutboxRows(itemID: "it_1").first?.lastError, ItemsSync.questionChangedReason)
+        await sync.stop()
+    }
+
     /// The question could not be read: the tap waits. It is not sent
     /// unchecked, and it is not given up on.
     func testAQueuedTapWaitsWhileTheQuestionCannotBeRead() async throws {
