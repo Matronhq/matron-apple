@@ -1,12 +1,14 @@
 import Foundation
+import MatronJournal
 import MatronModels
 import MatronStorage
 import MatronViewModels
 
 /// Where replies that haven't been sent are kept: the staged files, the
-/// saved reply boxes (`UnsentReplyStore`) and the voice notes waiting for
-/// Retry. In Application Support, not tmp, which the system may empty
-/// while the app isn't running. Sign-out wipes all three.
+/// saved reply boxes (`UnsentReplyStore`), the voice notes waiting for
+/// Retry, and the attachments queued to send when there is a connection
+/// (`MediaOutboxFiles`). In Application Support, not tmp, which the system
+/// may empty while the app isn't running. Sign-out wipes all four.
 enum UnsentStorage {
     static var root: URL {
         #if os(macOS)
@@ -19,19 +21,23 @@ enum UnsentStorage {
     static var replies: URL { root.appendingPathComponent("unsent-replies", isDirectory: true) }
     static var stagedAttachments: URL { root.appendingPathComponent("staged-attachments", isDirectory: true) }
     static var failedVoiceNotes: URL { root.appendingPathComponent("failed-voice-notes", isDirectory: true) }
+    static var queuedMedia: URL { root.appendingPathComponent("queued-media", isDirectory: true) }
 
     /// Points staging at Application Support, makes the store, and clears
     /// staged files nothing refers to. Called once, from `AppDependencies.init`.
     @MainActor static func makeStore() -> UnsentReplyStore {
         StagedAttachment.useStagingDirectory(stagedAttachments)
+        MediaOutboxFiles.use(queuedMedia)
         let store = UnsentReplyStore(directory: replies)
         store.sweepOrphans()
         return store
     }
 
-    /// Deletes the voice notes kept for Retry. Sign-out, on every path:
-    /// the session's own `reset()` only runs where the shell is on screen.
+    /// Deletes the voice notes kept for Retry, and the attachments queued
+    /// to send. Sign-out, on every path: the session's own `reset()` only
+    /// runs where the shell is on screen.
     static func removeFailedVoiceNotes() {
+        MediaOutboxFiles.removeAll()
         let fm = FileManager.default
         for file in (try? fm.contentsOfDirectory(at: failedVoiceNotes, includingPropertiesForKeys: nil)) ?? [] {
             try? fm.removeItem(at: file)

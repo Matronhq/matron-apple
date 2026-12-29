@@ -106,6 +106,16 @@ final class FakeTimelineService: TimelineService, @unchecked Sendable {
     }
     func retrySend(itemID: String) async { retrySendCalls.append(itemID) }
     func discardSend(itemID: String) async { discardSendCalls.append(itemID) }
+    /// Set to stand in for a transport that keeps attachments to send
+    /// later. Off by default: the direct-send tests are unchanged.
+    var queuesMedia = false
+    var queuedMedia: [(attachments: [QueuedMediaAttachment], caption: String?)] = []
+    /// When set, the next `queueMedia` throws it (a full disk).
+    var nextQueueError: Error?
+    func queueMedia(_ attachments: [QueuedMediaAttachment], caption: String?) async throws {
+        if let err = nextQueueError { nextQueueError = nil; throw err }
+        queuedMedia.append((attachments, caption))
+    }
     /// True per media send when the caller supplied a progress handler —
     /// pins that the composer reaches the progress-capable protocol
     /// requirement (dynamic dispatch), not the drop-the-handler default.
@@ -453,6 +463,84 @@ final class ComposerViewModelTests: XCTestCase {
         XCTAssertTrue(fake.sentText.isEmpty)
         XCTAssertNil(vm.sendError)
         XCTAssertTrue(vm.stagedAttachments.isEmpty)
+    }
+
+    // MARK: Voice notes where the conversation keeps attachments to send later
+
+    /// The note is handed to the queue, not uploaded: nothing can fail for
+    /// want of a connection, so nothing is left in the composer.
+    @MainActor
+    func test_sendVoiceNote_withAQueue_queuesTheNote_andSendsNothingDirectly() async throws {
+        let recording = try makeRecording()
+        let fake = FakeTimelineService()
+        fake.queuesMedia = true
+        // A direct send would fail: the queue must not try one.
+        fake.failSendsAfter = 0
+        let vm = ComposerViewModel(roomID: "!test:s", timeline: fake, commands: [])
+        vm.reportAttachmentError("old failure")
+
+        let error = await vm.sendVoiceNote(url: recording, duration: 2.5)
+
+        XCTAssertNil(error)
+        XCTAssertEqual(fake.queuedMedia.count, 1)
+        let note = try XCTUnwrap(fake.queuedMedia.first?.attachments.first)
+        XCTAssertEqual(fake.queuedMedia.first?.attachments.count, 1)
+        XCTAssertEqual(note.fileURL, recording)
+        XCTAssertEqual(note.type, "file")
+        XCTAssertEqual(note.name, "voice-note.m4a")
+        XCTAssertEqual(note.contentType, "audio/mp4")
+        XCTAssertFalse(note.asFile)
+        XCTAssertEqual(fake.queuedMedia.first?.caption, "")
+        XCTAssertTrue(fake.sentFiles.isEmpty)
+        XCTAssertNil(vm.sendError)
+        XCTAssertFalse(vm.isSending)
+    }
+
+    /// The typed text is the caption and the tray follows the note, as one
+    /// queued message; the field and tray are empty afterwards.
+    @MainActor
+    func test_sendVoiceNote_withAQueue_takesTheTextAndTheTrayWithIt() async throws {
+        let fake = FakeTimelineService()
+        fake.queuesMedia = true
+        let vm = ComposerViewModel(roomID: "!test:s", timeline: fake, commands: [])
+        vm.input = "  what about these  "
+        await vm.attachFiles([try makeTempFile(named: "pic.png"), try makeTempFile(named: "notes.txt")])
+        var sends = 0
+        vm.onSend = { sends += 1 }
+
+        let error = await vm.sendVoiceNote(url: try makeRecording(), duration: 3)
+
+        XCTAssertNil(error)
+        let queued = try XCTUnwrap(fake.queuedMedia.first)
+        XCTAssertEqual(queued.caption, "what about these")
+        XCTAssertEqual(queued.attachments.map(\.name), ["voice-note.m4a", "pic.png", "notes.txt"])
+        XCTAssertEqual(queued.attachments.map(\.type), ["file", "image", "file"])
+        XCTAssertTrue(vm.stagedAttachments.isEmpty)
+        XCTAssertEqual(vm.input, "")
+        XCTAssertEqual(sends, 1)
+    }
+
+    /// The message couldn't be stored: everything is back as it was, and
+    /// the reason is returned so the recording keeps its Retry.
+    @MainActor
+    func test_sendVoiceNote_withAQueue_whenItCannotBeStored_putsEverythingBack() async throws {
+        let recording = try makeRecording()
+        let fake = FakeTimelineService()
+        fake.queuesMedia = true
+        fake.nextQueueError = NSError(domain: "test", code: 1,
+                                      userInfo: [NSLocalizedDescriptionKey: "The disk is full"])
+        let vm = ComposerViewModel(roomID: "!test:s", timeline: fake, commands: [])
+        vm.input = "keep me"
+        await vm.attachFiles([try makeTempFile(named: "pic.png")])
+
+        let error = await vm.sendVoiceNote(url: recording, duration: 1)
+
+        XCTAssertEqual(error, "The disk is full")
+        XCTAssertEqual(vm.input, "keep me")
+        XCTAssertEqual(vm.stagedAttachments.map(\.filename), ["pic.png"])
+        XCTAssertTrue(FileManager.default.fileExists(atPath: recording.path))
+        XCTAssertTrue(fake.queuedMedia.isEmpty)
+        XCTAssertTrue(fake.sentFiles.isEmpty)
     }
 
     /// A picked file that happens to be called voice-note.m4a goes as a
