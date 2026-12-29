@@ -164,14 +164,13 @@ class JournalSyncEngineTests: XCTestCase {
     }
 
     /// A frame served before its stream has registered is dropped, and the
-    /// test would then wait for it for ever.
-    private func waitForSubscribers(_ expected: Int, file: StaticString = #filePath, line: UInt = #line,
-                                    count: () async -> Int) async throws {
+    /// test would then wait for it for ever. Throws if it never registers,
+    /// so the test stops there.
+    private func waitForSubscribers(_ expected: Int, count: () async -> Int) async throws {
+        struct NeverRegistered: Error {}
         let deadline = ContinuousClock.now + .seconds(5)
         while await count() < expected {
-            guard ContinuousClock.now < deadline else {
-                return XCTFail("the stream never registered", file: file, line: line)
-            }
+            guard ContinuousClock.now < deadline else { throw NeverRegistered() }
             try await Task.sleep(for: .milliseconds(10))
         }
     }
