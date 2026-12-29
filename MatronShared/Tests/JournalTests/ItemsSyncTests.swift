@@ -341,7 +341,7 @@ class ItemsSyncTests: XCTestCase {
         let (markers, mc) = AsyncStream<(convoID: String, marker: ItemMarkerEvent)>.makeStream()
         let (states, sc) = AsyncStream<SyncConnectionState>.makeStream()
         let sync = ItemsSync(api: api, store: store, markers: { markers }, connectionStates: { states }, retryBase: retryBase,
-                             reconcileInterval: reconcileInterval, listPacer: listPacer)
+                             reconcileInterval: reconcileInterval, listPacer: listPacer, ownDeviceID: 7)
         return (sync, store, mc, sc)
     }
 
@@ -1599,14 +1599,16 @@ class ItemsSyncTests: XCTestCase {
     }
 
     /// Drains two taps on one question, "Go" and then "Wait", when the
-    /// journal already carries "Go".
-    private func drainTwoTaps(firstAttempts: Int, replyTo: String?) async throws -> (FakeItems, JournalStore) {
+    /// journal already carries "Go", tapped on `device` (this one is 7).
+    private func drainTwoTaps(device: Int64, firstAttempts: Int, replyTo: String?) async throws -> (FakeItems, JournalStore) {
         let api = FakeItems()
         let (sync, store, _, _) = try make(api: api)
         try store.upsertItems([question()])
+        let tap = TrackerComment(id: "ic_tap", itemID: "it_1", author: .user, deviceID: device, body: "Go",
+                                 createdAt: Date(timeIntervalSince1970: 2), action: "Go", replyTo: replyTo)
         api.detail["it_1"] = replyTo == nil
-            ? (question(awaiting: .agent, chosen: "Go"), [])
-            : (question(awaiting: .agent), [askingComment(chosen: "Go")])
+            ? (question(awaiting: .agent, chosen: "Go"), [tap])
+            : (question(awaiting: .agent), [askingComment(chosen: "Go"), tap])
         let target = replyTo.map { #","replyTo":"\#($0)""# } ?? ""
         try store.itemOutboxInsert([("L1", "Go", firstAttempts), ("L2", "Wait", 0)].enumerated().map { index, tap in
             ItemOutboxRecord(localID: tap.0, itemID: "it_1", op: "comment",
@@ -1620,26 +1622,28 @@ class ItemsSyncTests: XCTestCase {
         return (api, store)
     }
 
-    /// The first tap reached the journal and its response was lost. The
-    /// answer it left there is the user's own, so a second one queued after
-    /// it is sent.
+    /// The first tap reached the journal and its response was lost, or the
+    /// app stopped before the failure was noted. The answer it left there
+    /// is the user's own, so a second one queued after it is sent.
     func testASecondTapIsSentWhenTheFirstTurnsOutToBeDelivered() async throws {
-        for replyTo in [nil, "ic_ask"] {
-            let (api, store) = try await drainTwoTaps(firstAttempts: 1, replyTo: replyTo)
-            XCTAssertEqual(api.commentCalls.map(\.1), ["L2"], replyTo ?? "the item's own question")
-            XCTAssertTrue(try store.itemOutboxRows(itemID: "it_1").isEmpty, replyTo ?? "the item's own question")
+        for (attempts, replyTo) in [(1, nil), (0, nil), (1, "ic_ask"), (0, "ic_ask")] {
+            let why = "\(replyTo ?? "the item's own question"), tried \(attempts) times"
+            let (api, store) = try await drainTwoTaps(device: 7, firstAttempts: attempts, replyTo: replyTo)
+            XCTAssertEqual(api.commentCalls.map(\.1), ["L2"], why)
+            XCTAssertTrue(try store.itemOutboxRows(itemID: "it_1").isEmpty, why)
         }
     }
 
-    /// The first tap never went out: the same answer came from another
-    /// device, so the question was answered elsewhere.
+    /// The same answer came from another device, so the question was
+    /// answered elsewhere, whether or not the first tap was tried.
     func testASecondTapIsNotSentWhenTheFirstNeverWentOut() async throws {
-        for replyTo in [nil, "ic_ask"] {
-            let (api, store) = try await drainTwoTaps(firstAttempts: 0, replyTo: replyTo)
-            XCTAssertTrue(api.commentCalls.isEmpty, replyTo ?? "the item's own question")
-            let row = try XCTUnwrap(try store.itemOutboxRows(itemID: "it_1").first, replyTo ?? "the item's own question")
-            XCTAssertEqual(row.localID, "L2")
-            XCTAssertEqual(row.lastError, ItemsSync.questionChangedReason)
+        for (attempts, replyTo) in [(0, nil), (1, nil), (0, "ic_ask"), (1, "ic_ask")] {
+            let why = "\(replyTo ?? "the item's own question"), tried \(attempts) times"
+            let (api, store) = try await drainTwoTaps(device: 8, firstAttempts: attempts, replyTo: replyTo)
+            XCTAssertTrue(api.commentCalls.isEmpty, why)
+            let row = try XCTUnwrap(try store.itemOutboxRows(itemID: "it_1").first, why)
+            XCTAssertEqual(row.localID, "L2", why)
+            XCTAssertEqual(row.lastError, ItemsSync.questionChangedReason, why)
         }
     }
 
