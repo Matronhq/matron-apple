@@ -113,15 +113,20 @@ public struct QueuedMediaAttachment: Sendable {
     /// same message; `nil` lets the queue tag a multi-attachment message
     /// itself.
     public let batch: AttachmentBatchTag?
+    /// The upload the caller already made of this file (voice mode
+    /// uploads a note to get its words before it sends it); `nil` lets
+    /// the queue upload it. The file is still moved into the queue.
+    public let blobRef: String?
 
     public init(fileURL: URL, type: String, name: String, contentType: String,
-                asFile: Bool = false, batch: AttachmentBatchTag? = nil) {
+                asFile: Bool = false, batch: AttachmentBatchTag? = nil, blobRef: String? = nil) {
         self.fileURL = fileURL
         self.type = type
         self.name = name
         self.contentType = contentType
         self.asFile = asFile
         self.batch = batch
+        self.blobRef = blobRef
     }
 }
 

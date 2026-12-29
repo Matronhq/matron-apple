@@ -2845,6 +2845,8 @@ public final class JournalStore: @unchecked Sendable {
         try metrics.measureWrite("wipeOutbox", on: db) { db in
             // Queued attachments go with their files.
             let queuedFiles = try String.fetchAll(db, sql: "SELECT file FROM media_outbox")
+            // And the files queued replies on items still hold.
+            try Self.dropQueuedReplyFiles(db)
             try db.execute(sql: "DELETE FROM outbox; DELETE FROM item_outbox; DELETE FROM media_outbox;")
             db.afterNextTransaction(onCommit: { _ in queuedFiles.forEach(MediaOutboxFiles.remove) }, onRollback: { _ in })
             try db.execute(sql: "DELETE FROM meta WHERE key IN (?, ?)",

@@ -546,7 +546,8 @@ struct MacItemDetailHost: View {
                             item: item, comments: viewModel.threadComments,
                             pending: viewModel.pendingComments.map {
                                 .init(id: $0.localID, body: pendingBody($0), attachmentCount: pendingAttachments($0),
-                                      attempts: $0.attempts, lastError: $0.lastError, attachmentNames: $0.commentAttachmentNames)
+                                      attempts: $0.attempts, lastError: $0.lastError, attachmentNames: $0.commentAttachmentNames,
+                                      isWaiting: !$0.isRejected, holdsFiles: !$0.commentQueuedFiles.isEmpty)
                             } + ItemDetailHostHelpers.sending(viewModel),
                             // The mission and owner conversation.
                             // `currentConvoID` drops a row that would just
@@ -830,7 +831,8 @@ struct MacItemDetailHost: View {
     }
 
     private func pendingAttachments(_ r: ItemOutboxRecord) -> Int {
-        ((try? JSONSerialization.jsonObject(with: Data(r.payloadJSON.utf8)) as? [String: Any])?["attachments"] as? [Any])?.count ?? 0
+        // Uploaded attachments and files still waiting on this device alike.
+        r.commentAttachmentNames.count
     }
 
     /// Image attachments open the gallery viewer (item + every comment's

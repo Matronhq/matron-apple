@@ -57,6 +57,21 @@ public protocol VoiceSending: Sendable {
     func sendVoiceNote(blobRef: String, size: Int, to target: VoiceModeEngine.SendTarget) async throws
     func sendItemAction(itemID: String, label: String) async
     func sendPromptReply(convoID: String, seq: Int64, choice: String?, text: String?) async throws
+    /// Hands a recorded note to the queue that keeps attachments on the
+    /// device until they are sent: it goes out by itself when there is a
+    /// connection, once and in the order it was recorded, after the app
+    /// is closed and reopened too. `blobRef` is the upload already made
+    /// of it, if any. Having no connection is not a failure.
+    ///
+    /// `true`: stored, and the file is the queue's now. `false`: nothing
+    /// was stored (or there is no queue here) and the file is where it
+    /// was, for the caller to send itself.
+    func queueVoiceNote(fileURL: URL, blobRef: String?, to target: VoiceModeEngine.SendTarget) async -> Bool
+}
+
+public extension VoiceSending {
+    /// Default: no queue (test doubles).
+    func queueVoiceNote(fileURL: URL, blobRef: String?, to target: VoiceModeEngine.SendTarget) async -> Bool { false }
 }
 
 /// What happens in the conversations voice mode cares about

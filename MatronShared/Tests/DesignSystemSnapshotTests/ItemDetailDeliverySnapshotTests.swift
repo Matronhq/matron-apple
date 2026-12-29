@@ -59,6 +59,34 @@ final class ItemDetailDeliverySnapshotTests: XCTestCase {
         XCTAssertEqual(ItemDetailView.pendingAttachmentsLine(refused), "2 attachments: a.csv, b.csv")
     }
 
+    /// A reply still being delivered is waiting, whatever its last
+    /// attempt said: only one the journal refused reads as failed.
+    func testAReplyWithNoConnectionIsWaitingNotFailed() {
+        let offline = ItemDetailView.PendingComment(id: "L1", body: "hi", attachmentCount: 1, attempts: 2,
+                                                    lastError: "The Internet connection appears to be offline.",
+                                                    attachmentNames: ["a.csv"], isWaiting: true)
+        XCTAssertEqual(ItemDetailView.pendingState(offline), .queued)
+        let fresh = ItemDetailView.PendingComment(id: "L2", body: "hi", attachmentCount: 0, attempts: 0, lastError: nil, isWaiting: true)
+        XCTAssertEqual(ItemDetailView.pendingState(fresh), .sending)
+        let refused = ItemDetailView.PendingComment(id: "L3", body: "hi", attachmentCount: 0, attempts: 1,
+                                                    lastError: "The journal refused this reply (error 400).")
+        XCTAssertEqual(ItemDetailView.pendingState(refused), .failed(reason: "The journal refused this reply (error 400)."))
+    }
+
+    /// A reply on its first attempt offers no Cancel (it may already have
+    /// landed), unless its files are still uploading: nothing has been
+    /// posted until they are.
+    func testAReplyStillUploadingItsFilesCanBeCancelled() {
+        let posting = ItemDetailView.PendingComment(id: "L1", body: "hi", attachmentCount: 0, attempts: 0, lastError: nil, isWaiting: true)
+        XCTAssertFalse(ItemDetailView.offersPendingControls(posting))
+        let uploading = ItemDetailView.PendingComment(id: "L2", body: "hi", attachmentCount: 1, attempts: 0, lastError: nil,
+                                                      attachmentNames: ["clip.mov"], isWaiting: true, holdsFiles: true)
+        XCTAssertEqual(ItemDetailView.pendingState(uploading), .sending)
+        XCTAssertTrue(ItemDetailView.offersPendingControls(uploading))
+        let waiting = ItemDetailView.PendingComment(id: "L3", body: "hi", attachmentCount: 0, attempts: 1, lastError: "offline", isWaiting: true)
+        XCTAssertTrue(ItemDetailView.offersPendingControls(waiting))
+    }
+
     func testQueuedRepliesSayTheyAreQueuedWithSendNow() {
         let item = TrackerItem(id: "it_2", num: 32, kind: .question, awaiting: .agent, title: "Ship tonight?",
                                body: "Ready to merge.", originConvoID: "c1", createdAt: Self.t0, updatedAt: Self.t0, commentCount: 5)

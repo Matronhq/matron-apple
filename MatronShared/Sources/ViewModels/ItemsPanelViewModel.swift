@@ -66,6 +66,16 @@ public protocol ItemsSyncing: Sendable {
     /// reply the new one stands in for.
     @discardableResult
     func queueComment(itemID: String, localID: String, body: String, attachments: [TrackerAttachment], replaces: String?) async -> Bool
+    /// Queues a reply whose `files` are not uploaded yet, and returns as
+    /// soon as it is durable, as `queueComment` does. The files are moved
+    /// into the queue; the sync uploads them when there is a connection
+    /// and then posts the comment once. `attachments` are already
+    /// uploaded. `.notQueued` when nothing was queued, with the files
+    /// where they were; `.unavailable` from a sync that keeps no files
+    /// (test doubles), whose callers upload first instead.
+    @discardableResult
+    func queueReply(itemID: String, localID: String, body: String, attachments: [TrackerAttachment],
+                    files: [QueuedMediaAttachment], replaces: String?) async -> ReplyQueueResult
     /// Returns whether the outbox insert itself succeeded (fix wave, item
     /// I3) — `false` when the sync engine is stopped or the local write
     /// throws. Callers use this to tell "your item is queued" apart from
@@ -113,6 +123,11 @@ public extension ItemsSyncing {
     func queueComment(itemID: String, localID: String, body: String, attachments: [TrackerAttachment], replaces: String?) async -> Bool {
         await queueComment(itemID: itemID, localID: localID, body: body, attachments: attachments)
     }
+
+    /// No queue for files: the caller uploads them itself.
+    @discardableResult
+    func queueReply(itemID: String, localID: String, body: String, attachments: [TrackerAttachment],
+                    files: [QueuedMediaAttachment], replaces: String?) async -> ReplyQueueResult { .unavailable }
 }
 extension ItemsSync: ItemsSyncing {}
 

@@ -255,6 +255,60 @@ private final class FakeItems: ItemsProviding, @unchecked Sendable {
     func reopenItem(id: String, comment: String?) async throws -> TrackerItem { fatalError() }
     func rankItem(id: String, _ change: ItemRankChange) async throws -> TrackerItem { fatalError() }
     func uploadMedia(_ data: Data, contentType: String) async throws -> String { "blob" }
+
+    /// File uploads, for replies queued with their files: each call
+    /// records the file it was given, takes the next scripted error if
+    /// there is one, fails while `failUploads` is set, and otherwise
+    /// answers `blob-<n>`, counting successful uploads from 1.
+    private var _uploadedFiles: [String] = []
+    private var _uploadSuccesses = 0
+    private var _uploadErrorQueue: [Error?] = []
+    private var _failUploads = false
+    private var _blockNextUpload = false
+    private var _uploadGate: CheckedContinuation<Void, Never>?
+    var uploadedFiles: [String] { lock.withLock { _uploadedFiles } }
+    var uploadErrorQueue: [Error?] {
+        get { lock.withLock { _uploadErrorQueue } }
+        set { lock.withLock { _uploadErrorQueue = newValue } }
+    }
+    var failUploads: Bool {
+        get { lock.withLock { _failUploads } }
+        set { lock.withLock { _failUploads = newValue } }
+    }
+    var blockNextUpload: Bool {
+        get { lock.withLock { _blockNextUpload } }
+        set { lock.withLock { _blockNextUpload = newValue } }
+    }
+    var isUploadGated: Bool { lock.withLock { _uploadGate != nil } }
+    func releaseUploadGate() {
+        let cont = lock.withLock { () -> CheckedContinuation<Void, Never>? in
+            let c = _uploadGate; _uploadGate = nil; return c
+        }
+        cont?.resume()
+    }
+    func uploadMedia(fileAt url: URL, contentType: String) async throws -> String {
+        try Task.checkCancellation()
+        let shouldGate = lock.withLock { () -> Bool in
+            _uploadedFiles.append(url.lastPathComponent)
+            guard _blockNextUpload else { return false }
+            _blockNextUpload = false
+            return true
+        }
+        if shouldGate {
+            await withCheckedContinuation { cont in lock.withLock { _uploadGate = cont } }
+        }
+        let hasQueued = lock.withLock { !_uploadErrorQueue.isEmpty }
+        if hasQueued {
+            let queuedError = lock.withLock { _uploadErrorQueue.removeFirst() }
+            if let err = queuedError { throw err }
+        } else if failUploads {
+            throw JournalAPIError.transport("offline")
+        }
+        return lock.withLock { () -> String in
+            _uploadSuccesses += 1
+            return "blob-\(_uploadSuccesses)"
+        }
+    }
 }
 
 class ItemsSyncTests: XCTestCase {
@@ -1661,6 +1715,205 @@ class ItemsSyncTests: XCTestCase {
         let (sync, _, _, _) = try make(api: FakeItems())
         let cancelled = await sync.cancelQueuedComment(localID: "gone")
         XCTAssertEqual(cancelled, .alreadySent)
+    }
+
+    // MARK: Replies queued with their files
+
+    /// A file of the caller's, in a folder of its own.
+    private func replyFile(_ name: String, _ text: String = "bytes") throws -> URL {
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("items-sync-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let url = folder.appendingPathComponent(name)
+        try Data(text.utf8).write(to: url)
+        return url
+    }
+
+    private func queuedFile(_ url: URL, mime: String) -> QueuedMediaAttachment {
+        QueuedMediaAttachment(fileURL: url, type: mime.hasPrefix("image/") ? "image" : "file",
+                              name: url.lastPathComponent, contentType: mime)
+    }
+
+    /// With no connection the reply is kept, files and all, and nothing is
+    /// posted; when the connection returns the files are uploaded in order
+    /// and the comment is posted once, under its own id, before a reply
+    /// queued after it.
+    func testAReplyWithFilesWaitsThenUploadsAndPostsOnceInOrder() async throws {
+        let api = FakeItems(); api.failUploads = true
+        let (sync, store, _, states) = try make(api: api)
+        await sync.start()
+        let localID = "L-\(UUID().uuidString)"
+        let photo = try replyFile("photo.png"), notes = try replyFile("notes.txt", "longer text")
+        let queued = await sync.queueReply(itemID: "it_1", localID: localID, body: "Both attached",
+                                           attachments: [], files: [queuedFile(photo, mime: "image/png"), queuedFile(notes, mime: "text/plain")],
+                                           replaces: nil)
+        XCTAssertEqual(queued, .queued)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: photo.path), "moved into the queue")
+        try await waitUntil { try store.itemOutboxRows(itemID: "it_1").first?.attempts == 1 }
+        await sync.queueComment(itemID: "it_1", localID: "\(localID)-later", body: "and a follow-up", attachments: [])
+        let row = try XCTUnwrap(try store.itemOutboxRows(itemID: "it_1").first)
+        XCTAssertFalse(row.isRejected, "no connection is not a refusal")
+        XCTAssertEqual(row.commentBody, "Both attached")
+        XCTAssertEqual(row.commentAttachmentNames, ["photo.png", "notes.txt"])
+        let waiting = row.commentQueuedFiles
+        XCTAssertEqual(waiting.map(\.mime), ["image/png", "text/plain"])
+        XCTAssertEqual(waiting.map(\.size), [5, 11])
+        XCTAssertTrue(waiting.allSatisfy { FileManager.default.fileExists(atPath: $0.fileURL.path) })
+        XCTAssertTrue(api.commentCalls.isEmpty, "nothing is posted before its files are uploaded")
+
+        api.failUploads = false
+        states.yield(.running)
+        try await waitUntil { try store.itemOutboxPending().isEmpty }
+        XCTAssertEqual(api.commentCalls.map(\.1), [localID, "\(localID)-later"], "once each, in the order they were written")
+        let sent = try XCTUnwrap(api.commentAttachments.first)
+        XCTAssertEqual(sent.map(\.name), ["photo.png", "notes.txt"])
+        XCTAssertEqual(sent.map(\.blobRef), ["blob-1", "blob-2"])
+        XCTAssertEqual(sent.map(\.mime), ["image/png", "text/plain"])
+        XCTAssertEqual(sent.map(\.size), [5, 11])
+        XCTAssertTrue(waiting.allSatisfy { !FileManager.default.fileExists(atPath: $0.fileURL.path) }, "the queued copies are gone once sent")
+    }
+
+    /// A file that was uploaded before the connection dropped is named
+    /// again on the next attempt, not uploaded a second time.
+    func testAFileAlreadyUploadedIsNotUploadedAgain() async throws {
+        let api = FakeItems()
+        api.uploadErrorQueue = [nil, JournalAPIError.transport("offline")]
+        let (sync, store, _, states) = try make(api: api)
+        await sync.start()
+        let localID = "L-\(UUID().uuidString)"
+        let first = try replyFile("a.txt"), second = try replyFile("b.txt")
+        await sync.queueReply(itemID: "it_1", localID: localID, body: "",
+                              attachments: [], files: [queuedFile(first, mime: "text/plain"), queuedFile(second, mime: "text/plain")],
+                              replaces: nil)
+        try await waitUntil { try store.itemOutboxRows(itemID: "it_1").first?.attempts == 1 }
+        let row = try XCTUnwrap(try store.itemOutboxRows(itemID: "it_1").first)
+        XCTAssertEqual(row.commentQueuedFiles.map(\.name), ["b.txt"], "the first is uploaded and recorded")
+        XCTAssertEqual(row.commentAttachmentNames, ["a.txt", "b.txt"])
+
+        states.yield(.running)
+        try await waitUntil { try store.itemOutboxPending().isEmpty }
+        XCTAssertEqual(api.uploadedFiles.count, 3, "a, b (failed), b again")
+        XCTAssertEqual(Set(api.uploadedFiles).count, 2)
+        XCTAssertEqual(api.commentCalls.map(\.1), [localID])
+        XCTAssertEqual(api.commentAttachments.first?.map(\.blobRef), ["blob-1", "blob-2"])
+    }
+
+    /// A file the journal refuses is a real failure: the reply is kept,
+    /// out of the drain, with the reason, and Cancel removes it and its
+    /// files.
+    func testARefusedUploadKeepsTheReplyUntilItIsCancelled() async throws {
+        let api = FakeItems()
+        api.uploadErrorQueue = [JournalAPIError.http(status: 413, message: "too_large")]
+        let (sync, store, _, _) = try make(api: api)
+        await sync.start()
+        let localID = "L-\(UUID().uuidString)"
+        await sync.queueReply(itemID: "it_1", localID: localID, body: "see this",
+                              attachments: [], files: [queuedFile(try replyFile("big.mov"), mime: "video/quicktime")], replaces: nil)
+        try await waitUntil { try store.itemOutboxRows(itemID: "it_1").first?.isRejected == true }
+        let row = try XCTUnwrap(try store.itemOutboxRows(itemID: "it_1").first)
+        XCTAssertEqual(row.lastError, "The journal refused this reply (error 413: too_large).")
+        XCTAssertTrue(api.commentCalls.isEmpty)
+        let kept = try XCTUnwrap(row.commentQueuedFiles.first)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: kept.fileURL.path), "kept for Send now")
+
+        let cancelled = await sync.cancelQueuedComment(localID: localID)
+        XCTAssertEqual(cancelled, .cancelled)
+        XCTAssertTrue(try store.itemOutboxRows(itemID: "it_1").isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: kept.fileURL.path))
+    }
+
+    /// Send now on a refused reply tries the same file again and posts it.
+    func testSendNowOnARefusedUploadTriesAgain() async throws {
+        let api = FakeItems()
+        api.uploadErrorQueue = [JournalAPIError.http(status: 413, message: "too_large")]
+        let (sync, store, _, _) = try make(api: api)
+        await sync.start()
+        let localID = "L-\(UUID().uuidString)"
+        await sync.queueReply(itemID: "it_1", localID: localID, body: "",
+                              attachments: [], files: [queuedFile(try replyFile("clip.mov"), mime: "video/quicktime")], replaces: nil)
+        try await waitUntil { try store.itemOutboxRows(itemID: "it_1").first?.isRejected == true }
+        await sync.retryComments(itemID: "it_1")
+        try await waitUntil { try store.itemOutboxRows(itemID: "it_1").isEmpty }
+        XCTAssertEqual(api.commentCalls.map(\.1), [localID])
+        XCTAssertEqual(api.commentAttachments.first?.map(\.name), ["clip.mov"])
+    }
+
+    /// While its files are still uploading nothing of the reply has been
+    /// posted, so Cancel withdraws it and it is never posted.
+    func testCancelWhileAFileUploadsWithdrawsTheReply() async throws {
+        let api = FakeItems(); api.blockNextUpload = true
+        let (sync, store, _, _) = try make(api: api)
+        await sync.start()
+        let localID = "L-\(UUID().uuidString)"
+        await sync.queueReply(itemID: "it_1", localID: localID, body: "never mind",
+                              attachments: [], files: [queuedFile(try replyFile("a.txt"), mime: "text/plain")], replaces: nil)
+        try await waitUntil { api.isUploadGated }
+        let cancelled = await sync.cancelQueuedComment(localID: localID)
+        XCTAssertEqual(cancelled, .cancelled)
+        api.releaseUploadGate()
+        await sync.drainOutbox()
+        XCTAssertTrue(api.commentCalls.isEmpty)
+        XCTAssertTrue(try store.itemOutboxRows(itemID: "it_1").isEmpty)
+    }
+
+    /// A queued file that has gone from the device can't be sent later
+    /// either: the reply is kept as not sent, with the reason.
+    func testAMissingQueuedFileIsReportedNotRetriedForEver() async throws {
+        let api = FakeItems(); api.failUploads = true
+        let (sync, store, _, states) = try make(api: api)
+        await sync.start()
+        let localID = "L-\(UUID().uuidString)"
+        await sync.queueReply(itemID: "it_1", localID: localID, body: "",
+                              attachments: [], files: [queuedFile(try replyFile("gone.txt"), mime: "text/plain")], replaces: nil)
+        try await waitUntil { try store.itemOutboxRows(itemID: "it_1").first?.attempts == 1 }
+        let file = try XCTUnwrap(try store.itemOutboxRows(itemID: "it_1").first?.commentQueuedFiles.first)
+        try FileManager.default.removeItem(at: file.fileURL)
+        api.failUploads = false
+        states.yield(.running)
+        try await waitUntil { try store.itemOutboxRows(itemID: "it_1").first?.isRejected == true }
+        XCTAssertEqual(try store.itemOutboxRows(itemID: "it_1").first?.lastError, "Not sent: gone.txt is no longer on this device.")
+        XCTAssertTrue(api.commentCalls.isEmpty)
+    }
+
+    func testQueueReplyAfterStopLeavesTheFilesWhereTheyWere() async throws {
+        let (sync, store, _, _) = try make(api: FakeItems())
+        await sync.start()
+        await sync.stop()
+        let file = try replyFile("a.txt")
+        let queued = await sync.queueReply(itemID: "it_1", localID: "L-\(UUID().uuidString)", body: "hi", attachments: [],
+                                           files: [queuedFile(file, mime: "text/plain")], replaces: nil)
+        XCTAssertEqual(queued, .notQueued)
+        XCTAssertTrue(FileManager.default.fileExists(atPath: file.path))
+        XCTAssertTrue(try store.itemOutboxRows(itemID: "it_1").isEmpty)
+    }
+
+    /// Uploaded attachments first, then the files, at most twenty of both
+    /// to a comment; the text rides on the first only.
+    func testReplyPartsSplitUploadedAttachmentsAndFilesTogether() {
+        let uploaded = (1...15).map { TrackerAttachment(blobRef: "b\($0)", mime: "text/plain", name: "u\($0)", size: 1) }
+        let files = (1...10).map { QueuedReplyFile(file: "f\($0)", mime: "text/plain", name: "f\($0)", size: 1) }
+        let parts = ItemsSync.replyParts(localID: "L", body: "hi", attachments: uploaded, files: files, action: nil, replyTo: nil)
+        XCTAssertEqual(parts.map { $0.localID }, ["L", "L-002"])
+        XCTAssertEqual(parts.map { $0.body }, ["hi", ""])
+        XCTAssertEqual(parts.map { $0.attachments.count }, [15, 0])
+        XCTAssertEqual(parts.map { $0.files.map(\.name) }, [["f1", "f2", "f3", "f4", "f5"], ["f6", "f7", "f8", "f9", "f10"]])
+        let one = ItemsSync.replyParts(localID: "L", body: "hi", attachments: [], files: Array(files.prefix(3)), action: nil, replyTo: nil)
+        XCTAssertEqual(one.count, 1)
+        XCTAssertEqual(one.first?.files.count, 3)
+    }
+
+    /// Signing out clears the outbox, and the files its replies still held.
+    func testWipingTheOutboxRemovesQueuedReplyFiles() async throws {
+        let api = FakeItems(); api.failUploads = true
+        let (sync, store, _, _) = try make(api: api)
+        await sync.start()
+        await sync.queueReply(itemID: "it_1", localID: "L-\(UUID().uuidString)", body: "",
+                              attachments: [], files: [queuedFile(try replyFile("a.txt"), mime: "text/plain")], replaces: nil)
+        try await waitUntil { try store.itemOutboxRows(itemID: "it_1").first?.attempts == 1 }
+        let file = try XCTUnwrap(try store.itemOutboxRows(itemID: "it_1").first?.commentQueuedFiles.first)
+        await sync.stop()
+        try store.wipeOutbox()
+        XCTAssertFalse(FileManager.default.fileExists(atPath: file.fileURL.path))
     }
 
     private func waitUntilAsync(_ cond: () async -> Bool, timeout: TimeInterval = 5) async throws {

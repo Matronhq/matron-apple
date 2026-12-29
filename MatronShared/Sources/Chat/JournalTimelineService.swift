@@ -966,14 +966,16 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         return refs
     }
 
-    /// The bubble for an attachment still in the queue. It has no URL:
-    /// the bytes are on this device only, so there is nothing to fetch
-    /// until it is delivered and its journal row replaces this one.
+    /// The bubble for an attachment still in the queue. The bytes are on
+    /// this device only until it is delivered and its journal row replaces
+    /// this one. An image names its file in the queue's folder, which
+    /// `JournalMediaService` reads, so the bubble shows the picture while
+    /// it waits; a file has no URL, so there is nothing to open.
     static func pendingMediaItem(_ row: MediaOutboxRecord, ownSender: String,
                                  sendState: TimelineSendState) -> TimelineItem {
         let size = Int64(row.size)
         let kind: TimelineItem.Kind = row.type == "image"
-            ? .image(url: nil, caption: row.caption, sizeBytes: size, expired: false)
+            ? .image(url: row.fileURL, caption: row.caption, sizeBytes: size, expired: false)
             : .file(url: nil, filename: row.name, caption: row.caption, sizeBytes: size, expired: false,
                     contentType: row.contentType)
         return TimelineItem(id: "echo:\(row.localID)", sender: ownSender, timestamp: row.created,

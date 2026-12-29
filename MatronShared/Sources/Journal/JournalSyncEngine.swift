@@ -1159,7 +1159,7 @@ public actor JournalSyncEngine {
                     localID: localID, convoID: convoID, createdAt: createdAt, position: position,
                     file: file, type: attachment.type, name: attachment.name,
                     contentType: attachment.contentType, size: size, caption: trimmed,
-                    batch: batch, asFile: attachment.asFile))
+                    batch: batch, asFile: attachment.asFile, blobRef: attachment.blobRef))
             }
             try store.mediaOutboxInsert(rows)
         } catch {
@@ -1168,6 +1168,8 @@ public actor JournalSyncEngine {
         }
         if liveConnection != nil {
             Task { await self.uploadQueuedMedia() }
+            // One that came already uploaded has nothing to wait for.
+            if rows.contains(where: { $0.blobRef != nil }) { Task { await self.flushOutbox() } }
         } else {
             announceQueuedWithoutConnection()
         }
