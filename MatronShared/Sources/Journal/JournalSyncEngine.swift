@@ -822,12 +822,15 @@ public actor JournalSyncEngine {
     }
 
     private func replayQueuedReadsOnce() async {
-        guard liveConnection != nil else { return }
+        // The whole pass belongs to this socket. One that replaces it meanwhile
+        // may still be catching up on what other devices read, and starts a
+        // pass of its own when it has.
+        guard case .running = state, let connection = liveConnection else { return }
         let all = await unreadMarks.queuedReadMarkers()
         guard !all.isEmpty else { return }
         let unproven = await readsStillUnproven(all)
         let before = all.filter { !unproven.contains($0.key) }
-        guard !before.isEmpty, let connection = liveConnection else { return }
+        guard !before.isEmpty, liveConnection?.id == connection.id else { return }
         let read = await unreadMarks.readStarting(Array(before.keys))
         // Read again now that the read is announced: a Mark as Unread made
         // in between took its marker out of the queue, and sending the
@@ -842,6 +845,9 @@ public actor JournalSyncEngine {
                 passed[id] = upTo
                 continue
             }
+            // Read further since, and that marker went out before the row
+            // moved on. This one waits: dropped once the row has.
+            if let newer = readMarkersThisConnection[id], newer > upTo { continue }
             do {
                 try await connection.send(.readMarker(convoID: id, upToSeq: upTo))
                 sent[id] = upTo
@@ -860,6 +866,10 @@ public actor JournalSyncEngine {
         }
         await unreadMarks.readSettled(read)
     }
+
+    /// The furthest `read_marker` `sendOp` wrote to the current socket, per
+    /// conversation. The row's own read position moves only after the write.
+    private var readMarkersThisConnection: [String: Int64] = [:]
 
     /// The queued reads that can't be sent on this pass. A rebuilt mirror no
     /// longer knows how far those chats were read elsewhere
@@ -886,7 +896,8 @@ public actor JournalSyncEngine {
     /// The furthest `read_marker` the journal has for `convoID`, 0 when none
     /// comes after `upTo`; nil when it could not be asked. More messages
     /// after `upTo` than `conversationMaxPages` holds count as read further:
-    /// leaving that chat unread is better than bringing read messages back.
+    /// the chat keeps the journal's own unread count, which is better than
+    /// bringing back messages another device has read.
     private func furthestRead(convoID: String, after upTo: Int64) async -> Int64? {
         var before: Int64?
         var furthest: Int64 = 0
@@ -916,6 +927,10 @@ public actor JournalSyncEngine {
 
     public func sendOp(_ op: ClientOp) async throws {
         guard let connection = liveConnection else { throw JournalSyncError.offline }
+        // Before the write: `replayQueuedReads` can run while it is out.
+        if case let .readMarker(convoID, upToSeq) = op {
+            readMarkersThisConnection[convoID] = max(readMarkersThisConnection[convoID] ?? 0, upToSeq)
+        }
         try await connection.send(op)
         // A media send occupies a rejection-FIFO slot like any other
         // `op:"send"` — see `mediaSendsThisConnection`.
@@ -1253,9 +1268,7 @@ public actor JournalSyncEngine {
     /// connection. An attachment still waiting for its upload holds back
     /// everything queued after it in the same conversation, so a message
     /// typed after a voice note never arrives ahead of it; other
-    /// conversations are not held. A failed row holds nothing. On equal
-    /// times the attachment goes first: `sendMedia` stamps a message after
-    /// any text already queued in its conversation.
+    /// conversations are not held. A failed row holds nothing.
     private func nextQueuedSend() -> QueuedSend? {
         // A queue that cannot be read is not an empty one: with only half
         // the picture a later message could go out ahead of an earlier
@@ -1269,7 +1282,7 @@ public actor JournalSyncEngine {
         var held: Set<String> = []
         // Attachments sent together go together: none is written until
         // every one of them has uploaded.
-        let uploadingBatches = Set(media.filter { $0.blobRef == nil }.compactMap(\.batchID))
+        let uploading = Set(media.filter { $0.blobRef == nil }.map(\.message))
         while true {
             let takesAttachment: Bool
             if let nextAttachment = attachment.first {
@@ -1286,8 +1299,7 @@ public actor JournalSyncEngine {
             if takesAttachment {
                 let row = attachment.removeFirst()
                 if sentOnThisConnection.contains(row.localID) || held.contains(row.convoID) { continue }
-                let batchUploading = row.batchID.map(uploadingBatches.contains) ?? false
-                guard let blobRef = row.blobRef, !batchUploading else {
+                guard let blobRef = row.blobRef, !uploading.contains(row.message) else {
                     held.insert(row.convoID)
                     continue
                 }
@@ -1314,6 +1326,9 @@ public actor JournalSyncEngine {
     }
 
     private func retryFlush() async {
+        // Called off by `endSync()`, which has let go of this task: one
+        // pending now is a later run's.
+        guard !Task.isCancelled else { return }
         flushRetry = nil
         await flushOutbox()
     }
@@ -1349,12 +1364,6 @@ public actor JournalSyncEngine {
     public func sendMedia(convoID: String, attachments: [QueuedMediaAttachment], caption: String?,
                           now: Date = Date()) throws -> [String] {
         guard !attachments.isEmpty else { return [] }
-        // After any text already queued in this conversation, so a message
-        // typed just before, in the same millisecond, still goes first.
-        let lastQueuedText = ((try? store.outboxPending()) ?? [])
-            .filter { $0.convoID == convoID }.map(\.createdAt).max()
-        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
-        let createdAt = max(nowMs, lastQueuedText.map { $0 + 1 } ?? nowMs)
         let untagged = attachments.filter { $0.batch == nil }.count
         let freshBatchID = untagged > 1 ? UUID().uuidString : nil
         var freshIndex = 0
@@ -1379,12 +1388,12 @@ public actor JournalSyncEngine {
                 }
                 let trimmed = position == 0 ? caption.flatMap { $0.isEmpty ? nil : $0 } : nil
                 rows.append(MediaOutboxRecord(
-                    localID: localID, convoID: convoID, createdAt: createdAt, position: position,
+                    localID: localID, convoID: convoID, createdAt: 0, position: position,
                     file: file, type: attachment.type, name: attachment.name,
                     contentType: attachment.contentType, size: size, caption: trimmed,
                     batch: batch, asFile: attachment.asFile, blobRef: attachment.blobRef))
             }
-            try store.mediaOutboxInsert(rows)
+            try store.mediaOutboxEnqueue(rows, now: now)
         } catch {
             putBack()
             throw error
@@ -2853,6 +2862,7 @@ public actor JournalSyncEngine {
                 // once (idem-dedup'd server-side), including messages queued
                 // while offline. Kicked as a child task so the frame loop
                 // below starts consuming immediately.
+                readMarkersThisConnection.removeAll()
                 sentOnThisConnection.removeAll()
                 sendOrderThisConnection.removeAll()
                 mediaSendsThisConnection.removeAll()
