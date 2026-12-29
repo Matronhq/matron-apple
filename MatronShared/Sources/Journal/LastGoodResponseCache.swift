@@ -24,6 +24,14 @@ public enum LastGoodKey: String, Sendable, CaseIterable {
     case pins
 }
 
+/// A list request's place among the others (`JournalAPI.lastGoodMark`).
+struct LastGoodMark: Sendable {
+    /// How many writes had changed the list when it went out.
+    let changes: Int
+    /// Its number, counting up.
+    let request: Int
+}
+
 /// A small on-disk copy of the last good answer to a few list requests, so
 /// a screen that is fetched over HTTP has something to show with no
 /// connection.
@@ -134,9 +142,11 @@ public final class LastGoodResponseCache: @unchecked Sendable {
 
 extension JournalAPI {
     /// Keeps a good answer for later. A no-op without a cache (the share
-    /// extension, one-off clients).
-    func rememberLastGood(_ obj: [String: Any], as key: LastGoodKey, since mark: Int? = nil) {
-        if let mark, mark != lastGoodMark(key) { return }
+    /// extension, one-off clients), and for an answer that is out of date
+    /// (`lastGoodMark`).
+    func rememberLastGood(_ obj: [String: Any], as key: LastGoodKey, since mark: LastGoodMark) {
+        guard mark.changes == lastGoodChanges[key, default: 0], mark.request > lastGoodKept[key, default: 0] else { return }
+        lastGoodKept[key] = mark.request
         guard let lastGoodCache, JSONSerialization.isValidJSONObject(obj),
               let data = try? JSONSerialization.data(withJSONObject: obj)
         else { return }
@@ -175,10 +185,11 @@ extension JournalAPI {
 
     /// Where `key`'s list stands before a list request goes out. Passed
     /// back to `rememberLastGood`, which keeps the answer only if no write
-    /// went through meanwhile: an answer from before a write must not be
-    /// kept after it.
-    func lastGoodMark(_ key: LastGoodKey) -> Int {
-        lastGoodChanges[key, default: 0]
+    /// went through meanwhile and no later request has answered already: an
+    /// answer from before either must not be kept after it.
+    func lastGoodMark(_ key: LastGoodKey) -> LastGoodMark {
+        lastGoodRequests += 1
+        return LastGoodMark(changes: lastGoodChanges[key, default: 0], request: lastGoodRequests)
     }
 
     /// The journal no longer offers this list (an older journal answers

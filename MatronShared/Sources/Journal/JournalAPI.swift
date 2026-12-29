@@ -463,6 +463,10 @@ public actor JournalAPI {
     let lastGoodCache: LastGoodResponseCache?
     /// How many writes have changed each kept list (`forgetLastGood`).
     var lastGoodChanges: [LastGoodKey: Int] = [:]
+    /// List requests sent so far, and per list the one whose answer was
+    /// kept last (`lastGoodMark`).
+    var lastGoodRequests = 0
+    var lastGoodKept: [LastGoodKey: Int] = [:]
 
     public init(serverURL: URL, urlSession: URLSession = .shared, token: String? = nil,
                 authResponses: (@Sendable (Int) -> Void)? = nil,

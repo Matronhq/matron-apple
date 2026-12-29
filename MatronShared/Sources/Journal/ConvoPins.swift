@@ -221,6 +221,7 @@ extension JournalAPI: PinsProviding {
     /// The shared request: 409 and 400 keep their `detail` (the generic
     /// `request` folds every 409 into `.conflict`).
     private func pinsRequest(path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> ConvoPinList {
+        let mark = lastGoodMark(.pins)
         let (data, response) = try await rawRequest(path: path, method: method, body: body)
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         switch response.statusCode {
@@ -229,7 +230,7 @@ extension JournalAPI: PinsProviding {
                 throw JournalAPIError.transport("malformed /pins response")
             }
             // Every answer is the whole list, a write's included.
-            rememberLastGood(obj, as: .pins)
+            rememberLastGood(obj, as: .pins, since: mark)
             return list
         case 409:
             if obj?["detail"] as? String == "already_pinned" { throw ConvoPinError.alreadyPinned }

@@ -270,6 +270,18 @@ final class LastGoodResponseCacheTests: XCTestCase {
         XCTAssertEqual(kept?.value.count, 1)
     }
 
+    /// Two list requests can answer out of order: the one sent later is the
+    /// newer list, whichever lands last.
+    func testAnEarlierRequestAnsweringLateIsNotKeptOverALaterOne() async {
+        let api = makeStubbedAPI(status: 200, body: [:], cache: makeCache())
+        let earlier = await api.lastGoodMark(.memories)
+        let later = await api.lastGoodMark(.memories)
+        await api.rememberLastGood(["memories": [MemoryModelTests.memoryJSON]], as: .memories, since: later)
+        await api.rememberLastGood(["memories": [[String: Any]]()], as: .memories, since: earlier)
+        let kept = await api.lastGoodMemories()
+        XCTAssertEqual(kept?.value.count, 1)
+    }
+
     /// After sign-out the files belong to whoever signs in next.
     func testRemoveAfterSignOutLeavesTheNextSessionsCopy() {
         let old = makeCache()

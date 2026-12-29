@@ -72,9 +72,10 @@ extension JournalAPI {
     /// `GET /roster` reduced to `RosterSnapshot`. Top-level conversations
     /// only (the journal omits children).
     public func roster() async throws -> RosterSnapshot {
+        let mark = lastGoodMark(.roster)
         let obj = try await request(path: "/roster")
         let snapshot = try Self.decodeRoster(obj)
-        rememberLastGood(obj, as: .roster)
+        rememberLastGood(obj, as: .roster, since: mark)
         return snapshot
     }
 
