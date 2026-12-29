@@ -241,6 +241,20 @@ final class LastGoodResponseCacheTests: XCTestCase {
         XCTAssertNil(kept)
     }
 
+    /// Changing a box's settings on a journal without that route answers
+    /// 404 too, and says nothing about the list: the box is still there.
+    func testASettingTheJournalLacksKeepsTheDevices() async throws {
+        let cache = makeCache()
+        cache.save(Data(#"{"devices":[]}"#.utf8), for: .devices)
+        let api = makeStubbedAPI(status: 404, body: ["error": "not_found"], cache: cache)
+        _ = try? await api.setBoxDefaults(deviceID: 7, [])
+        XCTAssertNotNil(cache.entry(for: .devices))
+
+        // A device that is already signed out has left the list.
+        try? await api.revokeDevice(id: 7)
+        XCTAssertNil(cache.entry(for: .devices))
+    }
+
     /// A list answer from before a write must not be kept after it.
     func testAnAnswerFromBeforeAWriteIsNotKept() async {
         let api = makeStubbedAPI(status: 200, body: [:], cache: makeCache())

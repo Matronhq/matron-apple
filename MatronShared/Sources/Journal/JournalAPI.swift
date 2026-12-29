@@ -1281,9 +1281,10 @@ public actor JournalAPI {
                 throw JournalAPIError.transport("non-HTTP response")
             }
             try report(status: http.statusCode, data: data, sentWith: sentToken)
-            // A write that went through changed the list. So did one that
-            // answers 404: what it named is already gone.
-            if method != "GET", (200..<300).contains(http.statusCode) || http.statusCode == 404 {
+            // A write that went through changed the list. So did a removal
+            // that answers 404: what it named is already gone.
+            let removedAlready = http.statusCode == 404 && Self.isRemoval(method: method, path: path)
+            if method != "GET", (200..<300).contains(http.statusCode) || removedAlready {
                 forgetLastGood(changedBy: path)
             }
             return (data, http)

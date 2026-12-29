@@ -155,6 +155,14 @@ extension JournalAPI {
         return nil
     }
 
+    /// Whether a write takes something off a list. Only then does a 404 say
+    /// the list has changed; for any other write (a box's defaults, its
+    /// protection) it can be an older journal without that route, with the
+    /// box still there.
+    static func isRemoval(method: String, path: String) -> Bool {
+        method == "DELETE" || path.hasSuffix("/revoke")
+    }
+
     /// A write went through: the kept list no longer matches the journal,
     /// so it is dropped until the next good list answer replaces it. With
     /// no connection the screen then shows nothing rather than a list from
