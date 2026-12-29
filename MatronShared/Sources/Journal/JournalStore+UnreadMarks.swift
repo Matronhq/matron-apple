@@ -106,6 +106,15 @@ extension JournalStore {
         }
     }
 
+    /// Sets how far `convoID` was read, for a row a mirror rebuild made
+    /// anew ("read to the end") once the journal's history has shown the
+    /// real position. The count is left for the marker's echo.
+    func setReadPosition(convoID: String, upTo: Int64) throws {
+        try metrics.measureWrite("setReadPosition", on: db) { db in
+            try db.execute(sql: "UPDATE conversation SET read_up_to_seq = ? WHERE id = ?", arguments: [upTo, convoID])
+        }
+    }
+
     /// This device sent the conversations' `read_marker`, up to
     /// `upTo[id]` (0: none, the conversation has no event). Their marks
     /// come off, and their counts are worked out again as the marker's echo
