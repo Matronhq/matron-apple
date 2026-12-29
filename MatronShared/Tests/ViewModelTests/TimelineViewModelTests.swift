@@ -295,6 +295,48 @@ final class TimelineViewModelTests: XCTestCase {
         XCTAssertEqual(vm.place, .week("2026-10-26"))
     }
 
+    /// Opening Projects re-reads it. With no connection that read has
+    /// nothing to tell the reader while the page has something on it: no
+    /// alert, on the weeks list or on the week. A refresh they asked for,
+    /// and an answer that refuses, still say so.
+    func testAVisitWithNoConnectionKeepsThePageWithoutAnAlert() async {
+        let (vm, fake, _) = make()
+        let offline = JournalAPIError.transport("offline")
+        await vm.start()
+        fake.weeksError = offline
+        await vm.refresh(asked: false)
+        XCTAssertNil(vm.error, "the weeks list could not be read again")
+        XCTAssertEqual(vm.week?.week, "2026-11-02")
+        fake.weeksError = nil
+        fake.weekError = offline
+        await vm.refresh(asked: false)
+        XCTAssertNil(vm.error, "nor the week itself")
+        XCTAssertEqual(vm.week?.week, "2026-11-02")
+        await vm.refresh()
+        XCTAssertEqual(vm.error, offline.localizedDescription, "a refresh the reader asked for")
+        fake.weekError = JournalAPIError.rateLimited
+        await vm.refresh(asked: false)
+        XCTAssertEqual(vm.error, JournalAPIError.rateLimited.localizedDescription, "the journal answered, with a refusal")
+    }
+
+    /// A list opened again with no connection is on screen as last read; one
+    /// never read has nothing to show, and says why.
+    func testAListOpenedAgainWithNoConnectionShowsNoAlert() async {
+        let (vm, fake, _) = make()
+        fake.finishedPages[nil] = ([FinishedProject(project: project(1), finishedAt: now)], nil)
+        await vm.start()
+        await vm.select(.finished)
+        fake.weeksError = JournalAPIError.transport("offline")
+        fake.finishedError = JournalAPIError.transport("offline")
+        await vm.refresh(asked: false)
+        await vm.select(.finished)
+        XCTAssertNil(vm.error)
+        XCTAssertEqual(vm.finished.map(\.project.num), [1])
+        fake.weekError = JournalAPIError.transport("offline")
+        await vm.select(.week("2026-10-26"))
+        XCTAssertNotNil(vm.error, "nothing of this week was ever read")
+    }
+
     func testFinishedPagesThroughLoadMore() async {
         let (vm, fake, _) = make()
         let finish = { (n: Int) in FinishedProject(project: self.project(n), finishedAt: self.now) }

@@ -1843,6 +1843,9 @@ class ItemsSyncTests: XCTestCase {
         await sync.drainOutbox()
         XCTAssertEqual(api.commentCalls.map(\.1), ["L1"])
         XCTAssertEqual(try store.itemOutboxPending().map(\.localID), ["L1", "L2"])
+        let waiting = try XCTUnwrap(store.itemOutboxRecord(localID: "L2"))
+        XCTAssertEqual(waiting.attempts, 1, "never tried, but it waits for the retry too: \"Waiting to send\", not \"Sending…\"")
+        XCTAssertNotNil(waiting.lastError)
         await sync.stop()
     }
 

@@ -43,7 +43,7 @@ public final class TimelineHostState {
     public func projectsShown(build: () -> TimelineViewModel) -> Task<Void, Never>? {
         if let viewModel {
             guard viewModel.isSupported != false else { return nil }
-            return Task { await refresh() }
+            return Task { await refresh(asked: false) }
         }
         let viewModel = build()
         self.viewModel = viewModel
@@ -59,12 +59,14 @@ public final class TimelineHostState {
         }
     }
 
-    /// Re-reads the place on screen and the counts (pull to refresh, a
-    /// later visit). A refresh that finds the journal has no timeline
-    /// asks for no counts: their 404 would only come again.
-    public func refresh() async {
+    /// Re-reads the place on screen and the counts (pull to refresh, or
+    /// with `asked` false a later visit, which keeps quiet about having no
+    /// connection while the page has something on it). A refresh that finds
+    /// the journal has no timeline asks for no counts: their 404 would only
+    /// come again.
+    public func refresh(asked: Bool = true) async {
         guard let viewModel, viewModel.isSupported != false else { return }
-        await viewModel.refresh()
+        await viewModel.refresh(asked: asked)
         guard viewModel.isSupported != false else { return }
         await viewModel.loadCounts()
     }

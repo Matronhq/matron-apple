@@ -953,7 +953,8 @@ public actor ItemsSync {
 
     /// How long a tap counts as going out as the user made it. A tap this
     /// new, on its first attempt, is posted without reading the question
-    /// again; any tap that has waited longer, or failed once, is checked.
+    /// again; any tap that has waited longer, failed once, or waited behind
+    /// a row that failed is checked.
     static let tapFreshWindow: TimeInterval = 20
 
     /// What the user was looking at when they tapped: the question's words
@@ -1744,7 +1745,14 @@ public actor ItemsSync {
                     retryAttempts = min(retryAttempts ?? .max, row.attempts + 1)
                     // Offline, or the journal as a whole is not taking
                     // requests: the rest would fail the same way.
-                    if Self.stopsThePass(error) { return .retry(attempts: retryAttempts ?? row.attempts + 1) }
+                    if Self.stopsThePass(error) {
+                        do {
+                            try store.itemOutboxMarkUntriedWaiting(error: error.localizedDescription)
+                        } catch let markError {
+                            Self.logger.error("itemOutboxMarkUntriedWaiting failed: \(markError.localizedDescription, privacy: .public)")
+                        }
+                        return .retry(attempts: retryAttempts ?? row.attempts + 1)
+                    }
                     // About this request alone: this item's later rows wait
                     // behind it (order matters for replies on one item);
                     // other items' rows, and other creates, still go.
