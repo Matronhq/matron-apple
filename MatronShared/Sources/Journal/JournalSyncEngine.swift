@@ -858,9 +858,30 @@ public actor JournalSyncEngine {
     public func discardOutboxItem(localID: String) {
         if let row = (try? store.outboxRow(localID: localID)) ?? nil { withdrawStartAsk(for: row) }
         try? store.outboxDelete(localID: localID)
-        // A queued attachment's row, and its file, when that is what it is.
+        // A queued attachment's row, and its file, when that is what it is,
+        // with the attachments sent in the same message.
+        let message = mediaMessage(localID)
         try? store.mediaOutboxDelete(localID: localID)
-        sentOnThisConnection.remove(localID)
+        forgetSent(message)
+        // What waited behind it in its conversation can go now.
+        if liveConnection != nil { Task { await self.flushOutbox() } }
+    }
+
+    /// The queued attachment and the ones sent with it as one message;
+    /// just the id itself when it is not a queued attachment.
+    private func mediaMessage(_ localID: String) -> [String] {
+        let ids = (try? store.mediaOutboxMessageIDs(localID: localID)) ?? []
+        return ids.isEmpty ? [localID] : ids
+    }
+
+    /// Clears what this connection remembers of writes that no longer
+    /// stand: the rows are free to be written again, and an earlier wait
+    /// for their confirmation can't fail a later attempt.
+    private func forgetSent(_ localIDs: [String]) {
+        for localID in localIDs {
+            sentOnThisConnection.remove(localID)
+            confirmationWaits[localID] = nil
+        }
     }
 
     /// A post-hello `{op:'error', ref:'send'}` frame: the server REJECTED a
@@ -889,8 +910,11 @@ public actor JournalSyncEngine {
             if let media = (try? store.mediaOutboxRow(localID: localID)) ?? nil {
                 Self.logger.warning("server rejected queued media send \(localID, privacy: .public): \(code, privacy: .public) \(detail ?? "", privacy: .public)")
                 if media.state == .queued {
+                    // The attachments sent with it fail too. The ones already
+                    // written keep their slots: each still gets its own frame
+                    // or rejection.
                     try? store.mediaOutboxMarkFailed(localID: localID, error: detail ?? code)
-                    sentOnThisConnection.remove(localID)
+                    forgetSent(mediaMessage(localID))
                     // What waited behind it in its conversation can go now.
                     Task { await self.flushOutbox() }
                 }
@@ -1236,7 +1260,9 @@ public actor JournalSyncEngine {
     /// The user's retry of a failed (or waiting) queued attachment.
     private func retryMediaOutboxItem(localID: String) {
         try? store.mediaOutboxRequeue(localID: localID)
-        sentOnThisConnection.remove(localID)
+        // The whole message goes again. The server drops repeats of the
+        // parts it already has.
+        forgetSent(mediaMessage(localID))
         mediaUploadFailures = 0
         if liveConnection != nil {
             Task {
@@ -1304,11 +1330,13 @@ public actor JournalSyncEngine {
         }
         if attachmentStillOwed() {
             Self.logger.warning("outbox attachment \(localID, privacy: .public) unconfirmed after \(self.sendConfirmationTimeout, privacy: .public)")
+            let message = mediaMessage(localID)
             try? store.mediaOutboxMarkFailed(localID: localID, error: "No delivery confirmation")
-            sentOnThisConnection.remove(localID)
-            mediaSendsThisConnection[localID] = nil
-            sendOrderThisConnection.removeAll { $0 == localID }
-            confirmationWaits[localID] = nil
+            forgetSent(message)
+            for id in message { mediaSendsThisConnection[id] = nil }
+            sendOrderThisConnection.removeAll { message.contains($0) }
+            // What waited behind it in its conversation can go now.
+            Task { await self.flushOutbox() }
             return false
         }
         guard let row = stillOwed() else { return false }
