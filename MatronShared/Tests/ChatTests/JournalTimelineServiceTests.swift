@@ -1115,6 +1115,28 @@ final class JournalTimelineServiceTests: XCTestCase {
         try await waitUntil { await collector.values.last?.contains { $0.id == "echo:M1" } == false }
     }
 
+    func testDiscardingOneOfSeveralAttachmentsTakesTheWholeMessageOffTheTimeline() async throws {
+        let store = try makeStore()
+        let api = JournalAPI(serverURL: URL(string: "https://x")!)
+        let engine = makeEngine(store: store, connector: FakeJournalConnector([]), api: api)
+        let service = JournalTimelineService(convoID: "c1", store: store, engine: engine, api: api, session: makeSession())
+        // Both were written once, so a row that just leaves reads as delivered.
+        try store.mediaOutboxInsert((1...2).map { index in
+            MediaOutboxRecord(
+                localID: "M\(index)", convoID: "c1", createdAt: 1_000, position: index - 1, file: "M\(index).png",
+                type: "image", name: "x.png", contentType: "image/png", size: 5,
+                batch: AttachmentBatchTag(id: "B", index: index, total: 2),
+                blobRef: "b\(index)", state: .failed, attempts: 1, lastError: "Not allowed")
+        })
+        let (collector, task) = collectItems(service.items())
+        defer { task.cancel() }
+        try await waitUntil { await collector.values.last?.map(\.id) == ["echo:M1", "echo:M2"] }
+
+        await service.discardSend(itemID: "echo:M1")
+        XCTAssertNil(try store.mediaOutboxRow(localID: "M2"))
+        try await waitUntil { await collector.values.last?.isEmpty == true }
+    }
+
     // MARK: prompt replies must target a real journal row
 
     func testSendButtonResponseRejectsNonNumericPromptID() async throws {
