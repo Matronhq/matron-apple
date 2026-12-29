@@ -1084,7 +1084,8 @@ public actor ItemsSync {
     /// is then waiting on the agent because of the user's own earlier
     /// words, which is no reason to hold back the tap that followed them.
     /// `tappedHere` is set when this pass posted a tap on this very
-    /// question: the answer it carries is then the user's own earlier one.
+    /// question, or found it already delivered: the answer it carries is
+    /// then the user's own earlier one.
     /// A typed reply does not excuse that check, since it answers no button.
     ///
     /// Throws when the question could not be read: the tap waits, it is
@@ -1613,7 +1614,8 @@ public actor ItemsSync {
         var retryAttempts: Int?
         // Items this pass posted a reply on: see `queuedTapVerdict`.
         var answeredHere: Set<String> = []
-        // The questions this pass posted a tap on, for the same check.
+        // The questions this pass posted a tap on, or found this device's
+        // tap already on, for the same check.
         var tappedHere: Set<TappedQuestion> = []
         for row in rows {
             guard !stopped else { return .clean }
@@ -1644,6 +1646,11 @@ public actor ItemsSync {
                         case .send:
                             break
                         case .alreadyAnswered:
+                            // As if this pass had posted it: an answer that
+                            // follows is the user changing their own.
+                            answeredHere.insert(itemID)
+                            tappedHere.insert(TappedQuestion(itemID: itemID, replyTo: p.replyTo))
+                            releasedTaps.remove(row.localID)
                             try store.itemOutboxDelete(localID: row.localID)
                             await refreshItem(id: itemID)
                             continue
