@@ -269,6 +269,7 @@ public final class DatabaseSuspensionController: @unchecked Sendable {
             apply(target)
             return (result, !target, target)
         }
+        if suspended { waitForWriters() }
         if resumed, let handler = resumeHandler.withLock({ $0 }) { handler() }
         return result
     }

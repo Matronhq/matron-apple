@@ -1752,6 +1752,7 @@ public final class JournalStore: @unchecked Sendable {
             var applied: [JournalEvent] = []
             applied.reserveCapacity(events.count)
             for event in events {
+                try self.throwIfSuspended()
                 if try self.applyOne(db, event, now: now) { applied.append(event) }
             }
             return applied

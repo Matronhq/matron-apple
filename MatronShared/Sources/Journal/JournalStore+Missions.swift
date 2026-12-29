@@ -211,7 +211,9 @@ extension JournalStore {
 
     public func upsertMissions(_ missions: [Mission]) throws {
         guard !missions.isEmpty else { return }
-        try metrics.measureWrite("upsertMissions", on: db) { db in try Self.saveChanged(missions.map(MissionRecord.init), db) }
+        try metrics.measureWrite("upsertMissions", on: db) { db in
+            try Self.saveChanged(missions.map(MissionRecord.init), db: db, key: \.id, checkSuspended: self.throwIfSuspended)
+        }
     }
 
     /// Saves the records that differ from their stored rows, and only
@@ -221,17 +223,18 @@ extension JournalStore {
     /// dashboard's mission streams is a full-table read) only to find
     /// nothing new. Skipping them leaves a refresh that changed nothing
     /// with no write at all.
+    ///
+    /// With no write, nothing in here would notice a suspension either:
+    /// `checkSuspended` (`throwIfSuspended`) runs on both sides of the read.
     static func saveChanged<R: FetchableRecord & PersistableRecord & Equatable>(
-        _ records: [R], db: Database, key: (R) -> String
+        _ records: [R], db: Database, key: (R) -> String, checkSuspended: () throws -> Void
     ) throws {
         guard !records.isEmpty else { return }
+        try checkSuspended()
         let stored = try R.fetchAll(db, keys: records.map(key))
+        try checkSuspended()
         let byKey = Dictionary(stored.map { (key($0), $0) }, uniquingKeysWith: { first, _ in first })
         for record in records where byKey[key(record)] != record { try record.save(db) }
-    }
-
-    static func saveChanged(_ records: [MissionRecord], _ db: Database) throws {
-        try saveChanged(records, db: db, key: \.id)
     }
 
     /// The keys of `records` that differ from their stored rows, read on a
@@ -285,7 +288,8 @@ extension JournalStore {
             // older snapshot until the next refresh. Skip the upsert for
             // any id this call is protecting; its already-cached row is
             // the newer one.
-            try Self.saveChanged(records.filter { changed.contains($0.id) }, db)
+            try Self.saveChanged(records.filter { changed.contains($0.id) }, db: db, key: \.id,
+                                 checkSuspended: self.throwIfSuspended)
             let staleIDs = try String.fetchAll(
                 db, MissionRecord.filter(!ids.contains(Column("id"))).select(Column("id"), as: String.self))
             guard !staleIDs.isEmpty else { return }
@@ -343,7 +347,7 @@ extension JournalStore {
         try metrics.measureWrite("replaceMilestones", on: db) { db in
             let keep = milestones.map(\.id)
             try MilestoneRecord.filter(Column("mission_id") == missionID && !keep.contains(Column("id"))).deleteAll(db)
-            try Self.saveChanged(milestones.map(MilestoneRecord.init), db: db, key: \.id)
+            try Self.saveChanged(milestones.map(MilestoneRecord.init), db: db, key: \.id, checkSuspended: self.throwIfSuspended)
         }
     }
 
@@ -351,7 +355,9 @@ extension JournalStore {
     /// missions, so it cannot replace any one mission's list.
     public func upsertMilestones(_ milestones: [Milestone]) throws {
         guard !milestones.isEmpty else { return }
-        try metrics.measureWrite("upsertMilestones", on: db) { db in try Self.saveChanged(milestones.map(MilestoneRecord.init), db: db, key: \.id) }
+        try metrics.measureWrite("upsertMilestones", on: db) { db in
+            try Self.saveChanged(milestones.map(MilestoneRecord.init), db: db, key: \.id, checkSuspended: self.throwIfSuspended)
+        }
     }
 
     private static func milestonesForMission(_ missionID: String) -> QueryInterfaceRequest<MilestoneRecord> {

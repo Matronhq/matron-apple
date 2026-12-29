@@ -12,9 +12,8 @@ public enum BackgroundDeadline {
     /// pool has a thread per core, and synchronous database calls can hold
     /// them all.
     public static func arm(_ delay: Duration, expire: @escaping @Sendable () -> Void) {
-        Task { @MainActor in
-            try? await Task.sleep(for: delay)
-            expire()
-        }
+        let (seconds, attoseconds) = delay.components
+        DispatchQueue.global(qos: .userInitiated)
+            .asyncAfter(deadline: .now() + Double(seconds) + Double(attoseconds) / 1e18, execute: expire)
     }
 }
