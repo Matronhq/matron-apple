@@ -1638,12 +1638,14 @@ public actor JournalSyncEngine {
         // were never indexed. Its backfill bookkeeping is cleared so it
         // never claims coverage it does not have. Best-effort.
         await resetSearchBackfill()
-        await confirmSendsAfterRebuild(generation: generation, replacedCursor: replacedCursor)
+        await checkHistoryAfterRebuild(generation: generation, replacedCursor: replacedCursor, snapshot: snapshot.conversations)
     }
 
     /// At most this many conversations are checked for delivered sends
     /// after a mirror rebuild: one request each, before the socket comes up.
     static let rebuildConfirmationConvoLimit = 8
+    /// The same for conversations read with no connection.
+    static let rebuildReadCheckConvoLimit = 20
 
     /// A rebuild moves the cursor past the frames that would have confirmed
     /// a send written just before it. The journal dedups the re-send and
@@ -1656,12 +1658,30 @@ public actor JournalSyncEngine {
     /// mirror that was replaced, so paging stops once it reaches that (or
     /// after `conversationMaxPages` pages). Best-effort: a failed fetch
     /// leaves the row to the re-send, as before.
-    private func confirmSendsAfterRebuild(generation: Int, replacedCursor: Int64) async {
+    ///
+    /// A read made with no connection needs the same look. The new rows say
+    /// "read to the end", which is not a read another device made, so
+    /// `replayQueuedReadsOnce` would take the queued marker for passed and
+    /// drop it. The journal moves its marker back if it is sent an older
+    /// one, so the marker is only owed if no `read_marker` in the
+    /// conversation goes past it. The snapshot's unread count of 0 settles
+    /// that without a fetch. Where the pages run out before the answer is
+    /// known, the marker is dropped: a chat left unread is better than read
+    /// messages coming back.
+    private func checkHistoryAfterRebuild(generation: Int, replacedCursor: Int64, snapshot: [ConvoSummaryDTO]) async {
         let owed = ((try? store.outboxPending()) ?? []).filter { $0.attempts > 0 }.map(\.convoID)
         var seen: Set<String> = []
-        let convoIDs = owed.filter { seen.insert($0).inserted }.prefix(Self.rebuildConfirmationConvoLimit)
+        let sends = owed.filter { seen.insert($0).inserted }.prefix(Self.rebuildConfirmationConvoLimit)
+        let queuedReads = await unreadMarks.queuedReadMarkers()
+        let unread = queuedReads.isEmpty ? [:] : queuedReads.filter { id, upTo in
+            snapshot.contains { $0.id == id && $0.unreadCount != 0 && $0.lastSeq > upTo }
+        }
+        let reads = unread.sorted { $0.value > $1.value }.prefix(Self.rebuildReadCheckConvoLimit).map(\.key)
         let epoch = storeEpoch
-        for convoID in convoIDs {
+        for convoID in sends + reads.filter({ !sends.contains($0) }) {
+            let readUpTo = reads.contains(convoID) ? unread[convoID] : nil
+            let floor = min(sends.contains(convoID) ? replacedCursor : .max, readUpTo ?? .max)
+            var passed = false
             var before: Int64?
             for _ in 0..<Self.conversationMaxPages {
                 guard let page = try? await api.messages(convoID: convoID, beforeSeq: before,
@@ -1672,8 +1692,16 @@ public actor JournalSyncEngine {
                 // A page that could not be stored ends this conversation's
                 // check: an older page under it would leave a hole.
                 guard (try? store.insertHistory(page.filter { $0.seq <= head })) != nil else { break }
-                guard let oldest = page.first, page.count >= Self.conversationPageSize,
-                      oldest.seq > replacedCursor else { break }
+                if let readUpTo, !passed {
+                    passed = page.contains {
+                        $0.type == JournalEventType.readMarker
+                            && ($0.payload["up_to_seq"] as? NSNumber)?.int64Value ?? 0 > readUpTo
+                    }
+                }
+                guard let oldest = page.first, page.count >= Self.conversationPageSize, oldest.seq > floor else {
+                    if let readUpTo, !passed { try? store.setReadPosition(convoID: convoID, upTo: readUpTo) }
+                    break
+                }
                 before = oldest.seq
             }
         }

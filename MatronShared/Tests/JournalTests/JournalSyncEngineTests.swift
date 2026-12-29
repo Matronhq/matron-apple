@@ -1515,6 +1515,70 @@ class JournalSyncEngineTests: XCTestCase {
         await engine.endSync()
     }
 
+    /// Rebuilds the mirror of a device that read `c1` up to 5 with no
+    /// connection, while the journal has it at seq 400 with `unread` unread
+    /// and `history` as its newest events. Returns the read markers sent.
+    private func markersSentAfterARebuild(unread: Int, history: String) async throws -> [Int64] {
+        SnapshotRequiredStubURLProtocol.reset()
+        defer { SnapshotRequiredStubURLProtocol.reset() }
+        SnapshotRequiredStubURLProtocol.snapshotBody = #"""
+            {"conversations":[{"id":"c1","title":"t","session_state":"running","last_seq":400,"unread_count":\#(unread),"snippet":"s","created_at":0}],"seq":400}
+            """#
+        SnapshotRequiredStubURLProtocol.messagesBody = #"{"events":[\#(history)]}"#
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SnapshotRequiredStubURLProtocol.self]
+        let api = JournalAPI(serverURL: URL(string: "https://x")!,
+                             urlSession: URLSession(configuration: config))
+        let store = try makeStore()
+        try store.applyColdSnapshot([ConvoSummaryDTO(id: "c1", title: "", sessionState: "running",
+                                                     lastSeq: 5, snippet: "", createdAt: 0)], headSeq: 5)
+        try store.setQueuedReads(["c1": 5])
+
+        let socket1 = FakeWebSocketConnection()
+        socket1.serve(helloOK(500))
+        socket1.serve(#"{"kind":"control","op":"snapshot_required"}"#)
+        let socket2 = FakeWebSocketConnection()
+        socket2.serve(helloOK(400))
+        let engine = JournalSyncEngine(api: api, store: store, connector: FakeConnector([socket1, socket2]),
+                                       token: "t", ownSender: "user:alice", search: nil,
+                                       backoffBaseSeconds: 0.001)
+        await engine.beginSync()
+        let markers = {
+            socket2.sent.compactMap { text -> Int64? in
+                let op = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
+                return op?["op"] as? String == "read_marker" ? (op?["up_to_seq"] as? NSNumber)?.int64Value : nil
+            }
+        }
+        // Either the marker goes out, or it is dropped from the queue.
+        for _ in 0..<500 {
+            if try store.cursor == 400 && (!markers().isEmpty || store.queuedReads().isEmpty) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.cursor, 400)
+        await engine.endSync()
+        return markers()
+    }
+
+    private static let newerMessage =
+        #"{"kind":"journal","seq":400,"convo_id":"c1","ts":400000,"sender":"agent:a","type":"text","payload":{"body":"new"}}"#
+
+    /// A rebuilt row says "read to the end". That is not another device's
+    /// read, so a chat read with no connection still has its marker sent.
+    func testAReadMadeOfflineIsSentAfterARebuild() async throws {
+        let sent = try await markersSentAfterARebuild(unread: 3, history: Self.newerMessage)
+        XCTAssertEqual(sent, [5])
+    }
+
+    /// The journal would move its marker back, so a chat another device has
+    /// read further keeps that device's position.
+    func testAReadMadeOfflineIsNotSentAfterARebuildWhenAnotherDeviceReadFurther() async throws {
+        let marker = #"{"kind":"journal","seq":300,"convo_id":"c1","ts":300000,"sender":"user:alice","type":"read_marker","payload":{"convo_id":"c1","up_to_seq":200}}"#
+        let further = try await markersSentAfterARebuild(unread: 3, history: marker + "," + Self.newerMessage)
+        XCTAssertEqual(further, [], "a marker past ours is in the history")
+        let allRead = try await markersSentAfterARebuild(unread: 0, history: Self.newerMessage)
+        XCTAssertEqual(allRead, [], "nothing is unread")
+    }
+
     /// The confirming frame can sit behind a full page of newer messages:
     /// the rebuild pages back towards the cursor of the mirror it replaced.
     func testARebuildPagesBackToConfirmASendBehindNewerMessages() async throws {

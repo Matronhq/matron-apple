@@ -1050,6 +1050,18 @@ public actor ItemsSync {
         }
     }
 
+    /// One question a tap can answer: an item's own (`replyTo` nil), or a
+    /// follow-up's.
+    private struct TappedQuestion: Hashable {
+        let itemID: String
+        let replyTo: String?
+    }
+
+    /// Taps that were refused or held back and that Send now put back in the
+    /// drain: the question may have moved on since, so they are checked
+    /// however recent they are.
+    private var releasedTaps: Set<String> = []
+
     /// What the drain does with a queued tap.
     private enum QueuedTapVerdict {
         /// The question is the one the user answered: post the tap.
@@ -1071,11 +1083,15 @@ public actor ItemsSync {
     /// when this pass has itself just posted a reply on the item: the item
     /// is then waiting on the agent because of the user's own earlier
     /// words, which is no reason to hold back the tap that followed them.
+    /// `tappedHere` is set when this pass posted a tap on this very
+    /// question: the answer it carries is then the user's own earlier one.
+    /// A typed reply does not excuse that check, since it answers no button.
     ///
     /// Throws when the question could not be read: the tap waits, it is
     /// not sent unchecked.
-    private func queuedTapVerdict(itemID: String, payload p: CommentPayload, row: ItemOutboxRecord, answeredHere: Bool) async throws -> QueuedTapVerdict {
-        if row.attempts == 0, let queuedAt = p.queuedAt,
+    private func queuedTapVerdict(itemID: String, payload p: CommentPayload, row: ItemOutboxRecord,
+                                  answeredHere: Bool, tappedHere: Bool) async throws -> QueuedTapVerdict {
+        if row.attempts == 0, !releasedTaps.contains(row.localID), let queuedAt = p.queuedAt,
            abs(Date().timeIntervalSince1970 * 1000 - Double(queuedAt)) < Self.tapFreshWindow * 1000 {
             return .send
         }
@@ -1086,12 +1102,16 @@ public actor ItemsSync {
         if let replyTo = p.replyTo {
             // The asking comment has gone.
             guard let found = fresh.comments.first(where: { $0.id == replyTo }) else { return .refuse(Self.questionChangedReason) }
-            if !answeredHere, found.chosenActions == answer { return .alreadyAnswered }
-            // Answered differently elsewhere.
-            guard answeredHere || found.chosenActions.isEmpty else { return .refuse(Self.questionChangedReason) }
+            if !tappedHere, !found.chosenActions.isEmpty {
+                // Answered elsewhere: the same way, or differently.
+                return found.chosenActions == answer ? .alreadyAnswered : .refuse(Self.questionChangedReason)
+            }
             asking = found
-        } else if !answeredHere, fresh.item.chosenActions == answer {
-            return .alreadyAnswered
+        } else if !tappedHere, !fresh.item.chosenActions.isEmpty {
+            if fresh.item.chosenActions == answer { return .alreadyAnswered }
+            // Answered differently elsewhere. Whom the item waits on says so
+            // too, but not once a reply of this pass has changed that.
+            if answeredHere { return .refuse(Self.questionChangedReason) }
         }
         guard fresh.item.state == .open, answeredHere || fresh.item.awaiting == .user else { return .refuse(Self.questionChangedReason) }
         if let seen = p.seenDigest, seen != Self.tapPromptDigest(item: fresh.item, comment: asking) {
@@ -1310,6 +1330,9 @@ public actor ItemsSync {
     public func retryComments(itemID: String) async {
         guard !stopped else { return }
         do {
+            let refused = try store.itemOutboxRows(itemID: itemID)
+                .filter { $0.isRejected && ($0.commentAction != nil || $0.commentSelected != nil) }
+            releasedTaps.formUnion(refused.map(\.localID))
             try store.itemOutboxReleaseRejected(itemID: itemID)
         } catch {
             Self.logger.error("releasing refused replies on \(itemID, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
@@ -1590,6 +1613,8 @@ public actor ItemsSync {
         var retryAttempts: Int?
         // Items this pass posted a reply on: see `queuedTapVerdict`.
         var answeredHere: Set<String> = []
+        // The questions this pass posted a tap on, for the same check.
+        var tappedHere: Set<TappedQuestion> = []
         for row in rows {
             guard !stopped else { return .clean }
             if let itemID = row.itemID, heldItems.contains(itemID) { continue }
@@ -1612,7 +1637,8 @@ public actor ItemsSync {
                         // A tap that waited is only sent if the question is
                         // still the one the user answered.
                         let verdict = try await queuedTapVerdict(itemID: itemID, payload: p, row: row,
-                                                                 answeredHere: answeredHere.contains(itemID))
+                                                                 answeredHere: answeredHere.contains(itemID),
+                                                                 tappedHere: tappedHere.contains(TappedQuestion(itemID: itemID, replyTo: p.replyTo)))
                         guard !stopped else { return .clean }
                         switch verdict {
                         case .send:
@@ -1645,6 +1671,10 @@ public actor ItemsSync {
                     let r = try await postComment(itemID: itemID, payload: p, idempotencyKey: row.localID)
                     guard !stopped else { return .clean }
                     answeredHere.insert(itemID)
+                    if p.isTap {
+                        tappedHere.insert(TappedQuestion(itemID: itemID, replyTo: p.replyTo))
+                        releasedTaps.remove(row.localID)
+                    }
                     // Keep the posted comment locally BEFORE deleting the
                     // outbox row and BEFORE the coalesced `refreshItem`
                     // below (fix wave, item A): `refreshItem` is a plain
