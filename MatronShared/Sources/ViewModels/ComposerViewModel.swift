@@ -229,11 +229,25 @@ public final class ComposerViewModel {
 
     /// Gives what a failed send didn't deliver to the composer showing
     /// this conversation, when that isn't this one. Returns whether it did.
-    private func handBack(_ attachments: [StagedAttachment], text: String) -> Bool {
+    /// `ending`: the send it came from, as `putBack`.
+    private func handBack(_ attachments: [StagedAttachment], text: String, ending sendID: String? = nil) -> Bool {
         guard isStandIn || anotherComposerIsShowing, let unsentReplies else { return false }
         unsentReplies.giveBack(UnsentReply(text: text, attachments: attachments),
-                               to: .conversation(roomID), epoch: unsentEpoch)
+                               to: .conversation(roomID), epoch: unsentEpoch, ending: sendID)
         return true
+    }
+
+    /// A send that failed goes back in the box (this one, or the one
+    /// showing the conversation now). The box is saved once, whole, and in
+    /// the same write the send `beginSaved` recorded is forgotten, so a
+    /// launch after a crash here never finds the message in both places.
+    private func putBack(_ attachments: [StagedAttachment], text: String?, ending sendID: String?) {
+        if handBack(attachments, text: text ?? "", ending: sendID) { return }
+        savesHeld = true
+        stagedAttachments = attachments + stagedAttachments
+        if let text { restoreInput(text) }
+        savesHeld = false
+        saveBox(ending: sendID)
     }
 
     /// Keeps the composer's text and tray on disk, so a message that
@@ -243,14 +257,17 @@ public final class ComposerViewModel {
     private let unsentReplies: UnsentReplyStore?
     private let unsentEpoch: Int
     private var loadedBox = false
+    /// The text and the tray are changing together: `saveBox` waits for
+    /// both.
+    private var savesHeld = false
 
     /// Saves the composer after every change. While Up/Down shows a
     /// recalled sent line in the field, the draft that walk began from is
     /// saved as the text, with the tray as it is.
-    private func saveBox() {
-        guard loadedBox, !isStandIn, let unsentReplies, !anotherComposerIsShowing else { return }
+    private func saveBox(ending sendID: String? = nil) {
+        guard loadedBox, !savesHeld, !isStandIn, let unsentReplies, !anotherComposerIsShowing else { return }
         unsentReplies.save(UnsentReply(text: history.draftBeforeRecall ?? input, attachments: stagedAttachments),
-                           for: .conversation(roomID), epoch: unsentEpoch)
+                           for: .conversation(roomID), epoch: unsentEpoch, ending: sendID)
     }
 
     /// Saves what is being sent beside the box, which is cleared at the tap,
@@ -579,16 +596,13 @@ public final class ComposerViewModel {
             // words they already sent, and re-sending would duplicate them.
             // The quotes rode on the caption: delivered with it, they go.
             if failure.captionDelivered { quoteStore.clear(quoted.sent, in: roomID, generation: quoteGeneration) }
-            if !handBack(failure.unsent, text: failure.captionDelivered ? "" : pending) {
-                stagedAttachments = failure.unsent + stagedAttachments
-                if !failure.captionDelivered { restoreInput(pending) }
-            }
+            putBack(failure.unsent, text: failure.captionDelivered ? nil : pending, ending: queues ? sendID : nil)
             return ComposerSendFailure(
                 message: failure.underlying.localizedDescription,
                 leadingUnsent: leading.map { note in failure.unsent.contains { $0.id == note.id } } ?? false
             )
         } catch {
-            if !handBack([], text: pending) { restoreInput(pending) }
+            putBack([], text: pending, ending: queues ? sendID : nil)
             return ComposerSendFailure(message: error.localizedDescription, leadingUnsent: false)
         }
     }
@@ -966,8 +980,13 @@ public final class ComposerViewModel {
     ///
     /// The field and tray clear in the same tick, as for the send button.
     /// If the message can't be stored (a full disk) everything is put
-    /// back, the recording stays where it was for `VoiceNoteSession`'s
-    /// Retry, and the reason is returned.
+    /// back, the recording where it was for `VoiceNoteSession`'s Retry,
+    /// and the reason is returned.
+    ///
+    /// The recording is staged first, so what is kept on disk until the
+    /// queue has the message is the whole of it: after a crash the note
+    /// comes back with its caption, and one that was queued in time is
+    /// known by its files having gone, as for the send button.
     private func queueVoiceNote(url: URL) async -> String? {
         let trimmed = input.trimmingCharacters(in: .whitespacesAndNewlines)
         let tray = stagedAttachments
@@ -975,11 +994,13 @@ public final class ComposerViewModel {
         sendsInFlight += 1
         defer { sendsInFlight -= 1 }
         let sendID = UUID().uuidString
-        beginSaved(sendID, text: pending, attachments: tray)
+        // Not staged (a full disk): the queue takes the recorder's file.
+        let staged = try? stageVoiceNote(url)
+        beginSaved(sendID, text: pending, attachments: (staged.map { [$0] } ?? []) + tray)
         defer { endSaved(sendID) }
         clearComposerAfterSend()
         onSend?()
-        let note = QueuedMediaAttachment(fileURL: url, type: "file", name: Self.voiceNoteFilename,
+        let note = QueuedMediaAttachment(fileURL: staged?.url ?? url, type: "file", name: Self.voiceNoteFilename,
                                          contentType: Self.voiceNoteMimeType)
         let rest = tray.map { attachment in
             QueuedMediaAttachment(fileURL: attachment.url, type: attachment.isImage ? "image" : "file",
@@ -990,14 +1011,12 @@ public final class ComposerViewModel {
             try await timeline.queueMedia([note] + rest, caption: trimmed)
         } catch {
             // Nothing was queued and every file is where it was.
-            if !handBack(tray, text: pending) {
-                stagedAttachments = tray + stagedAttachments
-                restoreInput(pending)
-            }
+            if let staged, (try? FileManager.default.moveItem(at: staged.url, to: url)) != nil { staged.deleteStagedCopy() }
+            putBack(tray, text: pending, ending: sendID)
             return error.localizedDescription
         }
         // The files have moved into the queue; their staging folders go.
-        for attachment in tray { attachment.deleteStagedCopy() }
+        for attachment in (staged.map { [$0] } ?? []) + tray { attachment.deleteStagedCopy() }
         if !trimmed.isEmpty { history.record(trimmed, room: roomID) }
         sendError = nil
         return nil
@@ -1050,7 +1069,10 @@ extension ComposerViewModel: UnsentReplyBox {
         // that walk began from, not to that line.
         exitHistoryNavigation()
         let merged = UnsentReplyStore.merge(reply, into: UnsentReply(text: input, attachments: stagedAttachments))
+        savesHeld = true
         input = merged.text
         stagedAttachments = merged.attachments
+        savesHeld = false
+        saveBox()
     }
 }
