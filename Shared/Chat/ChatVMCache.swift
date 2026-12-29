@@ -40,6 +40,8 @@ final class ChatVMCache {
                                  grantAnswering: deps.grantAnsweringService(for: session),
                                  search: deps.searchService(for: session))
         chat.seen = deps.seenTracker(for: session)
+        let store = deps.journalStore(for: session)
+        chat.quietRoomsSource = { QuietTimeline.roomsStream(store: store, convoID: roomID) }
         let pair = (
             chat: chat,
             composer: ComposerViewModel(roomID: roomID, timeline: timelineSvc,

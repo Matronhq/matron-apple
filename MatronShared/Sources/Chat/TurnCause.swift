@@ -22,6 +22,17 @@ public struct TurnCause: Equatable, Sendable {
     /// or tap on a tracker item).
     public var isFromUser: Bool { Self.userKinds.contains(kind) }
 
+    /// True for a routine firing or an alert: nobody asked for the turn.
+    public var isScheduled: Bool { kind == "routine" || kind == "alert" }
+
+    /// The room a `room_message` cause names (`room:<id>`, `room:<id>@<seq>`,
+    /// `room:<id>@<from>-<to>` or `room:<id>#<key>`).
+    public var roomID: String? {
+        guard kind == "room_message", let ref, ref.hasPrefix("room:") else { return nil }
+        let id = ref.dropFirst(5).prefix { $0 != "@" && $0 != "#" }
+        return id.isEmpty ? nil : String(id)
+    }
+
     /// The seq of the user's message this cause names, when it is a
     /// `user_message` in `convoID`.
     public func userMessageSeq(in convoID: String) -> Int64? {

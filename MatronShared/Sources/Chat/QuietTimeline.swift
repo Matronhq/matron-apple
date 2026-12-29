@@ -1,13 +1,26 @@
 import Foundation
 import MatronEvents
+import MatronJournal
 
 /// The quiet view of a busy agent chat: the user's own messages, the
-/// agent's replies to them, and the cards that need the user stay; every
-/// run of other rows (bridge notices, replies to room messages, routines
-/// and alerts, tool runs, markers) folds into one expandable row.
+/// agent's real answers and the cards that need the user stay; every run
+/// of other rows (bridge notices, tool runs, markers, one-line sign-offs,
+/// routine and alert replies that say nothing new) folds into one
+/// expandable row.
 ///
-/// Pure: `ChatViewModel` asks `plan(_:)` which rows to hide and what to
-/// show in their place, and keeps reading every item for its own captures.
+/// Which replies stay:
+/// - a picture, a file or a briefing: always;
+/// - a reply in a turn the user started (their message, their reply or tap
+///   on a tracker item) or a helper room started (`Rooms`): always;
+/// - a reply in a turn only routines and alerts started: when it has a
+///   link or asks a question;
+/// - any other reply (after a room message, a reminder, a session start,
+///   a carry-on): unless it is a one-line sign-off ("Got it.").
+/// A reply the rule cannot place is shown.
+///
+/// Pure: `ChatViewModel` asks `plan(_:rooms:)` which rows to hide and what
+/// to show in their place, and keeps reading every item for its own
+/// captures.
 public enum QuietTimeline {
     /// The fold row shown where a run of hidden rows begins.
     public static let foldKind = "quiet_fold"
@@ -19,13 +32,86 @@ public enum QuietTimeline {
         public var folds: [TimelineItem.ID: TimelineItem] = [:]
     }
 
-    public static func plan(_ items: [TimelineItem]) -> Plan {
+    /// What the room list says about the rooms this chat's agent is in,
+    /// for telling its helper rooms apart: a room this chat's agent opened
+    /// with sessions it started. A helper works on the user's request, so
+    /// what it sends back is an answer to the user.
+    public struct Rooms: Equatable, Sendable {
+        /// The conversation the quiet view is on.
+        public var convoID: String
+        /// Room id → its members' conversation ids, the one that opened it
+        /// first.
+        public var members: [String: [String]]
+        /// Conversations whose title says an agent started them.
+        public var startedByAnAgent: Set<String>
+
+        public init(convoID: String, members: [String: [String]] = [:], startedByAnAgent: Set<String> = []) {
+            self.convoID = convoID
+            self.members = members
+            self.startedByAnAgent = startedByAnAgent
+        }
+
+        /// The helper rooms: every room a session start in this chat opened
+        /// (`linked`), and every room this chat opened whose other members
+        /// are all sessions an agent started (`started` names the ones this
+        /// chat is known to have started itself).
+        func helperRooms(started: Set<String>, linked: Set<String>) -> Set<String> {
+            var out = linked
+            for (room, convos) in members where convos.count >= 2 && convos[0] == convoID {
+                let others = convos.dropFirst()
+                if others.allSatisfy({ started.contains($0) || startedByAnAgent.contains($0) }) { out.insert(room) }
+            }
+            return out
+        }
+    }
+
+    /// `Rooms` for the chat `convoID`, live from the store's room list. Only
+    /// the rooms that chat opened are read, and the titles of their other
+    /// members.
+    public static func roomsStream(store: JournalStore, convoID: String) -> AsyncStream<Rooms> {
+        AsyncStream { continuation in
+            let task = Task {
+                var last: Rooms?
+                for await rows in store.missionRoomsStream() {
+                    var rooms = Rooms(convoID: convoID)
+                    for row in rows {
+                        guard let ids = try? JSONDecoder().decode([String].self, from: Data(row.participantConvos.utf8)),
+                              ids.count >= 2, ids[0] == convoID else { continue }
+                        rooms.members[row.id] = ids
+                        for id in ids.dropFirst() where !rooms.startedByAnAgent.contains(id) {
+                            if let title = (try? store.conversation(id: id))?.title,
+                               JournalEventType.isSpawnedSessionTitle(title) {
+                                rooms.startedByAnAgent.insert(id)
+                            }
+                        }
+                    }
+                    if rooms != last {
+                        last = rooms
+                        continuation.yield(rooms)
+                    }
+                }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// What the last input before an untagged reply was.
+    enum LastInput: Equatable {
+        case user
+        /// A routine firing or an alert.
+        case scheduled
+        /// Any other bridge notice: a room message, a session start…
+        case background
+    }
+
+    public static func plan(_ items: [TimelineItem], rooms: Rooms? = nil) -> Plan {
         var plan = Plan()
-        // Old replies carry no turn causes: such a reply counts as the
-        // user's when the last input before it was the user's own message,
-        // not a bridge notice. Before any input it counts as the user's, so
-        // an untagged chat never folds away its replies.
-        var lastInputWasUser = true
+        let helperRooms = helperRooms(items, rooms: rooms)
+        // Old replies carry no turn causes: such a reply is placed by the
+        // last input before it. Before any input it counts as the user's,
+        // so an untagged chat never folds away its replies.
+        var lastInput = LastInput.user
         var run: [TimelineItem] = []
 
         func closeRun() {
@@ -35,14 +121,14 @@ public enum QuietTimeline {
         }
 
         for item in items {
-            switch classify(item, lastInputWasUser: lastInputWasUser) {
+            switch classify(item, lastInput: lastInput, helperRooms: helperRooms) {
             case .skip:
                 continue
             case .show(let isUserInput):
-                if isUserInput { lastInputWasUser = true }
+                if isUserInput { lastInput = .user }
                 closeRun()
-            case .hide(let isBackgroundInput):
-                if isBackgroundInput { lastInputWasUser = false }
+            case .hide(let input):
+                if let input { lastInput = input }
                 plan.hidden.insert(item.id)
                 run.append(item)
             }
@@ -51,14 +137,28 @@ public enum QuietTimeline {
         return plan
     }
 
+    /// The helper rooms of the chat `items` belong to: the rooms its
+    /// session starts opened, plus what the room list adds.
+    static func helperRooms(_ items: [TimelineItem], rooms: Rooms?) -> Set<String> {
+        var started: Set<String> = []
+        var linked: Set<String> = []
+        for item in items {
+            guard case .spawnOutcomeRow(_, let outcome) = item.kind, outcome.kind == .started else { continue }
+            if let child = outcome.childConvoID { started.insert(child) }
+            if let room = outcome.roomID { linked.insert(room) }
+        }
+        return rooms?.helperRooms(started: started, linked: linked) ?? linked
+    }
+
     enum Verdict: Equatable {
         /// Never a row (hidden by every view): leaves a run open.
         case skip
         case show(isUserInput: Bool)
-        case hide(isBackgroundInput: Bool)
+        /// `input`: what this row makes the last input, when it is one.
+        case hide(input: LastInput?)
     }
 
-    static func classify(_ item: TimelineItem, lastInputWasUser: Bool) -> Verdict {
+    static func classify(_ item: TimelineItem, lastInput: LastInput, helperRooms: Set<String> = []) -> Verdict {
         switch item.kind {
         case .stateChange, .askUserAnswer, .activityIndicator:
             return .skip
@@ -68,22 +168,74 @@ public enum QuietTimeline {
         if item.isOwn { return .show(isUserInput: true) }
         if item.isEphemeralStreamingPlaceholder { return .show(isUserInput: false) }
         switch item.kind {
-        case .text, .image, .file:
-            if !item.turnCauses.isEmpty {
-                return item.turnCauses.contains(where: \.isFromUser)
-                    ? .show(isUserInput: false) : .hide(isBackgroundInput: false)
+        case .image, .file:
+            return .show(isUserInput: false)
+        case .text(let body, _):
+            if item.isBriefing { return .show(isUserInput: false) }
+            let shown: Bool
+            switch turnStart(of: item, lastInput: lastInput, helperRooms: helperRooms) {
+            case .user: shown = true
+            case .scheduled: shown = hasLinkOrQuestion(body)
+            case .background: shown = !isSignOff(body)
             }
-            return lastInputWasUser ? .show(isUserInput: false) : .hide(isBackgroundInput: false)
+            return shown ? .show(isUserInput: false) : .hide(input: nil)
         case .askUser, .agentChatRequest, .agentSpawnRequest, .personConsentCard, .itemMarker:
             // Cards the user may need to act on.
             return .show(isUserInput: false)
         case .systemNotice(_, let notice):
+            switch notice.kind {
             // A queue notice only says the user's own message is waiting;
             // the reply that follows is still to them.
-            return .hide(isBackgroundInput: notice.kind != "queue")
+            case "queue": return .hide(input: nil)
+            case "routine", "alert": return .hide(input: .scheduled)
+            default: return .hide(input: .background)
+            }
         default:
-            return .hide(isBackgroundInput: false)
+            return .hide(input: nil)
         }
+    }
+
+    /// What started the turn a reply belongs to. Several things can start
+    /// one turn: the user's part wins, then anything that is not a routine
+    /// or an alert.
+    static func turnStart(of item: TimelineItem, lastInput: LastInput, helperRooms: Set<String>) -> LastInput {
+        let causes = item.turnCauses
+        if causes.isEmpty { return lastInput }
+        if causes.contains(where: { $0.isFromUser || $0.roomID.map(helperRooms.contains) == true }) { return .user }
+        return causes.allSatisfy(\.isScheduled) ? .scheduled : .background
+    }
+
+    // MARK: - What a reply says
+
+    /// Openings of a reply that only acknowledges: nothing in it is news.
+    static let signOffOpenings: [String] = [
+        "got it", "noted", "ok", "okay", "understood", "acknowledged", "ack", "thanks", "thank you",
+        "will do", "standing by", "all good", "all clear", "no action needed", "no action required",
+        "nothing needs you", "nothing to do", "nothing to report", "nothing new", "nothing further",
+    ]
+
+    /// A one-line sign-off: a single short line with no link and no
+    /// question that opens with an acknowledgement ("Got it.", "Nothing
+    /// needs you."). Anything longer, or anything the list does not know,
+    /// is not one, so it shows.
+    static func isSignOff(_ body: String) -> Bool {
+        let text = body.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !text.isEmpty else { return true }
+        guard text.count <= 80, !text.contains(where: \.isNewline), !hasLinkOrQuestion(text) else { return false }
+        let lowered = text.lowercased()
+        return signOffOpenings.contains { opening in
+            guard lowered.hasPrefix(opening) else { return false }
+            // A whole word: "ok." and "ok, noted", never "okra".
+            guard let next = lowered.dropFirst(opening.count).first else { return true }
+            return !next.isLetter && !next.isNumber
+        }
+    }
+
+    /// Whether a reply carries a link or asks something.
+    static func hasLinkOrQuestion(_ body: String) -> Bool {
+        if body.contains("?") || body.contains("\u{FF1F}") { return true }
+        let lowered = body.lowercased()
+        return ["http://", "https://", "matron://", "www."].contains(where: lowered.contains)
     }
 
     // MARK: - The fold row

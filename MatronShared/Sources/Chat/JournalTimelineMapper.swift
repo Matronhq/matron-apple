@@ -25,6 +25,7 @@ public enum JournalTimelineMapper {
         let kind: TimelineItem.Kind
         var inReplyTo: String?
         var turnCauses: [TurnCause] = []
+        var isBriefing = false
         var voiceNote: VoiceNoteTranscript?
 
         switch event.type {
@@ -108,6 +109,7 @@ public enum JournalTimelineMapper {
             } else {
                 kind = .text(body: payload["body"] as? String ?? "", formattedHTML: nil)
                 turnCauses = TurnCause.parseList(payload["turn_causes"])
+                isBriefing = (payload["briefing_id"] as? String)?.isEmpty == false
             }
 
         case JournalEventType.toolOutput:
@@ -255,6 +257,7 @@ public enum JournalTimelineMapper {
             sendState: .sent,
             inReplyToEventID: inReplyTo,
             turnCauses: turnCauses,
+            isBriefing: isBriefing,
             voiceNote: voiceNote
         )
     }
