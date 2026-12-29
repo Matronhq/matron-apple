@@ -75,6 +75,9 @@ jobs:
           MATRON_REQUIRE_SNAPSHOT_TESTS: "1"
           SNAPSHOT_TESTING_RECORD: ${{ env.SNAPSHOT_MODE }}
           SNAPSHOT_ARTIFACTS: ${{ runner.temp }}/snapshot-failures
+          # Print each test as it starts. Without this the output arrives in
+          # blocks, and the log of a hung run can't say which test hung.
+          NSUnbufferedIO: "YES"
         run: swift test --enable-code-coverage
 
       - name: Upload failed snapshot renders

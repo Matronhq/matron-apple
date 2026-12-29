@@ -163,6 +163,18 @@ class JournalSyncEngineTests: XCTestCase {
         await engine.endSync()
     }
 
+    /// A frame served before its stream has registered is dropped, and the
+    /// test would then wait for it for ever. Throws if it never registers,
+    /// so the test stops there.
+    private func waitForSubscribers(_ expected: Int, count: () async -> Int) async throws {
+        struct NeverRegistered: Error {}
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await count() < expected {
+            guard ContinuousClock.now < deadline else { throw NeverRegistered() }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
     func testEphemeralFanOut() async throws {
         let socket = FakeWebSocketConnection()
         socket.serve(helloOK(0))
@@ -171,6 +183,7 @@ class JournalSyncEngineTests: XCTestCase {
         await engine.beginSync()
         try await engine.waitUntilReady()
         var iterator = engine.ephemerals(convoID: "c1").makeAsyncIterator()
+        try await waitForSubscribers(1) { await engine.ephemeralSubscriberCount }
         socket.serve(#"{"kind":"ephemeral","convo_id":"c1","message_ref":"m1","replace_text":"working…"}"#)
         let update = await iterator.next()
         XCTAssertEqual(update?.replaceText, "working…")
@@ -338,6 +351,7 @@ class JournalSyncEngineTests: XCTestCase {
         try await engine.waitUntilReady()
         var iterC1 = engine.toolStreams(convoID: "c1").makeAsyncIterator()
         var iterC2 = engine.toolStreams(convoID: "c2").makeAsyncIterator()
+        try await waitForSubscribers(2) { await engine.toolStreamSubscriberCount }
         // c2's frame first: if fan-out ignored convoID, c1's iterator would
         // yield this one instead of its own.
         socket.serve(#"{"kind":"ephemeral","convo_id":"c2","message_ref":"tu9","tool_stream":{"event":"end","reason":"stale"}}"#)
