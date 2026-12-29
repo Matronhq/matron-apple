@@ -1,4 +1,5 @@
 import GRDB
+import MatronModels
 import XCTest
 @testable import MatronJournal
 
@@ -137,6 +138,115 @@ final class DatabaseSuspensionControllerTests: XCTestCase {
         controller.setInBackground(false)
         XCTAssertEqual(resumes.transitions.count, 2)
     }
+
+    // MARK: Waiting for the writers
+
+    /// Stands in for an open database; what waiting for it does is up to
+    /// the test.
+    private final class OpenDatabase: Sendable {}
+
+    private func makeController(writerWaitLimit: TimeInterval) -> DatabaseSuspensionController {
+        DatabaseSuspensionController(writerWaitLimit: writerWaitLimit, apply: { _ in })
+    }
+
+    func testSuspendingReturnsOnceEveryWriterHasLetGo() {
+        // Killed on a phone: one thread told iOS the background task was
+        // done while another was still rolling its write back.
+        let controller = makeController(writerWaitLimit: 5)
+        let free = Recorder()
+        let journal = OpenDatabase(), search = OpenDatabase()
+        for database in [journal, search] {
+            controller.databaseDidOpen(database, named: "db") { _ in
+                Thread.sleep(forTimeInterval: 0.1)
+                free.record(true)
+            }
+        }
+        controller.setInBackground(true)
+        XCTAssertEqual(free.transitions, [true, true])
+
+        let refresh = controller.beginActivity(named: "bg-refresh")
+        XCTAssertEqual(free.transitions.count, 2, "nothing to wait for on a resume")
+        refresh.end()
+        XCTAssertEqual(free.transitions.count, 4)
+        withExtendedLifetime((journal, search)) {}
+    }
+
+    func testAnActivityEndedTwiceAtOnceWaitsBothTimes() {
+        // The normal completion is still waiting for a writer when iOS runs
+        // out of patience: the expiry handler must not return before it.
+        let controller = makeController(writerWaitLimit: 5)
+        let free = Recorder()
+        let journal = OpenDatabase()
+        let waiting = DispatchSemaphore(value: 0)
+        controller.databaseDidOpen(journal, named: "journal") { _ in
+            waiting.signal()
+            Thread.sleep(forTimeInterval: 0.2)
+            free.record(true)
+        }
+        let refresh = controller.beginActivity(named: "bg-refresh")
+        controller.setInBackground(true)
+        XCTAssertEqual(free.transitions, [], "still running: nothing is suspended yet")
+        let completed = expectation(description: "normal completion")
+        DispatchQueue.global().async {
+            refresh.end()
+            completed.fulfill()
+        }
+        XCTAssertEqual(waiting.wait(timeout: .now() + 5), .success)
+        refresh.end()
+        XCTAssertFalse(free.transitions.isEmpty)
+        wait(for: [completed], timeout: 5)
+        withExtendedLifetime(journal) {}
+    }
+
+    func testAWriterThatNeverLetsGoIsLeftAtTheLimit() {
+        let controller = makeController(writerWaitLimit: 0.1)
+        let journal = OpenDatabase()
+        let never = DispatchSemaphore(value: 0)
+        controller.databaseDidOpen(journal, named: "journal") { _ in never.wait() }
+        let clock = ContinuousClock()
+        let took = clock.measure { controller.setInBackground(true) }
+        XCTAssertGreaterThanOrEqual(took, .milliseconds(100))
+        XCTAssertLessThan(took, .seconds(5))
+        XCTAssertTrue(controller.isSuspended)
+        never.signal()
+        withExtendedLifetime(journal) {}
+    }
+
+    func testAClosedDatabaseIsNotWaitedFor() {
+        let controller = makeController(writerWaitLimit: 5)
+        let free = Recorder()
+        var journal: OpenDatabase? = OpenDatabase()
+        controller.databaseDidOpen(journal!, named: "journal") { _ in free.record(true) }
+        journal = nil
+        controller.setInBackground(true)
+        XCTAssertEqual(free.transitions, [])
+    }
+
+    func testADatabaseOpenedWhileSuspendedIsToldAtOnce() {
+        let (controller, recorder) = makeController()
+        controller.setInBackground(true)
+        let journal = OpenDatabase()
+        controller.databaseDidOpen(journal, named: "journal") { _ in }
+        XCTAssertEqual(recorder.transitions, [true, true])
+        withExtendedLifetime(journal) {}
+    }
+}
+
+final class BackgroundDeadlineTests: XCTestCase {
+    func testFiresWhileTheMainThreadIsBusy() {
+        // The main thread stands still here, as when a wake's time runs out
+        // while a long list is being laid out.
+        XCTAssertTrue(Thread.isMainThread)
+        let expired = DispatchSemaphore(value: 0)
+        BackgroundDeadline.arm(.milliseconds(50)) { expired.signal() }
+        XCTAssertEqual(expired.wait(timeout: .now() + 5), .success)
+    }
+
+    func testDoesNotFireEarly() {
+        let expired = DispatchSemaphore(value: 0)
+        BackgroundDeadline.arm(.seconds(60)) { expired.signal() }
+        XCTAssertEqual(expired.wait(timeout: .now() + 0.2), .timedOut)
+    }
 }
 
 /// What the journal mirror does while GRDB suspension is in force — the
@@ -239,6 +349,91 @@ class JournalStoreSuspensionTests: XCTestCase {
         store.afterSummaryRowForTesting = { rowsMerged += 1 }
         XCTAssertNoThrow(try store.refreshSummaries(convos))
         XCTAssertEqual(rowsMerged, 5, "a resumed store merges the whole snapshot")
+    }
+
+    /// Takes and gives back the write lock from a second connection, which
+    /// fails at once while anyone else holds it.
+    private func takeWriteLock() throws {
+        var configuration = Configuration()
+        configuration.busyMode = .immediateError
+        let other = try DatabaseQueue(path: url.path, configuration: configuration)
+        try other.inDatabase { db in try db.inTransaction(.immediate) { .rollback } }
+        try other.close()
+    }
+
+    func testTheWriteLockIsFreeWhenSuspendingReturns() throws {
+        let store = try JournalStore(databaseURL: url, ownSender: "user:alice", observesSuspension: true,
+                                     usesPool: Self.writerKind.usesPool)
+        controller.databaseDidOpen(store, named: "journal") { $0.waitForWriter() }
+        let convos = summaries(5)
+        try store.applyColdSnapshot(convos, headSeq: 1)
+
+        // A merge on another thread, slow on every row as on a cold cache.
+        // Its first row changes something, which is what takes the lock: a
+        // transaction that has only read so far does not hold it.
+        let renamed = ConvoSummaryDTO(id: "c1", title: "Renamed", sessionState: "running",
+                                      lastSeq: 1, snippet: "", createdAt: 1)
+        let changed = [renamed] + convos.dropFirst()
+        let inside = DispatchSemaphore(value: 0)
+        store.afterSummaryRowForTesting = {
+            inside.signal()
+            Thread.sleep(forTimeInterval: 0.2)
+        }
+        let ended = expectation(description: "the merge ends")
+        DispatchQueue.global().async {
+            do {
+                try store.refreshSummaries(changed)
+                XCTFail("the merge was not stopped")
+            } catch {}
+            ended.fulfill()
+        }
+        XCTAssertEqual(inside.wait(timeout: .now() + 5), .success)
+        XCTAssertThrowsError(try takeWriteLock(), "the merge holds the lock")
+
+        controller.setInBackground(true)
+        XCTAssertNoThrow(try takeWriteLock(), "iOS may stop the process from here on")
+        wait(for: [ended], timeout: 5)
+    }
+
+    func testSuspensionEndsEveryWriteThatOnlyReads() throws {
+        // Like the summary merge above: rows that match what is stored are
+        // looked up and not written, so without a check of its own such a
+        // write reads on to the last row in its open transaction, and keeps
+        // the lock if an earlier row did change.
+        let store = try JournalStore(databaseURL: url, ownSender: "user:alice", observesSuspension: true,
+                                     usesPool: Self.writerKind.usesPool)
+        try store.applyColdSnapshot(summaries(3), headSeq: 1)
+        try store.applyJournal(event(2))
+        let date = Date(timeIntervalSince1970: 1)
+        let projects = [JournalStoreProjectsTests.project("pj_1", num: 1)]
+        let missions = [Mission(id: "ms_1", num: 2, state: .open, title: "M", originConvoID: "c1",
+                                createdAt: date, updatedAt: date, lastMilestoneAt: date)]
+        let milestones = [Milestone(id: "ml_1", missionID: "ms_1", num: 3, kind: .progress, title: "T", body: "b",
+                                    convoID: "c1", seq: 1, createdAt: date)]
+        let marks = [UnreadMarkChange(convoID: "c1", markedUnread: false, unreadCount: 0)]
+        let archive = [ArchiveChange(convoID: "c1", archivedAt: nil)]
+        let writes: [(name: String, run: () throws -> Void)] = [
+            ("upsertProjects", { try store.upsertProjects(projects) }),
+            ("upsertMissions", { try store.upsertMissions(missions) }),
+            ("upsertMilestones", { try store.upsertMilestones(milestones) }),
+            ("applyUnreadMarkChanges", { try store.applyUnreadMarkChanges(marks, advancingSinceTo: nil) }),
+            ("noteRead", { try store.noteRead(["c1"], upTo: ["c1": 2]) }),
+            ("setArchived", { try store.setArchived(["c1"], archived: false) }),
+            ("applyArchiveChanges", { try store.applyArchiveChanges(archive, advancingSinceTo: nil) }),
+            ("adoptArchiveSet", { _ = try store.adoptArchiveSet(archive) }),
+            ("applyJournalBatch", { [self] in _ = try store.applyJournalBatch([event(1), event(2)]) }),
+        ]
+        for write in writes {
+            // Once to store the rows: the next run finds nothing to change.
+            try write.run()
+            store.onSuspensionCheckForTesting = { [controller] in controller!.setInBackground(true) }
+            XCTAssertThrowsError(try write.run(), write.name) { error in
+                XCTAssertTrue((error as? DatabaseError)?.isInterruptionError == true, "\(write.name): got \(error)")
+            }
+            store.onSuspensionCheckForTesting = nil
+            controller.setInBackground(false)
+            XCTAssertNoThrow(try write.run(), write.name)
+        }
     }
 
     func testStoreOpenedWhileSuspendedIsToldByTheReassert() throws {
