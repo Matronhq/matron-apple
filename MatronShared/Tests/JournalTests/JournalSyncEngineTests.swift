@@ -1519,8 +1519,10 @@ class JournalSyncEngineTests: XCTestCase {
     /// connection, while the journal has it at seq 400 with `unread` unread
     /// and `history` as its newest events. Returns the read markers sent.
     /// With `historyFailsFirst` the history can't be fetched on the first
-    /// socket after the rebuild, and can on the next.
-    private func markersSentAfterARebuild(unread: Int, history: String, historyFailsFirst: Bool = false) async throws -> [Int64] {
+    /// socket after the rebuild, and can on the next. `whileAsking` is a
+    /// frame the journal sends while its history is being fetched.
+    private func markersSentAfterARebuild(unread: Int, history: String, historyFailsFirst: Bool = false,
+                                          whileAsking: String? = nil) async throws -> [Int64] {
         SnapshotRequiredStubURLProtocol.reset()
         defer { SnapshotRequiredStubURLProtocol.reset() }
         SnapshotRequiredStubURLProtocol.snapshotBody = #"""
@@ -1541,6 +1543,13 @@ class JournalSyncEngineTests: XCTestCase {
         sockets[0].serve(#"{"kind":"control","op":"snapshot_required"}"#)
         sockets[1].serve(helloOK(400))
         sockets[2].serve(helloOK(400))
+        if let whileAsking {
+            SnapshotRequiredStubURLProtocol.beforeMessages = {
+                guard store.cursor == 400 else { return }
+                sockets[1].serve(whileAsking)
+                for _ in 0..<500 where store.cursor == 400 { try? await Task.sleep(for: .milliseconds(10)) }
+            }
+        }
         let engine = JournalSyncEngine(api: api, store: store, connector: FakeConnector(sockets),
                                        token: "t", ownSender: "user:alice", search: nil,
                                        backoffBaseSeconds: 0.001)
@@ -1561,10 +1570,10 @@ class JournalSyncEngineTests: XCTestCase {
         }
         // Either the marker goes out, or it is dropped from the queue.
         for _ in 0..<500 {
-            if try store.cursor == 400 && (!markers().isEmpty || store.queuedReads().isEmpty) { break }
+            if try store.cursor >= 400 && (!markers().isEmpty || store.queuedReads().isEmpty) { break }
             try await Task.sleep(for: .milliseconds(10))
         }
-        XCTAssertEqual(store.cursor, 400)
+        XCTAssertEqual(store.cursor, whileAsking == nil ? 400 : 401)
         XCTAssertEqual(try store.unprovenReads(), [])
         await engine.endSync()
         return markers()
@@ -1595,6 +1604,14 @@ class JournalSyncEngineTests: XCTestCase {
         XCTAssertEqual(further, [], "a marker past ours is in the history")
         let allRead = try await markersSentAfterARebuild(unread: 0, history: Self.newerMessage)
         XCTAssertEqual(allRead, [], "nothing is unread")
+    }
+
+    /// Another device reads the chat while the journal is being asked: its
+    /// marker is newer than the history that comes back, and is kept.
+    func testAReadMadeOfflineIsNotSentWhenAnotherDeviceReadsWhileTheHistoryIsFetched() async throws {
+        let marker = #"{"kind":"journal","seq":401,"convo_id":"c1","ts":401000,"sender":"user:alice","type":"read_marker","payload":{"convo_id":"c1","up_to_seq":400}}"#
+        let sent = try await markersSentAfterARebuild(unread: 3, history: Self.newerMessage, whileAsking: marker)
+        XCTAssertEqual(sent, [])
     }
 
     /// The confirming frame can sit behind a full page of newer messages:
@@ -2047,6 +2064,8 @@ final class SnapshotRequiredStubURLProtocol: URLProtocol {
     /// Answers a `messages` request for an older page (`before_seq`) when
     /// set; `messagesBody` otherwise.
     nonisolated(unsafe) static var olderMessagesBody: String?
+    /// Awaited, when set, before a `messages` request is answered.
+    nonisolated(unsafe) static var beforeMessages: (@Sendable () async -> Void)?
 
     private static let countLock = NSLock()
     nonisolated(unsafe) private static var requestCount = 0
@@ -2068,6 +2087,7 @@ final class SnapshotRequiredStubURLProtocol: URLProtocol {
         failRequests = false
         messagesBody = nil
         olderMessagesBody = nil
+        beforeMessages = nil
     }
 
     /// Suspends until the gated request's startLoading() has actually been
@@ -2108,7 +2128,12 @@ final class SnapshotRequiredStubURLProtocol: URLProtocol {
         }
         if let messages = Self.messagesBody, request.url?.path.hasSuffix("/messages") == true {
             let older = request.url?.query?.contains("before_seq") == true
-            respond(body: older ? (Self.olderMessagesBody ?? messages) : messages)
+            let body = older ? (Self.olderMessagesBody ?? messages) : messages
+            guard let before = Self.beforeMessages else { return respond(body: body) }
+            Task {
+                await before()
+                self.respond(body: body)
+            }
             return
         }
         if let gatedIndex = Self.gatedRequestIndex, myIndex == gatedIndex {

@@ -109,6 +109,15 @@ extension JournalStore {
         }
     }
 
+    /// Moves `convoID`'s row on to `seq`, or to its newest event when `seq`
+    /// is past that. Never moves it back.
+    func advanceReadPosition(convoID: String, to seq: Int64) throws {
+        try metrics.measureWrite("advanceReadPosition", on: db) { db in
+            try db.execute(sql: "UPDATE conversation SET read_up_to_seq = MAX(read_up_to_seq, MIN(?, last_seq)) WHERE id = ?",
+                           arguments: [seq, convoID])
+        }
+    }
+
     // MARK: Cursor
 
     /// The marks feed's cursor, or nil when this device has not had marks
