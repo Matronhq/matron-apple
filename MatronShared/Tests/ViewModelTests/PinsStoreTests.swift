@@ -15,6 +15,7 @@ private final class FakePinsAPI: PinsProviding, @unchecked Sendable {
     /// The copy kept from the last good answer.
     var kept: LastGood<ConvoPinList>? { get { lock.withLock { _kept } } set { lock.withLock { _kept = newValue } } }
     func lastGoodPins() async -> LastGood<ConvoPinList>? { kept }
+    func keepPins(_ list: ConvoPinList?) async { kept = list.map { LastGood(value: $0, savedAt: Date()) } }
 
     init(_ pins: [ConvoPin] = []) { _pins = pins }
 
@@ -35,8 +36,19 @@ private final class FakePinsAPI: PinsProviding, @unchecked Sendable {
 
     func pins() async throws -> ConvoPinList {
         if let getError { throw getError }
-        return ConvoPinList(pins: pinsNow, limit: 5)
+        let answer = ConvoPinList(pins: pinsNow, limit: 5)
+        while holdsGet {
+            isHolding = true
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        return answer
     }
+
+    private var _holdsGet = false
+    private var _isHolding = false
+    /// While set, a `GET` waits with the answer it already has.
+    var holdsGet: Bool { get { lock.withLock { _holdsGet } } set { lock.withLock { _holdsGet = newValue } } }
+    private(set) var isHolding: Bool { get { lock.withLock { _isHolding } } set { lock.withLock { _isHolding = newValue } } }
 
     func setPin(_ convoID: String, label: String?, emoji: String?) async throws -> ConvoPinList {
         try answer("set \(convoID) \(label ?? "-") \(emoji ?? "-")") { pins in
@@ -295,6 +307,43 @@ final class PinsStoreTests: XCTestCase {
         await eventually("live pins") { store.pins.map(\.label) == ["Fresh"] }
         XCTAssertEqual(store.isSupported, true)
         store.stop()
+    }
+
+    /// Whatever the journal last said is the copy kept: a read, a write's
+    /// answer, a live frame, and no pins at all.
+    func testTheListShownIsTheOneKept() async {
+        let api = FakePinsAPI([pin("a", "A"), pin("b", "B")])
+        let store = makeStore(api)
+        store.start()
+        await store.refresh()
+        await eventually("the read") { api.kept?.value.pins.map(\.convoID) == ["a", "b"] }
+        await store.unpin("a")
+        await eventually("the write's answer") { api.kept?.value.pins.map(\.convoID) == ["b"] }
+        frames.continuation.yield([pin("c", "C")])
+        await eventually("the live frame") { api.kept?.value.pins.map(\.convoID) == ["c"] }
+        api.error = ConvoPinError.notFound
+        await store.unpin("c")
+        XCTAssertEqual(api.kept?.value.pins, store.pins)
+        api.getError = JournalAPIError.notFound
+        await store.refresh()
+        await eventually("a journal without pins") { api.kept == nil }
+        store.stop()
+    }
+
+    /// A read the journal answered from before a write is dropped by the
+    /// screen, and not kept either.
+    func testAReadOlderThanAWriteIsNotKept() async {
+        let api = FakePinsAPI([pin("a", "A"), pin("b", "B")])
+        let store = makeStore(api)
+        api.holdsGet = true
+        let read = Task { await store.refresh() }
+        await eventually("the read is out") { api.isHolding }
+        await store.unpin("a")
+        api.holdsGet = false
+        await read.value
+        await eventually("kept") { api.kept != nil }
+        XCTAssertEqual(store.pins.map(\.convoID), ["b"])
+        XCTAssertEqual(api.kept?.value.pins.map(\.convoID), ["b"])
     }
 
     /// A live frame that landed first is newer than anything on disk.

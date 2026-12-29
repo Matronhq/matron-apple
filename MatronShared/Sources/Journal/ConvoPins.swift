@@ -78,6 +78,18 @@ public struct ConvoPin: Equatable, Hashable, Identifiable, Sendable {
                         missing: obj["missing"] as? Bool ?? false, successor: successor)
     }
 
+    /// The pin as `decode` reads it.
+    var wire: [String: Any] {
+        var obj: [String: Any] = ["convo_id": convoID, "label": label, "emoji": emoji, "position": position, "missing": missing]
+        if let deviceID { obj["device_id"] = deviceID }
+        if let successor {
+            var next: [String: Any] = ["convo_id": successor.convoID, "title": successor.title]
+            if let createdAt = successor.createdAt { next["created_at"] = Int64((createdAt.timeIntervalSince1970 * 1000).rounded()) }
+            obj["successor"] = next
+        }
+        return obj
+    }
+
     /// A pin array in `position` order, malformed and repeated rows dropped;
     /// `nil` when `raw` is not an array.
     public static func decodeList(_ raw: Any?) -> [ConvoPin]? {
@@ -164,8 +176,10 @@ extension ConvoPinError: LocalizedError {
 /// whole list as stored. A protocol so `PinsStore` tests fake it.
 public protocol PinsProviding: Sendable {
     func pins() async throws -> ConvoPinList
-    /// The list as it was last fetched, for showing with no connection.
+    /// The list kept by `keepPins`, for showing with no connection.
     func lastGoodPins() async -> LastGood<ConvoPinList>?
+    /// Keeps the list the user is shown. `nil`: this journal has no pins.
+    func keepPins(_ list: ConvoPinList?) async
     /// Pins `convoID` (a new pin needs `label`; it goes last) or renames it.
     func setPin(_ convoID: String, label: String?, emoji: String?) async throws -> ConvoPinList
     func reorderPins(_ order: [String]) async throws -> ConvoPinList
@@ -178,6 +192,7 @@ public protocol PinsProviding: Sendable {
 
 public extension PinsProviding {
     func lastGoodPins() async -> LastGood<ConvoPinList>? { nil }
+    func keepPins(_ list: ConvoPinList?) async {}
 }
 
 extension JournalAPI: PinsProviding {
@@ -187,6 +202,18 @@ extension JournalAPI: PinsProviding {
 
     public func lastGoodPins() async -> LastGood<ConvoPinList>? {
         lastGood(.pins) { ConvoPinList.decode($0) }
+    }
+
+    public func keepPins(_ list: ConvoPinList?) async {
+        guard let list else { return forgetLastGood(.pins) }
+        // Numbered by place: a reorder's answer is the order, whatever the
+        // positions say.
+        let rows = list.pins.enumerated().map { index, pin in
+            var pin = pin
+            pin.position = index
+            return pin.wire
+        }
+        rememberLastGood(["pins": rows, "limit": list.limit], as: .pins, since: lastGoodMark(.pins))
     }
 
     public func setPin(_ convoID: String, label: String?, emoji: String?) async throws -> ConvoPinList {
@@ -221,7 +248,6 @@ extension JournalAPI: PinsProviding {
     /// The shared request: 409 and 400 keep their `detail` (the generic
     /// `request` folds every 409 into `.conflict`).
     private func pinsRequest(path: String, method: String = "GET", body: [String: Any]? = nil) async throws -> ConvoPinList {
-        let mark = lastGoodMark(.pins)
         let (data, response) = try await rawRequest(path: path, method: method, body: body)
         let obj = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
         switch response.statusCode {
@@ -229,8 +255,6 @@ extension JournalAPI: PinsProviding {
             guard let obj, let list = ConvoPinList.decode(obj) else {
                 throw JournalAPIError.transport("malformed /pins response")
             }
-            // Every answer is the whole list, a write's included.
-            rememberLastGood(obj, as: .pins, since: mark)
             return list
         case 409:
             if obj?["detail"] as? String == "already_pinned" { throw ConvoPinError.alreadyPinned }
@@ -240,11 +264,6 @@ extension JournalAPI: PinsProviding {
             throw ConvoPinError.invalid(obj?["message"] as? String ?? "")
         case 404 where method != "GET":
             throw ConvoPinError.notFound
-        case 404:
-            // A journal without pins: the list kept from one that had them
-            // goes too.
-            forgetLastGood(.pins)
-            throw Self.error(status: response.statusCode, data: data)
         default:
             throw Self.error(status: response.statusCode, data: data)
         }

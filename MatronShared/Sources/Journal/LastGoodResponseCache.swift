@@ -36,9 +36,9 @@ struct LastGoodMark: Sendable {
 /// a screen that is fetched over HTTP has something to show with no
 /// connection.
 ///
-/// It holds the journal's own JSON, re-read through the same decoder as a
-/// live answer, so a build that reads a field differently reads the copy
-/// the same way. One directory per signed-in account, named by a hash,
+/// It holds the journal's own JSON (pins: the same shape, written by
+/// `keepPins`), re-read through the same decoder as a live answer, so a
+/// build that reads a field differently reads the copy the same way. One directory per signed-in account, named by a hash,
 /// excluded from backups. Sign-out calls `removeAll()` on each live cache
 /// and `removeAllOnDisk()` for anything left by earlier launches.
 public final class LastGoodResponseCache: @unchecked Sendable {
@@ -154,8 +154,7 @@ extension JournalAPI {
     }
 
     /// The list a successful write to `path` changes, if one is kept. Pins
-    /// are not here: every pin write answers the whole new list, which is
-    /// kept in its place.
+    /// are not here: `PinsStore` keeps the list it shows (`keepPins`).
     static func lastGoodKey(changedBy path: String) -> LastGoodKey? {
         if path.hasPrefix("/memories") { return .memories }
         if path.hasPrefix("/routines") { return .routines }

@@ -148,13 +148,26 @@ final class LastGoodResponseCacheTests: XCTestCase {
         XCTAssertEqual(keptRoster?.value.wakeableBoxes, [7])
     }
 
-    /// Every `/pins` answer is the whole list, so a write's answer is the
-    /// copy to keep too.
-    func testAPinWriteKeepsTheListItAnswered() async throws {
-        let api = makeStubbedAPI(status: 200, body: ["pins": [], "limit": 5], cache: makeCache())
-        let answered = try await api.unpin("c1")
+    /// The pins are kept as the screen shows them, every field included.
+    func testKeptPinsReadBackAsTheyWereShown() async {
+        let api = makeStubbedAPI(status: 200, body: [:], cache: makeCache())
+        let successor = ConvoPinSuccessor(convoID: "c9", title: "Next", createdAt: Date(timeIntervalSince1970: 1_700_000_000.123))
+        let shown = ConvoPinList(pins: [
+            ConvoPin(convoID: "c2", label: "Docs", emoji: "📚", position: 0, deviceID: 7, successor: successor),
+            ConvoPin(convoID: "c1", label: "Release", position: 1, missing: true)
+        ], limit: 3)
+        await api.keepPins(shown)
         let kept = await api.lastGoodPins()
-        XCTAssertEqual(kept?.value, answered)
+        XCTAssertEqual(kept?.value, shown)
+    }
+
+    /// The order shown is the order kept, whatever positions the rows carry.
+    func testKeptPinsStayInTheOrderShown() async {
+        let api = makeStubbedAPI(status: 200, body: [:], cache: makeCache())
+        await api.keepPins(ConvoPinList(pins: [ConvoPin(convoID: "c2", label: "Docs", position: 5),
+                                               ConvoPin(convoID: "c1", label: "Release", position: 1)]))
+        let kept = await api.lastGoodPins()
+        XCTAssertEqual(kept?.value.pins.map(\.convoID), ["c2", "c1"])
     }
 
     // MARK: When the kept copy is dropped
@@ -190,7 +203,7 @@ final class LastGoodResponseCacheTests: XCTestCase {
         XCTAssertEqual(JournalAPI.lastGoodKey(changedBy: "/devices/7/revoke"), .devices)
         XCTAssertEqual(JournalAPI.lastGoodKey(changedBy: "/pair/approve"), .devices)
         XCTAssertNil(JournalAPI.lastGoodKey(changedBy: "/pair/preview"), "looking a code up changes nothing")
-        XCTAssertNil(JournalAPI.lastGoodKey(changedBy: "/pins/c1"), "a pin write answers the new list itself")
+        XCTAssertNil(JournalAPI.lastGoodKey(changedBy: "/pins/c1"), "the pins shown are what is kept")
         XCTAssertNil(JournalAPI.lastGoodKey(changedBy: "/items"))
     }
 
@@ -208,14 +221,9 @@ final class LastGoodResponseCacheTests: XCTestCase {
         let kept = await older.lastGoodMemories()
         XCTAssertNil(kept)
 
-        let pins = makeStubbedAPI(status: 200, body: ["pins": [], "limit": 5], cache: cache)
-        _ = try await pins.pins()
-        let olderPins = makeStubbedAPI(status: 404, body: ["error": "not_found"], cache: cache)
-        do {
-            _ = try await olderPins.pins()
-            XCTFail("expected a throw")
-        } catch {}
-        let keptPins = await olderPins.lastGoodPins()
+        await older.keepPins(ConvoPinList(pins: []))
+        await older.keepPins(nil)
+        let keptPins = await older.lastGoodPins()
         XCTAssertNil(keptPins)
     }
 

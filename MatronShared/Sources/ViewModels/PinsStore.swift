@@ -46,6 +46,9 @@ public final class PinsStore {
     private let pacer: RefreshPacer
     private let reader: PacedReader
     private var boxNamesTask: Task<Void, Never>?
+    /// The list still to be kept on this device, and the task keeping it.
+    private var listToKeep: ConvoPinList??
+    private var keepTask: Task<Void, Never>?
 
     public init(api: any PinsProviding,
                 updates: @escaping @Sendable () -> AsyncStream<[ConvoPin]>,
@@ -93,8 +96,8 @@ public final class PinsStore {
 
     public func start() {
         guard updatesTask == nil else { return }
-        // Until the journal answers, show the pins as they were last
-        // fetched. Any newer answer (a live frame, a read) bumps `epoch`
+        // Until the journal answers, show the pins as this device last
+        // showed them. Any newer answer (a live frame, a read) bumps `epoch`
         // and wins.
         let startEpoch = epoch
         let api = self.api
@@ -172,6 +175,7 @@ public final class PinsStore {
             guard epoch == startEpoch else { return }
             isSupported = false
             pins = []
+            keep(nil)
         } catch {
             Self.logger.warning("GET /pins failed: \(error.localizedDescription, privacy: .public)")
             pacer.reset()
@@ -270,11 +274,29 @@ public final class PinsStore {
         epoch += 1
         isSupported = true
         if self.pins != pins { self.pins = pins }
+        keep(ConvoPinList(pins: pins, limit: limit))
     }
 
     private func adopt(_ answer: ConvoPinList) {
         epoch += 1
         limit = answer.limit
         if pins != answer.pins { pins = answer.pins }
+        keep(answer)
+    }
+
+    /// Keeps the list just shown for the next start with no connection.
+    /// Only the journal's own lists reach this, whichever way they came: a
+    /// read, a write's answer or a live frame. One write at a time, so the
+    /// newest list is the one that stays.
+    private func keep(_ list: ConvoPinList?) {
+        listToKeep = .some(list)
+        guard keepTask == nil else { return }
+        keepTask = Task { [api] in
+            while let next = listToKeep {
+                listToKeep = .none
+                await api.keepPins(next)
+            }
+            keepTask = nil
+        }
     }
 }
