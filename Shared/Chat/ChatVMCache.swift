@@ -1,3 +1,4 @@
+import MatronChat
 import MatronModels
 import MatronViewModels
 
