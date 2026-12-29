@@ -71,6 +71,20 @@ public enum JournalAPIError: Error, Equatable, Sendable {
 }
 
 extension JournalAPIError {
+    /// The details of the `.transport`s that are an answer the client
+    /// could not read, as opposed to no answer at all.
+    static let unreadableDetailPrefixes = ["non-JSON", "non-HTTP", "malformed"]
+
+    /// The journal could not be reached at all: no connection, or a
+    /// network with no way out. Not a request that was called off, and not
+    /// an answer that could not be read.
+    public var isUnreachable: Bool {
+        guard case .transport(let detail) = self, !isCancellation else { return false }
+        return !Self.unreadableDetailPrefixes.contains { detail.hasPrefix($0) }
+    }
+}
+
+extension JournalAPIError {
     /// The detail of the `.transport` a called-off request throws.
     static let cancelledDetail = "cancelled"
 
@@ -444,10 +458,21 @@ public actor JournalAPI {
     /// account is locked (HTTP 423 `account_locked`), with what the answer
     /// says about it.
     private let accountLocks: (@Sendable (AccountLock) -> Void)?
+    /// Where the last good answer to a few list requests is kept, for
+    /// showing with no connection. nil keeps nothing.
+    let lastGoodCache: LastGoodResponseCache?
+    /// How many writes have changed each kept list (`forgetLastGood`).
+    var lastGoodChanges: [LastGoodKey: Int] = [:]
+    /// List requests sent so far, and per list the one whose answer was
+    /// kept last (`lastGoodMark`).
+    var lastGoodRequests = 0
+    var lastGoodKept: [LastGoodKey: Int] = [:]
 
     public init(serverURL: URL, urlSession: URLSession = .shared, token: String? = nil,
                 authResponses: (@Sendable (Int) -> Void)? = nil,
-                accountLocks: (@Sendable (AccountLock) -> Void)? = nil) {
+                accountLocks: (@Sendable (AccountLock) -> Void)? = nil,
+                lastGood: LastGoodResponseCache? = nil) {
+        self.lastGoodCache = lastGood
         self.serverURL = serverURL
         self.urlSession = urlSession
         self.token = token
@@ -813,8 +838,19 @@ public actor JournalAPI {
     /// server — callers sort. Pull-based: refresh on screen enter and after
     /// mutations; roster changes are not journal events.
     public func devices() async throws -> [DeviceDTO] {
+        let mark = lastGoodMark(.devices)
         let obj = try await request(path: "/devices")
-        return (obj["devices"] as? [[String: Any]] ?? []).compactMap { d -> DeviceDTO? in
+        rememberLastGood(obj, as: .devices, since: mark)
+        return Self.decodeDevices(obj)
+    }
+
+    /// The device list as it was last fetched, for showing offline.
+    public func lastGoodDevices() -> LastGood<[DeviceDTO]>? {
+        lastGood(.devices) { Self.decodeDevices($0) }
+    }
+
+    static func decodeDevices(_ obj: [String: Any]) -> [DeviceDTO] {
+        (obj["devices"] as? [[String: Any]] ?? []).compactMap { d -> DeviceDTO? in
             guard let id = (d["device_id"] as? NSNumber)?.int64Value else { return nil }
             return DeviceDTO(
                 id: id,
@@ -1249,6 +1285,12 @@ public actor JournalAPI {
                 throw JournalAPIError.transport("non-HTTP response")
             }
             try report(status: http.statusCode, data: data, sentWith: sentToken)
+            // A write that went through changed the list. So did a removal
+            // that answers 404: what it named is already gone.
+            let removedAlready = http.statusCode == 404 && Self.isRemoval(method: method, path: path)
+            if method != "GET", (200..<300).contains(http.statusCode) || removedAlready {
+                forgetLastGood(changedBy: path)
+            }
             return (data, http)
         } catch let error as JournalAPIError {
             throw error

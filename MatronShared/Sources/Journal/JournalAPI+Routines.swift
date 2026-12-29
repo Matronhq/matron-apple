@@ -58,6 +58,8 @@ public enum RoutineRunResult: Equatable, Sendable {
 /// routines"). The app writes with its client token, so no `convo_id`.
 public protocol RoutinesProviding: Sendable {
     func listRoutines() async throws -> [Routine]
+    /// The list as it was last fetched, for showing with no connection.
+    func lastGoodRoutines() async -> LastGood<[Routine]>?
     /// `POST /routines`. Throws `nameTaken` / `tooMany` on 409.
     func createRoutine(name: String, draft: RoutineDraft) async throws -> Routine
     /// `PATCH /routines/:key`.
@@ -68,6 +70,10 @@ public protocol RoutinesProviding: Sendable {
     func deleteRoutine(id: String) async throws
     /// `POST /routines/:key/run` (202).
     func runRoutine(id: String) async throws -> RoutineRunResult
+}
+
+public extension RoutinesProviding {
+    func lastGoodRoutines() async -> LastGood<[Routine]>? { nil }
 }
 
 extension JournalAPI: RoutinesProviding {
@@ -127,7 +133,21 @@ extension JournalAPI: RoutinesProviding {
     private static func routinePath(_ id: String) -> String { "/routines/\(pathSegment(id))" }
 
     public func listRoutines() async throws -> [Routine] {
-        try Self.decodeRoutines(try await routinesRequest(path: "/routines", method: "GET", collection: true))
+        let obj: [String: Any]
+        let mark = lastGoodMark(.routines)
+        do {
+            obj = try await routinesRequest(path: "/routines", method: "GET", collection: true)
+        } catch {
+            if case RoutinesError.unsupported = error { forgetLastGood(.routines, since: mark) }
+            throw error
+        }
+        let routines = try Self.decodeRoutines(obj)
+        rememberLastGood(obj, as: .routines, since: mark)
+        return routines
+    }
+
+    public func lastGoodRoutines() async -> LastGood<[Routine]>? {
+        lastGood(.routines) { try Self.decodeRoutines($0) }
     }
 
     public func createRoutine(name: String, draft: RoutineDraft) async throws -> Routine {

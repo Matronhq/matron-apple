@@ -15,10 +15,14 @@ public struct RoutinesListView: View {
         public var loadError: String?
         /// Routines with a pause or run request in flight.
         public var busyIDs: Set<String>
+        /// "Showing what was loaded … ago": said in place of the refresh
+        /// error while the list on screen is an older copy.
+        public var staleNotice: String?
         public init(routines: [Routine]?, isSupported: Bool, isLoading: Bool, loadError: String? = nil,
-                    busyIDs: Set<String> = []) {
+                    busyIDs: Set<String> = [], staleNotice: String? = nil) {
             self.routines = routines; self.isSupported = isSupported; self.isLoading = isLoading
             self.loadError = loadError; self.busyIDs = busyIDs
+            self.staleNotice = staleNotice
         }
     }
 
@@ -61,7 +65,7 @@ public struct RoutinesListView: View {
                     Text(Self.caption).fixedSize(horizontal: false, vertical: true)
                 }
                 if let loadError = model.loadError {
-                    note("Couldn't refresh: \(loadError)")
+                    note(model.staleNotice.map { "\($0)." } ?? "Couldn't refresh: \(loadError)")
                 }
             } else if let loadError = model.loadError {
                 VStack(alignment: .leading, spacing: 6) {

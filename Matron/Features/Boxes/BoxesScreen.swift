@@ -40,7 +40,10 @@ struct BoxesScreen: View {
                         .foregroundStyle(.matronSecondary)
                         .padding(.horizontal, 4)
                 }
-                if let error = viewModel.errorMessage {
+                if let staleSince = viewModel.staleSince {
+                    Text("\(LastGoodNotice.text(loadedAt: staleSince)).")
+                        .font(.callout).foregroundStyle(.matronSecondary).padding(.horizontal, 4)
+                } else if let error = viewModel.errorMessage {
                     Text(error).font(.callout).foregroundStyle(.red).padding(.horizontal, 4)
                 }
                 if let spare = summary.spare {

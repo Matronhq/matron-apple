@@ -66,6 +66,9 @@ struct MacBoxesPage: View {
                     .accessibilityIdentifier("boxes.view")
                     if showsHistory {
                         MacUsageHistoryView(viewModel: historyViewModel)
+                    } else if let staleSince = viewModel.staleSince {
+                        Text("\(LastGoodNotice.text(loadedAt: staleSince)).")
+                            .font(.callout).foregroundStyle(.matronSecondary)
                     } else if let error = viewModel.errorMessage {
                         Text(error).font(.callout).foregroundStyle(.red)
                     }

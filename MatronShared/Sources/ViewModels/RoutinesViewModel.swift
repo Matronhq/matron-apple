@@ -25,6 +25,14 @@ public final class RoutinesViewModel {
     public private(set) var isLoading = false
     /// The last load's failure. Loads never clear `routines` on failure.
     public private(set) var loadError: String?
+    /// When the list on screen was fetched: now for a live answer, earlier
+    /// for the copy kept from the last good one.
+    public private(set) var loadedAt: Date?
+    /// Set while the list on screen is older than the last attempt to
+    /// refresh it (no connection): when it was fetched.
+    public var staleSince: Date? {
+        loadError != nil && routines != nil ? loadedAt : nil
+    }
     /// The last list action's failure or note (pause, run now), shown once.
     public var actionMessage: String?
     /// Routines with a pause/resume or run request in flight.
@@ -84,10 +92,21 @@ public final class RoutinesViewModel {
         let generation = loadGeneration
         isLoading = true
         defer { if generation == loadGeneration { isLoading = false } }
+        // Nothing on screen yet: show the copy from the last good load
+        // while this one runs (and instead of it, with no connection).
+        if routines == nil, let kept = await api.lastGoodRoutines() {
+            guard generation == loadGeneration else { return }
+            if routines == nil {
+                routines = Self.sorted(kept.value)
+                loadedAt = kept.savedAt
+                if isSupported == nil { isSupported = true }
+            }
+        }
         do {
             let fetched = try await api.listRoutines()
             guard generation == loadGeneration else { return }
             routines = Self.sorted(fetched)
+            loadedAt = Date()
             isSupported = true
             loadError = nil
         } catch RoutinesError.unsupported {

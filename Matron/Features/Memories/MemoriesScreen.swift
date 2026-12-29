@@ -20,7 +20,8 @@ struct MemoriesScreen: View {
                          // Not proven false yet ⇒ supported, like every
                          // other `isSupported` consumer.
                          isSupported: viewModel.isSupported != false,
-                         isLoading: viewModel.isLoading, loadError: viewModel.loadError),
+                         isLoading: viewModel.isLoading, loadError: viewModel.loadError,
+                         staleNotice: viewModel.staleSince.map { LastGoodNotice.text(loadedAt: $0) }),
             onSelect: onOpen,
             onNew: onNew,
             onRefresh: {

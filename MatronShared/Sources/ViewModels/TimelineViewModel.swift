@@ -93,24 +93,29 @@ public final class TimelineViewModel {
 
     /// Loads the weeks list and the current place (the newest week on the first call).
     public func start() async {
-        error = nil
-        guard await loadWeeks() else { return }
-        if place == nil, let first = weeks.first { place = .week(first.week) }
-        await loadCurrent()
+        await load(asked: true)
     }
 
     public func select(_ next: TimelinePlace) async {
         place = next
         error = nil
-        await loadCurrent()
+        await loadCurrent(asked: false)
     }
 
     /// Re-reads the weeks and the place on screen; the lists off screen
-    /// reload on their next visit.
-    public func refresh() async {
+    /// reload on their next visit. `asked` is false for the re-read each
+    /// visit makes: see `isWorthSaying`.
+    public func refresh(asked: Bool = true) async {
         refreshEpoch += 1
         fresh.removeAll()
-        await start()
+        await load(asked: asked)
+    }
+
+    private func load(asked: Bool) async {
+        error = nil
+        guard await loadWeeks(asked: asked) else { return }
+        if place == nil, let first = weeks.first { place = .week(first.week) }
+        await loadCurrent(asked: asked)
     }
 
     /// Reads the went-quiet and open-a-long-time lists and the first page
@@ -259,10 +264,20 @@ public final class TimelineViewModel {
 
     // MARK: - Loading
 
+    /// Whether a failed read of the place on screen is worth an alert.
+    /// Not when it was called off, and not when there is simply no
+    /// connection, nobody asked for the read (it came with the visit) and
+    /// the page already has something on it: it stays as last read.
+    private func isWorthSaying(_ error: Error, asked: Bool) -> Bool {
+        if error.isReadCancellation { return false }
+        guard !asked, (error as? JournalAPIError)?.isUnreachable == true else { return true }
+        return !hasContent(for: place)
+    }
+
     /// Reads the first page of weeks. False when there is nothing to build on
     /// (unsupported journal, a read called off, or a failed read, which
-    /// sets `error`).
-    private func loadWeeks() async -> Bool {
+    /// sets `error` when it is worth saying).
+    private func loadWeeks(asked: Bool) async -> Bool {
         weeksGeneration += 1
         let generation = weeksGeneration
         isReloadingWeeks = true
@@ -278,12 +293,12 @@ public final class TimelineViewModel {
             if generation == weeksGeneration { isSupported = false }
             return false
         } catch {
-            if generation == weeksGeneration, !error.isReadCancellation { self.error = error.localizedDescription }
+            if generation == weeksGeneration, isWorthSaying(error, asked: asked) { self.error = error.localizedDescription }
             return false
         }
     }
 
-    private func loadCurrent() async {
+    private func loadCurrent(asked: Bool) async {
         guard let target = place else { return }
         if case .week = target {} else if fresh.contains(target) { return }
         let epoch = refreshEpoch
@@ -330,7 +345,7 @@ public final class TimelineViewModel {
         } catch {
             if case .week = target, generation != weekGeneration { return }
             // A read that was called off is not a failure.
-            if place == target, !error.isReadCancellation { self.error = error.localizedDescription }
+            if place == target, isWorthSaying(error, asked: asked) { self.error = error.localizedDescription }
         }
     }
 

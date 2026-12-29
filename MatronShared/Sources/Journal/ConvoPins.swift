@@ -78,6 +78,18 @@ public struct ConvoPin: Equatable, Hashable, Identifiable, Sendable {
                         missing: obj["missing"] as? Bool ?? false, successor: successor)
     }
 
+    /// The pin as `decode` reads it.
+    var wire: [String: Any] {
+        var obj: [String: Any] = ["convo_id": convoID, "label": label, "emoji": emoji, "position": position, "missing": missing]
+        if let deviceID { obj["device_id"] = deviceID }
+        if let successor {
+            var next: [String: Any] = ["convo_id": successor.convoID, "title": successor.title]
+            if let createdAt = successor.createdAt { next["created_at"] = Int64((createdAt.timeIntervalSince1970 * 1000).rounded()) }
+            obj["successor"] = next
+        }
+        return obj
+    }
+
     /// A pin array in `position` order, malformed and repeated rows dropped;
     /// `nil` when `raw` is not an array.
     public static func decodeList(_ raw: Any?) -> [ConvoPin]? {
@@ -164,6 +176,10 @@ extension ConvoPinError: LocalizedError {
 /// whole list as stored. A protocol so `PinsStore` tests fake it.
 public protocol PinsProviding: Sendable {
     func pins() async throws -> ConvoPinList
+    /// The list kept by `keepPins`, for showing with no connection.
+    func lastGoodPins() async -> LastGood<ConvoPinList>?
+    /// Keeps the list the user is shown. `nil`: this journal has no pins.
+    func keepPins(_ list: ConvoPinList?) async
     /// Pins `convoID` (a new pin needs `label`; it goes last) or renames it.
     func setPin(_ convoID: String, label: String?, emoji: String?) async throws -> ConvoPinList
     func reorderPins(_ order: [String]) async throws -> ConvoPinList
@@ -174,9 +190,30 @@ public protocol PinsProviding: Sendable {
     func dismissPinSuccessor(_ convoID: String, successorID: String) async throws -> ConvoPinList
 }
 
+public extension PinsProviding {
+    func lastGoodPins() async -> LastGood<ConvoPinList>? { nil }
+    func keepPins(_ list: ConvoPinList?) async {}
+}
+
 extension JournalAPI: PinsProviding {
     public func pins() async throws -> ConvoPinList {
         try await pinsRequest(path: "/pins")
+    }
+
+    public func lastGoodPins() async -> LastGood<ConvoPinList>? {
+        lastGood(.pins) { ConvoPinList.decode($0) }
+    }
+
+    public func keepPins(_ list: ConvoPinList?) async {
+        guard let list else { return forgetLastGood(.pins, since: lastGoodMark(.pins)) }
+        // Numbered by place: a reorder's answer is the order, whatever the
+        // positions say.
+        let rows = list.pins.enumerated().map { index, pin in
+            var pin = pin
+            pin.position = index
+            return pin.wire
+        }
+        rememberLastGood(["pins": rows, "limit": list.limit], as: .pins, since: lastGoodMark(.pins))
     }
 
     public func setPin(_ convoID: String, label: String?, emoji: String?) async throws -> ConvoPinList {
