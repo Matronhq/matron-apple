@@ -102,12 +102,33 @@ final class QuietTimelineTests: XCTestCase {
                      "Nothing needs fixing",
                      "nothing needs alice",
                      "Got it.\nThe disk check ran long.",
-                     "OK",
-                     ""] {
+                     "OK"] {
             XCTAssertFalse(QuietTimeline.isSignOff(text), text)
             let r = reply(text, causes: [TurnCause(kind: "room_message", ref: "room:r@4")])
             XCTAssertEqual(visibleIDs([r]), [r.id], text)
         }
+    }
+
+    func testAnEmptyTextFoldsWhateverStartedItsTurn() {
+        let ask = own("Status?")
+        let empties = [
+            reply("", causes: [TurnCause(kind: "user_message", ref: "c:1")]),
+            reply("  \n\t", causes: [TurnCause(kind: "room_message", ref: "room:r@4")]),
+            reply("", causes: [TurnCause(kind: "routine")]),
+            reply(" "),
+        ]
+        XCTAssertEqual(visibleIDs([ask] + empties), [ask.id, "quiet-fold:\(empties[0].id)"])
+    }
+
+    func testAPictureFileOrBriefingWithNoTextStillShows() {
+        let fired = notice("routine", "nightly sweep")
+        let picture = media(.image(url: nil, caption: nil, sizeBytes: nil, expired: false), causes: [TurnCause(kind: "routine")])
+        let file = media(.file(url: nil, filename: "report.pdf", caption: "", sizeBytes: nil, expired: false, contentType: nil),
+                         causes: [TurnCause(kind: "room_message", ref: "room:r@4")])
+        let briefing = TimelineItem(id: next(), sender: "journal", timestamp: Date(timeIntervalSince1970: 1),
+                                    kind: .text(body: "", formattedHTML: nil), isOwn: false, isBriefing: true)
+        XCTAssertEqual(visibleIDs([fired, picture, file, briefing]),
+                       ["quiet-fold:\(fired.id)", picture.id, file.id, briefing.id])
     }
 
     func testASignOffIsAtMost140Characters() {

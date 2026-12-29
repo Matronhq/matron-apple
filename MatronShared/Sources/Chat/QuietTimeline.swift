@@ -17,7 +17,8 @@ import MatronJournal
 /// 4. any other reply (after a room message, a reminder, a session start,
 ///    a carry-on, a cause the app cannot read): unless the whole of it is
 ///    a sign-off ("Got it.", "Noted, thanks.").
-/// A reply the rule cannot place is shown.
+/// An empty text folds whatever started its turn. A reply the rule cannot
+/// place is shown.
 ///
 /// Pure: `ChatViewModel` asks `plan(_:rooms:)` which rows to hide and what
 /// to show in their place, and keeps reading every item for its own
@@ -161,8 +162,11 @@ public enum QuietTimeline {
             let start = turnStart(of: item, lastInput: lastInput, helperRooms: helperRooms)
             // A tagged answer to the user: an untagged reply after it is
             // part of the same answer.
-            if start == .user { return .show(isUserInput: !item.turnCauses.isEmpty) }
-            guard case .text(let body, _) = item.kind, !item.isBriefing else { return .show(isUserInput: false) }
+            let answersUser = start == .user && !item.turnCauses.isEmpty
+            guard case .text(let body, _) = item.kind, !item.isBriefing else { return .show(isUserInput: answersUser) }
+            // An empty text has nothing in it to lose, whoever it is to.
+            if body.allSatisfy(\.isWhitespace) { return .hide(input: answersUser ? .user : nil) }
+            if start == .user { return .show(isUserInput: answersUser) }
             let shown = start == .scheduled ? hasLinkOrQuestion(body) : !isSignOff(body)
             return shown ? .show(isUserInput: false) : .hide(input: nil)
         case .askUser, .agentChatRequest, .agentSpawnRequest, .personConsentCard, .itemMarker:
