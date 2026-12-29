@@ -822,9 +822,12 @@ public actor JournalSyncEngine {
     }
 
     private func replayQueuedReadsOnce() async {
-        guard let connection = liveConnection else { return }
-        let before = await unreadMarks.queuedReadMarkers()
-        guard !before.isEmpty else { return }
+        guard liveConnection != nil else { return }
+        let all = await unreadMarks.queuedReadMarkers()
+        guard !all.isEmpty else { return }
+        let unproven = await readsStillUnproven(all)
+        let before = all.filter { !unproven.contains($0.key) }
+        guard !before.isEmpty, let connection = liveConnection else { return }
         let read = await unreadMarks.readStarting(Array(before.keys))
         // Read again now that the read is announced: a Mark as Unread made
         // in between took its marker out of the queue, and sending the
@@ -856,6 +859,45 @@ public actor JournalSyncEngine {
             }
         }
         await unreadMarks.readSettled(read)
+    }
+
+    /// The queued reads that can't be sent on this pass. A rebuilt mirror no
+    /// longer knows how far those chats were read elsewhere
+    /// (`JournalStore.unprovenReads`), so the journal's history is asked
+    /// first. Where it can't be, the read stays queued for the next socket.
+    private func readsStillUnproven(_ queued: [String: Int64]) async -> Set<String> {
+        guard var unproven = try? store.unprovenReads() else { return Set(queued.keys) }
+        let epoch = storeEpoch
+        for convoID in unproven.sorted() {
+            if let upTo = queued[convoID] {
+                guard let furthest = await furthestRead(convoID: convoID, after: upTo),
+                      epoch == storeEpoch else { return unproven }
+                if furthest <= upTo, (try? store.setReadPosition(convoID: convoID, upTo: upTo)) == nil { return unproven }
+            }
+            unproven.remove(convoID)
+            guard (try? store.setUnprovenReads(unproven)) != nil else { return unproven.union([convoID]) }
+        }
+        return unproven
+    }
+
+    /// The furthest `read_marker` the journal has for `convoID`, 0 when none
+    /// comes after `upTo`; nil when it could not be asked. More messages
+    /// after `upTo` than `conversationMaxPages` holds count as read further:
+    /// leaving that chat unread is better than bringing read messages back.
+    private func furthestRead(convoID: String, after upTo: Int64) async -> Int64? {
+        var before: Int64?
+        var furthest: Int64 = 0
+        for _ in 0..<Self.conversationMaxPages {
+            guard let page = try? await api.messages(convoID: convoID, beforeSeq: before,
+                                                     limit: Self.conversationPageSize) else { return nil }
+            for event in page where event.type == JournalEventType.readMarker {
+                furthest = max(furthest, (event.payload["up_to_seq"] as? NSNumber)?.int64Value ?? 0)
+            }
+            guard furthest <= upTo, let oldest = page.first, page.count >= Self.conversationPageSize,
+                  oldest.seq > upTo else { return furthest }
+            before = oldest.seq
+        }
+        return .max
     }
 
     /// Returns once the journal has handled what this socket sent so far:
@@ -1681,14 +1723,12 @@ public actor JournalSyncEngine {
         // were never indexed. Its backfill bookkeeping is cleared so it
         // never claims coverage it does not have. Best-effort.
         await resetSearchBackfill()
-        await checkHistoryAfterRebuild(generation: generation, replacedCursor: replacedCursor, snapshot: snapshot.conversations)
+        await confirmSendsAfterRebuild(generation: generation, replacedCursor: replacedCursor)
     }
 
     /// At most this many conversations are checked for delivered sends
     /// after a mirror rebuild: one request each, before the socket comes up.
     static let rebuildConfirmationConvoLimit = 8
-    /// The same for conversations read with no connection.
-    static let rebuildReadCheckConvoLimit = 20
 
     /// A rebuild moves the cursor past the frames that would have confirmed
     /// a send written just before it. The journal dedups the re-send and
@@ -1701,30 +1741,12 @@ public actor JournalSyncEngine {
     /// mirror that was replaced, so paging stops once it reaches that (or
     /// after `conversationMaxPages` pages). Best-effort: a failed fetch
     /// leaves the row to the re-send, as before.
-    ///
-    /// A read made with no connection needs the same look. The new rows say
-    /// "read to the end", which is not a read another device made, so
-    /// `replayQueuedReadsOnce` would take the queued marker for passed and
-    /// drop it. The journal moves its marker back if it is sent an older
-    /// one, so the marker is only owed if no `read_marker` in the
-    /// conversation goes past it. The snapshot's unread count of 0 settles
-    /// that without a fetch. Where the pages run out before the answer is
-    /// known, the marker is dropped: a chat left unread is better than read
-    /// messages coming back.
-    private func checkHistoryAfterRebuild(generation: Int, replacedCursor: Int64, snapshot: [ConvoSummaryDTO]) async {
+    private func confirmSendsAfterRebuild(generation: Int, replacedCursor: Int64) async {
         let owed = ((try? store.outboxPending()) ?? []).filter { $0.attempts > 0 }.map(\.convoID)
         var seen: Set<String> = []
-        let sends = owed.filter { seen.insert($0).inserted }.prefix(Self.rebuildConfirmationConvoLimit)
-        let queuedReads = await unreadMarks.queuedReadMarkers()
-        let unread = queuedReads.isEmpty ? [:] : queuedReads.filter { id, upTo in
-            snapshot.contains { $0.id == id && $0.unreadCount != 0 && $0.lastSeq > upTo }
-        }
-        let reads = unread.sorted { $0.value > $1.value }.prefix(Self.rebuildReadCheckConvoLimit).map(\.key)
+        let convoIDs = owed.filter { seen.insert($0).inserted }.prefix(Self.rebuildConfirmationConvoLimit)
         let epoch = storeEpoch
-        for convoID in sends + reads.filter({ !sends.contains($0) }) {
-            let readUpTo = reads.contains(convoID) ? unread[convoID] : nil
-            let floor = min(sends.contains(convoID) ? replacedCursor : .max, readUpTo ?? .max)
-            var passed = false
+        for convoID in convoIDs {
             var before: Int64?
             for _ in 0..<Self.conversationMaxPages {
                 guard let page = try? await api.messages(convoID: convoID, beforeSeq: before,
@@ -1735,16 +1757,8 @@ public actor JournalSyncEngine {
                 // A page that could not be stored ends this conversation's
                 // check: an older page under it would leave a hole.
                 guard (try? store.insertHistory(page.filter { $0.seq <= head })) != nil else { break }
-                if let readUpTo, !passed {
-                    passed = page.contains {
-                        $0.type == JournalEventType.readMarker
-                            && ($0.payload["up_to_seq"] as? NSNumber)?.int64Value ?? 0 > readUpTo
-                    }
-                }
-                guard let oldest = page.first, page.count >= Self.conversationPageSize, oldest.seq > floor else {
-                    if let readUpTo, !passed { try? store.setReadPosition(convoID: convoID, upTo: readUpTo) }
-                    break
-                }
+                guard let oldest = page.first, page.count >= Self.conversationPageSize,
+                      oldest.seq > replacedCursor else { break }
                 before = oldest.seq
             }
         }

@@ -60,6 +60,55 @@ extension JournalStore {
         }
     }
 
+    /// `meta` key of the queued reads that may be behind another device's (a
+    /// JSON array of conversation ids). A rebuilt mirror gives every row
+    /// "read to the end", which says nothing about how far another device
+    /// had read, and the journal moves its marker back when it is sent an
+    /// older one.
+    static let unprovenReadsKey = "queued_read_markers_unproven"
+
+    /// The queued reads to compare with the journal's history before their
+    /// markers go out.
+    func unprovenReads() throws -> Set<String> {
+        try db.read { db in
+            guard let raw = try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key = ?", arguments: [Self.unprovenReadsKey]),
+                  let ids = try? JSONDecoder().decode([String].self, from: Data(raw.utf8)) else { return [] }
+            return Set(ids)
+        }
+    }
+
+    func setUnprovenReads(_ ids: Set<String>) throws {
+        try metrics.measureWrite("setUnprovenReads", on: db) { db in try Self.setUnprovenReads(db, ids) }
+    }
+
+    private static func setUnprovenReads(_ db: Database, _ ids: Set<String>) throws {
+        guard !ids.isEmpty else {
+            try db.execute(sql: "DELETE FROM meta WHERE key = ?", arguments: [unprovenReadsKey])
+            return
+        }
+        try setMeta(db, key: unprovenReadsKey, value: String(decoding: JSONEncoder().encode(ids.sorted()), as: UTF8.self))
+    }
+
+    /// Notes which queued reads the new mirror can't vouch for, in the
+    /// transaction that builds it. A chat with nothing unread on the
+    /// journal, or nothing newer than the read, needs no look: its row's
+    /// "read to the end" is right.
+    static func noteUnprovenReads(_ db: Database, snapshot: [ConvoSummaryDTO]) throws {
+        guard let raw = try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key = ?", arguments: [queuedReadsKey]),
+              let queued = try? JSONDecoder().decode([String: Int64].self, from: Data(raw.utf8)) else { return }
+        try setUnprovenReads(db, Set(snapshot.filter { summary in
+            queued[summary.id].map { summary.unreadCount != 0 && summary.lastSeq > $0 } ?? false
+        }.map(\.id)))
+    }
+
+    /// Puts `convoID`'s row, "read to the end" since the rebuild, back to
+    /// where this device read. The count is left for the marker's echo.
+    func setReadPosition(convoID: String, upTo: Int64) throws {
+        try metrics.measureWrite("setReadPosition", on: db) { db in
+            try db.execute(sql: "UPDATE conversation SET read_up_to_seq = ? WHERE id = ?", arguments: [upTo, convoID])
+        }
+    }
+
     // MARK: Cursor
 
     /// The marks feed's cursor, or nil when this device has not had marks
@@ -103,15 +152,6 @@ extension JournalStore {
                 changed.append(id)
             }
             return changed
-        }
-    }
-
-    /// Sets how far `convoID` was read, for a row a mirror rebuild made
-    /// anew ("read to the end") once the journal's history has shown the
-    /// real position. The count is left for the marker's echo.
-    func setReadPosition(convoID: String, upTo: Int64) throws {
-        try metrics.measureWrite("setReadPosition", on: db) { db in
-            try db.execute(sql: "UPDATE conversation SET read_up_to_seq = ? WHERE id = ?", arguments: [upTo, convoID])
         }
     }
 
