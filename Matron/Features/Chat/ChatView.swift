@@ -492,7 +492,8 @@ struct ChatView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.red.opacity(0.9))
+                    // Below the floating title, which can't be read over red.
+                    .background(Color.red.opacity(0.9), ignoresSafeAreaEdges: [])
                     .accessibilityLabel("Chat error: \(errorMessage)")
             }
             // In-conversation search (armed by a grouped search-result
