@@ -123,6 +123,13 @@ public final class SearchServiceLive: SearchService, @unchecked Sendable {
         queue.interrupt()
     }
 
+    /// Returns once the access in progress, if any, has ended and its lock
+    /// is gone. Runs no statement, which a suspended database would refuse.
+    /// See `DatabaseSuspensionController` in MatronJournal.
+    public func waitForWriter() {
+        queue.writeWithoutTransaction { _ in }
+    }
+
     public func index(roomID: String, eventID: String, sender: String, timestamp: Date, body: String) async throws {
         try await queue.write { db in
             try self.admit(db)

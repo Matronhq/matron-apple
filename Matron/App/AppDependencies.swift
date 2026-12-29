@@ -57,8 +57,9 @@ final class AppDependencies {
             let live = try SearchServiceLive.open(databaseURL: searchDatabaseURL,
                                                   admission: { protectedData.isAvailable })
             // A database opened after the last suspension post starts
-            // unsuspended; re-assert so it can't carry a lock into one.
-            DatabaseSuspensionController.shared.databaseDidOpen()
+            // unsuspended; re-assert so it can't carry a lock into one. Later
+            // suspensions wait for its writes to end.
+            DatabaseSuspensionController.shared.databaseDidOpen(live, named: "search") { $0.waitForWriter() }
             let service = LockAwareSearchService(
                 base: live,
                 isProtectedDataAvailable: { protectedData.isAvailable },
@@ -364,7 +365,7 @@ final class AppDependencies {
             StoreMetricsReporter.shared.start()
             // Same re-assert as the search open: a store opened while the
             // databases are suspended must not start out holding locks.
-            DatabaseSuspensionController.shared.databaseDidOpen()
+            DatabaseSuspensionController.shared.databaseDidOpen(store, named: "journal") { $0.waitForWriter() }
         }
         // Nested inside the store-open interval: present on the one launch
         // that ran v11, absent on every later one. That contrast is the

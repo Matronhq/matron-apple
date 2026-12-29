@@ -206,12 +206,16 @@ final class MatronAppDelegate: NSObject, UIApplicationDelegate {
         // paces its wakes by what they bring, so reporting news that was
         // not there buys more wakes that will not find any either.
         let run = Self.startCatchUp { outcome in
-            completionHandler(outcome.newData ? .newData : .noData)
+            let result: UIBackgroundFetchResult = outcome.newData ? .newData : .noData
+            // The deadline ends the run off the main thread; UIKit's handler
+            // is still called on it.
+            if Thread.isMainThread {
+                completionHandler(result)
+            } else {
+                DispatchQueue.main.async { completionHandler(result) }
+            }
         }
-        Task {
-            try? await Task.sleep(for: BackgroundCatchUp.silentPushDeadline)
-            run.expire()
-        }
+        BackgroundDeadline.arm(BackgroundCatchUp.silentPushDeadline) { run.expire() }
     }
 
     /// Runs one background catch-up with the databases resumed, and calls
@@ -240,7 +244,12 @@ final class MatronAppDelegate: NSObject, UIApplicationDelegate {
                 done = true
                 return true
             }
-            guard first else { return }
+            guard first else {
+                // The other caller may still be waiting for the writers to
+                // let go; an expiry handler has to wait for them too.
+                activity.end()
+                return
+            }
             // This run's events and catch-up, which the write interval may
             // still be holding back.
             stats.flush()

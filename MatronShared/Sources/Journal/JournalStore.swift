@@ -485,6 +485,11 @@ public final class JournalStore: @unchecked Sendable {
     /// Production code never sets this.
     var afterSummaryRowForTesting: (() -> Void)?
 
+    /// Test seam: runs at the start of every `throwIfSuspended()`, so a test
+    /// can suspend the database at the first check a write makes. Production
+    /// code never sets this.
+    var onSuspensionCheckForTesting: (() -> Void)?
+
     /// Whether file-backed stores observe GRDB's suspension notifications
     /// by default: on iOS only. iOS terminates an app that is suspended
     /// while holding a lock on a file in the shared App Group container
@@ -624,8 +629,16 @@ public final class JournalStore: @unchecked Sendable {
     /// per row and no write. iOS suspended the process inside that loop and
     /// killed it for the lock (`0xdead10cc`, builds 2005 and 2021).
     func throwIfSuspended() throws {
+        onSuspensionCheckForTesting?()
         guard suspended.withLock({ $0 }) else { return }
         throw DatabaseError(resultCode: .SQLITE_ABORT, message: "Database is suspended")
+    }
+
+    /// Returns once the write in progress, if any, has ended and its lock is
+    /// gone. Runs no statement, which a suspended database would refuse.
+    /// See `DatabaseSuspensionController`.
+    public func waitForWriter() {
+        db.writeWithoutTransaction { _ in }
     }
 
     /// Adds `column` to `table` unless it is already there. GRDB records
@@ -1739,6 +1752,7 @@ public final class JournalStore: @unchecked Sendable {
             var applied: [JournalEvent] = []
             applied.reserveCapacity(events.count)
             for event in events {
+                try self.throwIfSuspended()
                 if try self.applyOne(db, event, now: now) { applied.append(event) }
             }
             return applied

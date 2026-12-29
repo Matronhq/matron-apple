@@ -186,6 +186,7 @@ extension JournalStore {
         guard !convoIDs.isEmpty else { return }
         try metrics.measureWrite("noteRead", on: db) { db in
             for id in convoIDs {
+                try self.throwIfSuspended()
                 guard let original = try ConversationRecord.fetchOne(db, key: id) else { continue }
                 var record = original
                 let marker = upTo[id] ?? 0
@@ -232,6 +233,7 @@ extension JournalStore {
             var pending = try Self.readPendingUnreadMarks(db)
             let pendingBefore = pending
             for change in changes {
+                try self.throwIfSuspended()
                 guard let original = try ConversationRecord.fetchOne(db, key: change.convoID) else {
                     if change.markedUnread { pending.insert(change.convoID) } else { pending.remove(change.convoID) }
                     continue

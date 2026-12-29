@@ -64,6 +64,7 @@ extension JournalStore {
         let ms = Int64(now.timeIntervalSince1970 * 1000)
         try metrics.measureWrite("setArchived", on: db) { db in
             for id in convoIDs {
+                try self.throwIfSuspended()
                 try Self.writeArchive(db, convoID: id, archivedAt: archived ? ms : nil, keepingEarlier: true)
             }
         }
@@ -76,6 +77,7 @@ extension JournalStore {
     public func applyArchiveChanges(_ changes: [ArchiveChange], advancingSinceTo at: Int64?) throws {
         try metrics.measureWrite("applyArchiveChanges", on: db) { db in
             for change in changes {
+                try self.throwIfSuspended()
                 try Self.writeArchive(db, convoID: change.convoID, archivedAt: change.archivedAt, keepingEarlier: false)
             }
             if let at { try Self.advanceArchiveSince(db, to: at, creating: false) }
@@ -92,6 +94,7 @@ extension JournalStore {
             var final: [String: Int64?] = [:]
             for change in changes { final.updateValue(change.archivedAt, forKey: change.convoID) }
             for (id, archivedAt) in final.sorted(by: { $0.key < $1.key }) {
+                try self.throwIfSuspended()
                 try Self.writeArchive(db, convoID: id, archivedAt: archivedAt, keepingEarlier: false)
             }
             let local = try String.fetchAll(db, sql: """
