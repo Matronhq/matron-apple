@@ -253,6 +253,17 @@ public final class ComposerViewModel {
                            for: .conversation(roomID), epoch: unsentEpoch)
     }
 
+    /// Saves what is being sent beside the box, which is cleared at the tap,
+    /// until `endSaved` (`UnsentReplyStore.beginSend`).
+    private func beginSaved(_ id: String, text: String, attachments: [StagedAttachment]) {
+        unsentReplies?.beginSend(id, UnsentReply(text: text, attachments: attachments),
+                                 for: .conversation(roomID), epoch: unsentEpoch)
+    }
+
+    private func endSaved(_ id: String) {
+        unsentReplies?.endSend(id, for: .conversation(roomID), epoch: unsentEpoch)
+    }
+
     /// Whether the slash palette should be visible. True when the input is
     /// a single token that starts with `/` or `!`, or when the palette is
     /// pinned open via the Mac shortcut.
@@ -531,13 +542,19 @@ public final class ComposerViewModel {
         // message sent, but the text stayed sitting in the composer (iOS —
         // rare, because it needs a slow enough send).
         let pending = input
+        // Kept on disk until the queue has it or it is back in the box: if
+        // the app stops in between, the next launch puts it back.
+        let queues = !attachments.isEmpty && timeline.queuesMedia
+        let sendID = UUID().uuidString
+        if queues { beginSaved(sendID, text: pending, attachments: attachments) }
+        defer { if queues { endSaved(sendID) } }
         clearComposerAfterSend()
         onSend?()
 
         do {
             if attachments.isEmpty {
                 try await timeline.sendText(outgoing)
-            } else if timeline.queuesMedia {
+            } else if queues {
                 try await queueAttachments(attachments, caption: outgoing)
             } else {
                 try await sendAttachments(attachments, caption: outgoing)
@@ -957,6 +974,9 @@ public final class ComposerViewModel {
         let pending = input
         sendsInFlight += 1
         defer { sendsInFlight -= 1 }
+        let sendID = UUID().uuidString
+        beginSaved(sendID, text: pending, attachments: tray)
+        defer { endSaved(sendID) }
         clearComposerAfterSend()
         onSend?()
         let note = QueuedMediaAttachment(fileURL: url, type: "file", name: Self.voiceNoteFilename,

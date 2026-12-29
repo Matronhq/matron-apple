@@ -55,6 +55,16 @@ public struct MediaOutboxRecord: Codable, FetchableRecord, PersistableRecord, Eq
 
     public var fileURL: URL { MediaOutboxFiles.url(for: file) }
 
+    /// Which message a row belongs to. Every message queued in a
+    /// conversation has a stamp of its own (`JournalStore.queueStamp`), so
+    /// rows that share one were queued together. The batch tag does not say
+    /// this: an attachment can carry one from an earlier send.
+    public struct Message: Hashable, Sendable {
+        let convoID: String
+        let createdAt: Int64
+    }
+    public var message: Message { Message(convoID: convoID, createdAt: createdAt) }
+
     /// A recording the app made, as opposed to an audio file the user
     /// picked: the same test the timeline applies to a delivered row.
     public var isVoiceNote: Bool {
@@ -228,8 +238,35 @@ extension JournalStore {
         request.order(Column("created_at").asc, Column("position").asc, Column("local_id").asc)
     }
 
-    /// Enqueues the attachments of one message, in one transaction.
-    /// Idempotent on `localID`.
+    /// The time to give the next message queued in `convoID`: `now`, or
+    /// just after the last one still queued there. Text and attachments
+    /// share it, so they go out in the order they were queued also within
+    /// one millisecond and when the clock has been set back, and no two
+    /// messages of a conversation have the same one.
+    static func queueStamp(_ db: Database, convoID: String, now: Date) throws -> Int64 {
+        let nowMs = Int64(now.timeIntervalSince1970 * 1000)
+        let last = try Int64.fetchOne(db, sql: """
+            SELECT MAX(created_at) FROM (
+                SELECT created_at FROM outbox WHERE convo_id = ?
+                UNION ALL SELECT created_at FROM media_outbox WHERE convo_id = ?)
+            """, arguments: [convoID, convoID])
+        return max(nowMs, last.map { $0 + 1 } ?? nowMs)
+    }
+
+    /// Enqueues the attachments of one message, in one transaction, under
+    /// one `queueStamp` in place of the `createdAt` they come with.
+    public func mediaOutboxEnqueue(_ message: [MediaOutboxRecord], now: Date) throws {
+        guard let convoID = message.first?.convoID else { return }
+        try metrics.measureWrite("mediaOutboxEnqueue", on: db) { db in
+            let createdAt = try Self.queueStamp(db, convoID: convoID, now: now)
+            for var row in message {
+                row.createdAt = createdAt
+                try row.insert(db, onConflict: .ignore)
+            }
+        }
+    }
+
+    /// Stores rows as they are. Idempotent on `localID`.
     public func mediaOutboxInsert(_ rows: [MediaOutboxRecord]) throws {
         try metrics.measureWrite("mediaOutboxInsert", on: db) { db in
             for row in rows { try row.insert(db, onConflict: .ignore) }
@@ -265,11 +302,12 @@ extension JournalStore {
         }
     }
 
-    /// Matches a row and the rows queued with it as one message (the same
-    /// batch). Attachments sent together fail, retry and are discarded
-    /// together, so a message is never split. Binds the local id twice.
+    /// Matches a row and the rows queued with it as one message
+    /// (`MediaOutboxRecord.message`). Attachments sent together fail, retry
+    /// and are discarded together, so a message is never split. Binds the
+    /// local id.
     static let mediaOutboxSameMessage =
-        "(local_id = ? OR batch_id = (SELECT batch_id FROM media_outbox WHERE local_id = ?))"
+        "(convo_id, created_at) = (SELECT convo_id, created_at FROM media_outbox WHERE local_id = ?)"
 
     /// The local ids of the row and the rows queued with it as one message,
     /// in send order. Empty when there is no such row.
@@ -277,14 +315,14 @@ extension JournalStore {
         try db.read { db in
             try String.fetchAll(
                 db, sql: "SELECT local_id FROM media_outbox WHERE \(Self.mediaOutboxSameMessage) ORDER BY position, local_id",
-                arguments: [localID, localID])
+                arguments: [localID])
         }
     }
 
     public func mediaOutboxMarkFailed(localID: String, error: String?) throws {
         try metrics.measureWrite("mediaOutboxMarkFailed", on: db) { db in
             try db.execute(sql: "UPDATE media_outbox SET state = 'failed', last_error = ? WHERE \(Self.mediaOutboxSameMessage)",
-                           arguments: [error, localID, localID])
+                           arguments: [error, localID])
         }
     }
 
@@ -293,18 +331,18 @@ extension JournalStore {
     public func mediaOutboxRequeue(localID: String) throws {
         try metrics.measureWrite("mediaOutboxRequeue", on: db) { db in
             try db.execute(sql: "UPDATE media_outbox SET state = 'queued', last_error = NULL WHERE \(Self.mediaOutboxSameMessage)",
-                           arguments: [localID, localID])
+                           arguments: [localID])
         }
     }
 
     /// Removes a row and its file (the user discarded the send).
     public func mediaOutboxDelete(localID: String) throws {
         try metrics.measureWrite("mediaOutboxDelete", on: db) { db in
-            // Read before the delete: the match looks the row's batch up.
+            // Read before the delete: the match looks the row up.
             let files = try String.fetchAll(db, sql: "SELECT file FROM media_outbox WHERE \(Self.mediaOutboxSameMessage)",
-                                            arguments: [localID, localID])
+                                            arguments: [localID])
             let ids = try String.fetchAll(db, sql: "SELECT local_id FROM media_outbox WHERE \(Self.mediaOutboxSameMessage)",
-                                          arguments: [localID, localID])
+                                          arguments: [localID])
             for id in ids {
                 try db.execute(sql: "DELETE FROM media_outbox WHERE local_id = ?", arguments: [id])
             }

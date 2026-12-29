@@ -2751,13 +2751,14 @@ public final class JournalStore: @unchecked Sendable {
 
     // MARK: Outbox
 
-    /// Enqueues one unsent text message. Idempotent on `localID` so a retry
+    /// Enqueues one unsent text message, after anything already queued in
+    /// its conversation (`queueStamp`). Idempotent on `localID` so a retry
     /// racing the original insert can't duplicate the row.
     public func outboxInsert(localID: String, convoID: String, body: String, now: Date = Date()) throws {
         try metrics.measureWrite("outboxInsert", on: db) { db in
             try OutboxRecord(
                 localID: localID, convoID: convoID, body: body,
-                createdAt: Int64(now.timeIntervalSince1970 * 1000),
+                createdAt: Self.queueStamp(db, convoID: convoID, now: now),
                 state: .queued, attempts: 0, lastError: nil
             ).insert(db, onConflict: .ignore)
         }

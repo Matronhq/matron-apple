@@ -276,6 +276,12 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
             events = olderEvents + tailEvents
         }
 
+        /// `mappedItems` with the events they were mapped from. One call, so
+        /// a row that lands between two can't be in one and not the other.
+        func mapped(ownSender: String, serverURL: URL) -> (events: [JournalEvent], items: [TimelineItem]) {
+            (events, mappedItems(ownSender: ownSender, serverURL: serverURL))
+        }
+
         /// Maps the cached events through `JournalTimelineMapper`, reusing
         /// memoized results. Runs on this actor so a long conversation's
         /// first full map stays off the main actor.
@@ -619,10 +625,7 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
             heldSends.removeValue(forKey: localID)
             // Attachments sent together are discarded together.
             if let row = mediaRows.first(where: { $0.localID == localID }) {
-                discardedMediaIDs.insert(localID)
-                if let batchID = row.batchID {
-                    discardedMediaIDs.formUnion(mediaRows.filter { $0.batchID == batchID }.map(\.localID))
-                }
+                discardedMediaIDs.formUnion(mediaRows.filter { $0.message == row.message }.map(\.localID))
             }
             heldMedia.removeValue(forKey: localID)
         }
@@ -723,7 +726,7 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
                 let events = await overlay.events
                 await overlay.reconcile(with: events, ownSender: ownSender,
                                         isFromAnotherDevice: { store.isOwnRowFromAnotherDevice(seq: $0) })
-                var items = await overlay.mappedItems(ownSender: ownSender, serverURL: serverURL)
+                var (shown, items) = await overlay.mapped(ownSender: ownSender, serverURL: serverURL)
                 let lastTS = items.last?.timestamp ?? Date()
                 for (ref, entry) in await overlay.streaming.sorted(by: { $0.key < $1.key }) {
                     items.append(JournalTimelineMapper.streamingItem(messageRef: ref, text: entry.text, convoTS: max(lastTS, entry.updated)))
@@ -742,7 +745,7 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
                 // has nothing to compare.
                 let pendingMedia: [MediaOutboxRecord] = await overlay.hasPendingMedia
                     ? await overlay.visibleMedia(
-                        deliveredBlobRefs: Self.ownBlobRefs(in: events, ownSender: ownSender))
+                        deliveredBlobRefs: Self.ownBlobRefs(in: shown, ownSender: ownSender))
                     : []
                 var pendingRows: [(created: Date, order: Int, item: TimelineItem)] = []
                 for row in await overlay.visibleSends {

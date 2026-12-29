@@ -112,7 +112,10 @@ final class FakeTimelineService: TimelineService, @unchecked Sendable {
     var queuedMedia: [(attachments: [QueuedMediaAttachment], caption: String?)] = []
     /// When set, the next `queueMedia` throws it (a full disk).
     var nextQueueError: Error?
+    /// Runs as `queueMedia` is called, before anything is stored.
+    var onQueueMedia: (@MainActor () -> Void)?
     func queueMedia(_ attachments: [QueuedMediaAttachment], caption: String?) async throws {
+        await onQueueMedia?()
         if let err = nextQueueError { nextQueueError = nil; throw err }
         queuedMedia.append((attachments, caption))
     }
@@ -623,6 +626,34 @@ final class ComposerViewModelTests: XCTestCase {
         XCTAssertTrue(FileManager.default.fileExists(atPath: staged.url.path))
         XCTAssertTrue(fake.queuedMedia.isEmpty)
         XCTAssertTrue(fake.sentImages.isEmpty)
+    }
+
+    /// The box clears at the tap, a moment before the queue has the message.
+    /// If the app dies in that moment, the next launch has it all back.
+    @MainActor
+    func test_send_withAQueue_whenTheAppDiesBeforeItIsStored_comesBackAtTheNextLaunch() async throws {
+        let directory = FileManager.default.temporaryDirectory.appendingPathComponent("unsent-\(UUID())")
+        addTeardownBlock { try? FileManager.default.removeItem(at: directory) }
+        let fake = FakeTimelineService()
+        fake.queuesMedia = true
+        let place = UnsentReplyStore.Place.conversation("!test:s")
+        // What a launch at that moment would find.
+        var found: [UnsentReply] = []
+        fake.onQueueMedia = { found.append(UnsentReplyStore(directory: directory).reply(for: place)) }
+        let vm = ComposerViewModel(roomID: "!test:s", timeline: fake, commands: [],
+                                   unsentReplies: UnsentReplyStore(directory: directory))
+
+        vm.input = "with the button"
+        await vm.attachFiles([try makeTempFile(named: "pic.png")])
+        await vm.send()
+        vm.input = "with a note"
+        await vm.attachFiles([try makeTempFile(named: "notes.txt")])
+        _ = await vm.sendVoiceNote(url: try makeRecording(), duration: 1)
+
+        XCTAssertEqual(found.map(\.text), ["with the button", "with a note"])
+        XCTAssertEqual(found.map { $0.attachments.map(\.filename) }, [["pic.png"], ["notes.txt"]])
+        XCTAssertEqual(fake.queuedMedia.count, 2)
+        XCTAssertTrue(UnsentReplyStore(directory: directory).reply(for: place).isEmpty, "queued: nothing to put back")
     }
 
     /// Text with nothing attached is not an attachment: it goes the way it
