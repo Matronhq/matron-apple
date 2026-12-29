@@ -617,7 +617,13 @@ public final class JournalTimelineService: TimelineService, @unchecked Sendable 
         func discard(localID: String) {
             discardedSendIDs.insert(localID)
             heldSends.removeValue(forKey: localID)
-            if mediaRows.contains(where: { $0.localID == localID }) { discardedMediaIDs.insert(localID) }
+            // Attachments sent together are discarded together.
+            if let row = mediaRows.first(where: { $0.localID == localID }) {
+                discardedMediaIDs.insert(localID)
+                if let batchID = row.batchID {
+                    discardedMediaIDs.formUnion(mediaRows.filter { $0.batchID == batchID }.map(\.localID))
+                }
+            }
             heldMedia.removeValue(forKey: localID)
         }
 

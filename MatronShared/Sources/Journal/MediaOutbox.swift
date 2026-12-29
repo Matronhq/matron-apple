@@ -266,6 +266,16 @@ extension JournalStore {
     static let mediaOutboxSameMessage =
         "(local_id = ? OR batch_id = (SELECT batch_id FROM media_outbox WHERE local_id = ?))"
 
+    /// The local ids of the row and the rows queued with it as one message,
+    /// in send order. Empty when there is no such row.
+    public func mediaOutboxMessageIDs(localID: String) throws -> [String] {
+        try db.read { db in
+            try String.fetchAll(
+                db, sql: "SELECT local_id FROM media_outbox WHERE \(Self.mediaOutboxSameMessage) ORDER BY position, local_id",
+                arguments: [localID, localID])
+        }
+    }
+
     public func mediaOutboxMarkFailed(localID: String, error: String?) throws {
         try metrics.measureWrite("mediaOutboxMarkFailed", on: db) { db in
             try db.execute(sql: "UPDATE media_outbox SET state = 'failed', last_error = ? WHERE \(Self.mediaOutboxSameMessage)",
