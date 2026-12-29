@@ -1530,7 +1530,9 @@ public final class JournalStore: @unchecked Sendable {
     ///
     /// Clears what `wipe()` clears of the journal mirror (events,
     /// conversations, summary entries, the cursor and every other `meta`
-    /// row but the unmarks still owed). The outboxes stay, as with
+    /// row but the unmarks still owed, and the reads and archive choices
+    /// made with no connection that are still to be sent, which `wipe()`
+    /// drops). The outboxes stay, as with
     /// `wipe()`. The tracker and mission caches stay too: they are not
     /// part of the snapshot, and their own list reads refill them. Their
     /// watermarks live in `meta` and go, so the next read of each is a
@@ -1540,13 +1542,15 @@ public final class JournalStore: @unchecked Sendable {
             // One reset for the change feed: every subscriber drops its
             // rows and reloads once the transaction commits.
             self.changeFeed.markReset(.all)
-            try db.execute(sql: "DELETE FROM event; DELETE FROM conversation; DELETE FROM meta WHERE key NOT IN (?, ?); DELETE FROM summary_entry;",
-                           arguments: [Self.unmarkRetriesKey, Self.unmarkRetryEchoesKey])
+            try db.execute(sql: "DELETE FROM event; DELETE FROM conversation; DELETE FROM meta WHERE key NOT IN (?, ?, ?, ?); DELETE FROM summary_entry;",
+                           arguments: [Self.unmarkRetriesKey, Self.unmarkRetryEchoesKey,
+                                       Self.queuedReadsKey, Self.archivePendingWritesKey])
             var stored: [String: ConversationRecord] = [:]
             for c in convos {
                 try self.throwIfSuspended()
                 stored[c.id] = try Self.upsertSummary(db, c, original: stored[c.id], resetLocalState: true)
             }
+            try Self.noteUnprovenReads(db, snapshot: convos)
             try Self.setCursor(db, headSeq)
         }
     }
@@ -2747,13 +2751,14 @@ public final class JournalStore: @unchecked Sendable {
 
     // MARK: Outbox
 
-    /// Enqueues one unsent text message. Idempotent on `localID` so a retry
+    /// Enqueues one unsent text message, after anything already queued in
+    /// its conversation (`queueStamp`). Idempotent on `localID` so a retry
     /// racing the original insert can't duplicate the row.
     public func outboxInsert(localID: String, convoID: String, body: String, now: Date = Date()) throws {
         try metrics.measureWrite("outboxInsert", on: db) { db in
             try OutboxRecord(
                 localID: localID, convoID: convoID, body: body,
-                createdAt: Int64(now.timeIntervalSince1970 * 1000),
+                createdAt: Self.queueStamp(db, convoID: convoID, now: now),
                 state: .queued, attempts: 0, lastError: nil
             ).insert(db, onConflict: .ignore)
         }

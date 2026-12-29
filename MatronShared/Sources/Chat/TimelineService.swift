@@ -147,6 +147,10 @@ public protocol TimelineService: Sendable {
     /// (which the staleness sweep can clear mid-turn); drives the floating
     /// stop button.
     func sessionState() -> AsyncStream<String>
+
+    /// The connection to the journal, as it changes. `ChatViewModel` uses
+    /// it to load again what failed to load while there was no connection.
+    func connectionStates() -> AsyncStream<SyncConnectionState>
 }
 
 public extension TimelineService {
@@ -171,6 +175,11 @@ public extension TimelineService {
     /// Default: no session-state source, same immediately-finished shape
     /// as `sessionStatus()`.
     func sessionState() -> AsyncStream<String> {
+        AsyncStream { $0.finish() }
+    }
+
+    /// Default: no connection to report, same immediately-finished shape.
+    func connectionStates() -> AsyncStream<SyncConnectionState> {
         AsyncStream { $0.finish() }
     }
 

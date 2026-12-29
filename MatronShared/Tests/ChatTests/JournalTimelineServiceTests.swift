@@ -927,6 +927,48 @@ final class JournalTimelineServiceTests: XCTestCase {
         XCTAssertEqual(seqs, [1])
     }
 
+    /// Opening a chat with no connection reads it at once, and keeps the
+    /// marker to send when the connection is back.
+    func testMarkAsReadOfflineReadsNowAndKeepsTheMarker() async throws {
+        let store = try makeStore()
+        try store.refreshSummaries([ConvoSummaryDTO(id: "c1", title: "", sessionState: "running", lastSeq: 3,
+                                                    snippet: "", createdAt: 0, unreadCount: 2)], adoptUnread: true)
+        XCTAssertEqual(try store.conversation(id: "c1")?.displayUnreadCount, 2)
+        let api = JournalAPI(serverURL: URL(string: "https://x")!)
+        // Never begun: no socket, as when offline.
+        let engine = makeEngine(store: store, connector: FakeJournalConnector([]), api: api)
+        let service = JournalTimelineService(convoID: "c1", store: store, engine: engine, api: api, session: makeSession())
+
+        try await service.markAsRead()
+
+        XCTAssertEqual(try store.conversation(id: "c1")?.displayUnreadCount, 0)
+        XCTAssertEqual(try store.queuedReads(), ["c1": 3])
+    }
+
+    /// The socket dies under the write: the same as no connection, since
+    /// nothing marks an open chat read a second time.
+    func testMarkAsReadOnASocketThatDiesKeepsTheMarker() async throws {
+        let store = try makeStore()
+        for seq in 1...3 {
+            try store.applyJournal(JournalEvent(
+                seq: Int64(seq), convoID: "c1", ts: Date(), sender: "agent:a", type: "text",
+                payloadData: Data(#"{"body":"a"}"#.utf8)))
+        }
+        let socket = FakeJournalSocket()
+        socket.serve(helloOK(3))
+        let api = JournalAPI(serverURL: URL(string: "https://x")!)
+        let engine = makeEngine(store: store, connector: FakeJournalConnector([socket]), api: api)
+        let service = JournalTimelineService(convoID: "c1", store: store, engine: engine, api: api, session: makeSession())
+        await engine.beginSync()
+        try await engine.waitUntilReady()
+        socket.failsWrites = true
+
+        try await service.markAsRead()
+
+        XCTAssertEqual(try store.queuedReads(), ["c1": 3])
+        await engine.endSync()
+    }
+
     // MARK: (f) an offline sendText queues durably instead of throwing —
     // the echo renders as .queued and the composer keeps nothing back.
 
@@ -1910,10 +1952,18 @@ private final class FakeJournalSocket: WebSocketConnection, @unchecked Sendable 
         }
     }
 
+    /// Set: every write fails as on a socket that has just died, while
+    /// the engine still holds it as its live connection.
+    var failsWrites: Bool {
+        get { lock.withLock { _failsWrites } }
+        set { lock.withLock { _failsWrites = newValue } }
+    }
+    private var _failsWrites = false
+
     func sendText(_ text: String) async throws {
         lock.lock()
         defer { lock.unlock() }
-        if closed { throw JournalConnectionError.socketClosed }
+        if closed || _failsWrites { throw JournalConnectionError.socketClosed }
         _sent.append(text)
     }
 

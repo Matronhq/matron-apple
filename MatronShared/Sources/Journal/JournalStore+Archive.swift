@@ -26,6 +26,11 @@ extension JournalStore {
     /// attached, is picked up by a later pass.
     static let archiveSearchPurgeKey = "archive_search_purge_pending"
 
+    /// `meta` key of the user's Archive and Unarchive choices that have not
+    /// reached the journal yet (a JSON object, conversation id to state),
+    /// so a choice made with no connection is still sent after a relaunch.
+    static let archivePendingWritesKey = "archive_pending_writes"
+
     // MARK: Cursor
 
     /// The archive feed's cursor, or nil when this device has not synced
@@ -110,6 +115,31 @@ extension JournalStore {
             record.historyPurgedAt = nil
         }
         try record.updateChanges(db, from: original)
+    }
+
+    // MARK: Choices still to send
+
+    /// The user's choices that have not reached the journal yet.
+    public func pendingArchiveWrites() throws -> [String: Bool] {
+        try db.read { db in
+            guard let raw = try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key = ?",
+                                                arguments: [Self.archivePendingWritesKey]),
+                  let writes = try? JSONDecoder().decode([String: Bool].self, from: Data(raw.utf8)) else { return [:] }
+            return writes
+        }
+    }
+
+    public func setPendingArchiveWrites(_ writes: [String: Bool]) throws {
+        try metrics.measureWrite("setPendingArchiveWrites", on: db) { db in
+            if writes.isEmpty {
+                try db.execute(sql: "DELETE FROM meta WHERE key = ?", arguments: [Self.archivePendingWritesKey])
+                return
+            }
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = [.sortedKeys]
+            let data = try encoder.encode(writes)
+            try Self.setMeta(db, key: Self.archivePendingWritesKey, value: String(decoding: data, as: UTF8.self))
+        }
     }
 
     // MARK: Reads

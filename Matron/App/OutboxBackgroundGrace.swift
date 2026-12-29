@@ -6,7 +6,13 @@ import MatronJournal
 /// background task open so the engine's flush (and, if the network just
 /// came back, its reconnect) gets a real grace window instead of the
 /// process suspending mid-send. Bounded well inside the ~30s the system
-/// grants; ends early the moment the outbox drains.
+/// grants; ends early the moment every queue drains.
+///
+/// It watches every queue (`QueuedSends`): the chat outbox and the item
+/// outbox. What is still waiting when the hold ends is left to a
+/// background task (`MatronAppDelegate.scheduleQueuedSend`), and the user
+/// is told once (`QueuedSendsNotice`). With no connection at all both
+/// happen at the start of the hold, since iOS may cut it short.
 ///
 /// The hold is also a `DatabaseSuspensionController` activity: the flush and
 /// its delivery confirmations write the journal, so the databases stay
@@ -19,8 +25,9 @@ enum OutboxBackgroundGrace {
     /// Must run BEFORE the caller reports the background transition to
     /// `DatabaseSuspensionController`, so the activity is already claimed
     /// when the controller decides whether to suspend.
-    static func holdIfNeeded(engine: JournalSyncEngine?) {
-        guard let engine else { return }
+    static func holdIfNeeded(engine: JournalSyncEngine?, queued: QueuedSends?,
+                             notice: QueuedSendsNotice = .shared) {
+        guard let engine, let queued else { return }
         // One mutable box per hold so the expiration handler and the
         // normal end can't double-end the task.
         final class Token {
@@ -46,15 +53,53 @@ enum OutboxBackgroundGrace {
             MainActor.assumeIsolated { token.end() }
         }
         guard token.id != .invalid else {
+            // No hold to be had, so nothing may keep the databases resumed:
+            // let go first. What the engine still holds queued gets its
+            // background task and its notice all the same (the count may
+            // read as unknown once the databases are suspended).
             token.end()
+            Task {
+                let queue = await queued.snapshot()
+                if queue.pending {
+                    let offline = await engine.isWaitingForNetwork
+                    await leftWaiting(queue, offline: offline, notice: notice)
+                }
+            }
             return
         }
         Task {
+            var queue = await queued.snapshot()
+            // Asked for now, not when the hold ends: iOS may cut the hold
+            // short, and what is still queued then must already have its
+            // turn booked. Taken back below if everything goes out.
+            if queue.pending { MatronAppDelegate.scheduleQueuedSend() }
+            if queue.pending, await engine.isWaitingForNetwork {
+                await leftWaiting(queue, offline: true, notice: notice)
+            }
             let deadline = Date().addingTimeInterval(maxHold)
-            while Date() < deadline, await engine.hasPendingOutbox {
+            while Date() < deadline, queue.pending {
                 try? await Task.sleep(for: .seconds(1))
+                queue = await queued.snapshot()
+            }
+            if queue.pending {
+                let offline = await engine.isWaitingForNetwork
+                await leftWaiting(queue, offline: offline, notice: notice)
+            } else {
+                // Everything went out: nothing to tell, a notice put up at
+                // the start of the hold comes down, and the background task
+                // has nothing left to do.
+                MatronAppDelegate.cancelQueuedSend()
+                notice.clear()
             }
             token.end()
         }
+    }
+
+    /// Sends are still queued and the hold cannot get them out: ask iOS for
+    /// time once there is a network, and say so once.
+    private static func leftWaiting(_ queue: QueuedSends.Snapshot, offline: Bool,
+                                    notice: QueuedSendsNotice) async {
+        MatronAppDelegate.scheduleQueuedSend()
+        await notice.update(queue, stuck: true, offline: offline)
     }
 }

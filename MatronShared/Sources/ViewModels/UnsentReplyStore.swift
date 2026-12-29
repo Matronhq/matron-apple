@@ -94,11 +94,13 @@ public final class UnsentReplyStore {
     }
 
     /// Replaces `place`'s box. An empty box with nothing sending deletes
-    /// the file.
-    public func save(_ reply: UnsentReply, for place: Place, epoch: Int) {
+    /// the file. `ending` names a send that is back in this box: it is
+    /// forgotten in the same write (`endSend`).
+    public func save(_ reply: UnsentReply, for place: Place, epoch: Int, ending id: String? = nil) {
         guard epoch == self.epoch else { return }
         var record = record(for: place)
         record.box = reply
+        if let id { record.sending[id] = nil }
         write(record, for: place)
     }
 
@@ -139,19 +141,23 @@ public final class UnsentReplyStore {
     /// A reply whose sender has gone (its page closed while it was
     /// uploading): handed to the box showing `place` if there is one, or
     /// put at the front of the saved box, its text after anything typed
-    /// there.
-    public func giveBack(_ reply: UnsentReply, to place: Place, epoch: Int) {
+    /// there. `ending` names the recorded send it was, forgotten in the
+    /// same write (`endSend`).
+    public func giveBack(_ reply: UnsentReply, to place: Place, epoch: Int, ending id: String? = nil) {
         guard epoch == self.epoch else {
             // From an account that has signed out: its files go too.
             reply.attachments.forEach { $0.deleteStagedCopy() }
             return
         }
         guard !reply.isEmpty else { return }
+        var record = record(for: place)
+        if let id { record.sending[id] = nil }
         if let box = box(for: place) {
+            // Goes out with the save the box makes.
+            cache[place] = record
             box.takeBack(reply)
             return
         }
-        var record = record(for: place)
         record.box = Self.merge(reply, into: record.box)
         write(record, for: place)
     }

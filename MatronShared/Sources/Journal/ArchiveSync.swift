@@ -85,6 +85,14 @@ extension JournalAPI: ArchiveWriting {
 /// each conversation, so the journal ends where the user did. A refused
 /// write puts the row back, but only while it is still the user's latest
 /// choice.
+///
+/// A write that could not reach the journal (no connection, or a journal
+/// that did not answer) is not a refusal: the row stays as the user left
+/// it and the choice is kept, in the store, so it also survives a relaunch.
+/// It goes out again on the next `hello_ok` and, while the socket stays up,
+/// after a wait. Only the latest choice for a conversation is kept, so the
+/// last one made wins, and the journal's own changes for that conversation
+/// wait behind it.
 public actor ArchiveSync {
     /// The journal takes at most this many ids per `POST /archive`.
     public static let batchLimit = 500
@@ -92,13 +100,20 @@ public actor ArchiveSync {
     private let store: JournalStore
     private let writer: any ArchiveWriting
     private let now: @Sendable () -> Date
+    /// The first wait before a write that did not reach the journal is
+    /// sent again without a new `hello_ok`; it doubles while it keeps
+    /// failing.
+    private let retryDelay: Duration
+    private var nextRetryDelay: Duration
+    private var retryTask: Task<Void, Never>?
+    private static let maxRetryDelay: Duration = .seconds(300)
     /// Whether this journal syncs the archive: learnt from each `hello_ok`,
     /// and assumed from a stored cursor until the first one, so an Archive
     /// tapped before the socket is up still reaches a journal this device
     /// has synced with.
     public private(set) var syncsWithJournal: Bool
     /// The state the user last chose for each conversation whose write has
-    /// not landed yet.
+    /// not landed yet. Mirrored in the store (`pendingArchiveWrites`).
     private var wanted: [String: Bool] = [:]
     /// The first sync's carry-over still to send: the ids archived only on
     /// this device, and the cursor to store once they are on the journal.
@@ -108,11 +123,16 @@ public actor ArchiveSync {
     private var worker: Task<Void, Never>?
     private static let logger = Logger(subsystem: "chat.matron", category: "archive-sync")
 
-    public init(store: JournalStore, writer: any ArchiveWriting, now: @escaping @Sendable () -> Date = { Date() }) {
+    public init(store: JournalStore, writer: any ArchiveWriting, now: @escaping @Sendable () -> Date = { Date() },
+                retryDelay: Duration = .seconds(15)) {
         self.store = store
         self.writer = writer
         self.now = now
+        self.retryDelay = retryDelay
+        nextRetryDelay = retryDelay
         syncsWithJournal = (try? store.archiveSince()) != nil
+        // Choices from before a relaunch go out with the first hello.
+        wanted = (try? store.pendingArchiveWrites()) ?? [:]
     }
 
     /// The `archive_since` to send in `hello`: the stored cursor, or 0 for
@@ -133,20 +153,34 @@ public actor ArchiveSync {
         }
         guard syncsWithJournal else { return }
         for id in convoIDs { wanted[id] = archived }
+        persistWanted()
         startWorker()
     }
+
+    /// Whether any choice of the user's is still to reach the journal.
+    public var hasPendingWrites: Bool { !wanted.isEmpty }
 
     /// `hello_ok`'s `archive`, or `nil` when the journal sent none (it does
     /// not sync the archive: the archive stays on this device).
     public func applyHello(_ delta: ArchiveDelta?) {
         guard let delta else {
             syncsWithJournal = false
+            // Nothing to send them to: the rows stay as the user left them.
+            if !wanted.isEmpty {
+                wanted.removeAll()
+                persistWanted()
+            }
             return
         }
         syncsWithJournal = true
         let synced = (try? store.archiveSince()) != nil
         if synced {
             apply(delta)
+            // A new socket: what could not be sent before goes out now.
+            retryTask?.cancel()
+            retryTask = nil
+            nextRetryDelay = retryDelay
+            if !wanted.isEmpty { startWorker() }
             return
         }
         // First sync on this device: adopt the journal's set, keep what is
@@ -186,10 +220,39 @@ public actor ArchiveSync {
                 carryOver = nil
                 await sendCarryOver(pending)
             } else if let first = wanted.first {
-                await send(state: first.value)
+                // The journal could not be reached: the rest waits with it.
+                guard await send(state: first.value) else {
+                    scheduleRetry()
+                    return
+                }
             } else {
                 return
             }
+        }
+    }
+
+    private func scheduleRetry() {
+        guard retryTask == nil else { return }
+        let delay = nextRetryDelay
+        nextRetryDelay = min(nextRetryDelay * 2, Self.maxRetryDelay)
+        retryTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            await self?.retryNow()
+        }
+    }
+
+    private func retryNow() {
+        retryTask = nil
+        guard syncsWithJournal, !wanted.isEmpty else { return }
+        startWorker()
+    }
+
+    private func persistWanted() {
+        do {
+            try store.setPendingArchiveWrites(wanted)
+        } catch {
+            Self.logger.error("pending archive writes not saved: \(error.localizedDescription, privacy: .public)")
         }
     }
 
@@ -208,16 +271,39 @@ public actor ArchiveSync {
         }
     }
 
-    private func send(state: Bool) async {
+    /// Returns `false` when the journal could not be reached: the batch
+    /// stays queued.
+    private func send(state: Bool) async -> Bool {
         let batch = Array(wanted.filter { $0.value == state }.keys.sorted().prefix(Self.batchLimit))
         do {
             try await writer.setArchived(batch, archived: state)
             for id in batch where wanted[id] == state { wanted[id] = nil }
+            persistWanted()
+            nextRetryDelay = retryDelay
+            return true
         } catch {
             Self.logger.warning("POST /archive failed: \(error.localizedDescription, privacy: .public)")
+            guard Self.refused(error) else { return false }
             let refused = batch.filter { wanted[$0] == state }
             for id in refused { wanted[id] = nil }
+            persistWanted()
             try? store.setArchived(refused, archived: !state, now: now())
+            return true
+        }
+    }
+
+    /// The journal answered 4xx: it will not take this write however often
+    /// it is sent. No answer, a 5xx or "slow down" is a journal that could
+    /// not take it now, and the write waits.
+    private static func refused(_ error: any Error) -> Bool {
+        switch error as? JournalAPIError {
+        case .badCredentials, .lockedOut, .unauthenticated, .forbidden, .notFound, .conflict,
+             .approvalRequired, .approvalInvalid, .accountLocked:
+            return true
+        case .http(let status, _):
+            return (400..<500).contains(status)
+        case .rateLimited, .transport, nil:
+            return false
         }
     }
 
@@ -225,5 +311,11 @@ public actor ArchiveSync {
     /// For tests.
     func waitUntilIdle() async {
         while let task = worker { await task.value }
+    }
+
+    /// Stops a timed retry. For tests, and for a host tearing down.
+    func cancelRetry() {
+        retryTask?.cancel()
+        retryTask = nil
     }
 }

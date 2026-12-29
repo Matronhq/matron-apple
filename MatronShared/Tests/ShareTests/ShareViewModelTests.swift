@@ -205,6 +205,40 @@ final class ShareViewModelTests: XCTestCase {
         XCTAssertEqual(transport.uploads, ["archive.zip"], "the retry does not upload again")
     }
 
+    /// Offline, the sheet says that sharing needs a connection, and keeps
+    /// the message, the files and the pick so Send works once back online.
+    func test_send_offline_saysItNeedsAConnection_andKeepsWhatWasShared() async throws {
+        let model = ShareViewModel(environment: environment(fetched: .success([coordinator])))
+        await model.load([try zipProvider()])
+        model.message = "the build"
+        transport.failNextDelivery(with: ShareSendError.noConnection)
+
+        await model.send()
+
+        XCTAssertEqual(model.phase, .ready)
+        XCTAssertTrue(model.isWaitingForConnection)
+        XCTAssertEqual(model.errorMessage, ShareSendError.noConnectionMessage)
+        XCTAssertEqual(model.files.count, 1)
+        XCTAssertEqual(model.message, "the build")
+        XCTAssertEqual(model.selectedTargetID, "coord")
+        XCTAssertTrue(FileManager.default.fileExists(atPath: model.files[0].url.path), "the copy is kept")
+        XCTAssertTrue(model.canSend)
+
+        // Back online.
+        await model.send()
+        XCTAssertEqual(model.phase, .sent)
+        XCTAssertFalse(model.isWaitingForConnection)
+        XCTAssertEqual(transport.uploads, ["archive.zip"], "the retry does not upload again")
+    }
+
+    func test_load_offline_withNoListAtAll_saysItNeedsAConnection() async throws {
+        let model = ShareViewModel(environment: environment(fetched: .failure(JournalAPIError.transport("offline"))))
+        await model.load([try zipProvider()])
+        XCTAssertTrue(model.targets.isEmpty)
+        XCTAssertEqual(model.errorMessage,
+                       "Sharing to Matron needs a connection. Your conversations can't be loaded while you're offline: try again when you're back online.")
+    }
+
     func test_removeFile_dropsItAndItsCopy() async throws {
         let model = ShareViewModel(environment: environment(fetched: .success([coordinator])))
         await model.load([try zipProvider()])

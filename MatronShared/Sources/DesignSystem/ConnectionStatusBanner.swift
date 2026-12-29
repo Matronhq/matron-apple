@@ -57,6 +57,17 @@ public struct ConnectionStatusBanner: View {
         }
     }
 
+    /// On the phone the strip is the first thing under a chat's floating
+    /// title: its colour stays below, or the title and the mission chip
+    /// are drawn over it and can't be read.
+    private static var backgroundEdges: Edge.Set {
+        #if os(iOS)
+        []
+        #else
+        .all
+        #endif
+    }
+
     private func progressBanner(text: String, accessibilityLabel: String,
                                 accessibilityIdentifier: String) -> some View {
         HStack(spacing: 8) {
@@ -70,7 +81,7 @@ public struct ConnectionStatusBanner: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(.ultraThinMaterial)
+        .background(.ultraThinMaterial, ignoresSafeAreaEdges: Self.backgroundEdges)
         .accessibilityElement(children: .combine)
         .accessibilityLabel(accessibilityLabel)
         .accessibilityIdentifier(accessibilityIdentifier)
@@ -93,7 +104,7 @@ public struct ConnectionStatusBanner: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(Color.red.opacity(0.9))
+        .background(Color.red.opacity(0.9), ignoresSafeAreaEdges: Self.backgroundEdges)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("Offline: \(reason ?? "no connection")")
         .accessibilityIdentifier("sync.banner.offline")
