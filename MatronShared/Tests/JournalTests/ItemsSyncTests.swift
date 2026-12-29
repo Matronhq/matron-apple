@@ -1598,6 +1598,32 @@ class ItemsSyncTests: XCTestCase {
         }
     }
 
+    /// The first tap reached the journal and its response was lost. The
+    /// answer it left there is the user's own, so a second one queued after
+    /// it is sent.
+    func testASecondTapIsSentWhenTheFirstTurnsOutToBeDelivered() async throws {
+        for replyTo in [nil, "ic_ask"] {
+            let api = FakeItems()
+            let (sync, store, _, _) = try make(api: api)
+            try store.upsertItems([question()])
+            api.detail["it_1"] = replyTo == nil
+                ? (question(awaiting: .agent, chosen: "Go"), [])
+                : (question(awaiting: .agent), [askingComment(chosen: "Go")])
+            let target = replyTo.map { #","replyTo":"\#($0)""# } ?? ""
+            try store.itemOutboxInsert([("L1", "Go", 1), ("L2", "Wait", 0)].enumerated().map { index, tap in
+                ItemOutboxRecord(localID: tap.0, itemID: "it_1", op: "comment",
+                                 payloadJSON: #"{"body":"\#(tap.1)","attachments":[],"action":"\#(tap.1)","queuedAt":\#(index + 1)\#(target)}"#,
+                                 createdAt: Int64(index + 1), attempts: tap.2, lastError: nil)
+            })
+            await sync.start()
+            await sync.drainOutbox()
+            try await waitUntil { try store.itemOutboxPending().isEmpty }
+            await sync.stop()
+            XCTAssertEqual(api.commentCalls.map(\.1), ["L2"], replyTo ?? "the item's own question")
+            XCTAssertTrue(try store.itemOutboxRows(itemID: "it_1").isEmpty, replyTo ?? "the item's own question")
+        }
+    }
+
     /// Send now puts a refused tap back in the drain. However recent the tap
     /// is, the question is read again first.
     func testSendNowOnARecentRefusedTapChecksTheQuestion() async throws {
