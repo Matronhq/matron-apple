@@ -58,7 +58,7 @@ public final class MacNotificationHandler: NSObject, UNUserNotificationCenterDel
         withCompletionHandler completionHandler: @escaping (UNNotificationPresentationOptions) -> Void
     ) {
         // An alert shown while the app is frontmost: the badge it carries is
-        // the account's count, so show it on the Dock tile too.
+        // the For you count, so show it on the Dock tile too.
         if let count = notification.request.content.badge?.intValue {
             NSApp.dockTile.badgeLabel = PushBadge.label(for: count)
         }

@@ -10,13 +10,21 @@ import MatronViewModels
 /// The Decisions origin labels load with the window, not with the column:
 /// opening Decisions must find them already there.
 private final class OneItemStore: ItemsStoreReading, @unchecked Sendable {
-    let items: [TrackerItem]
-    init(_ items: [TrackerItem]) { self.items = items }
+    let items: [TrackerItem]?
+    private var continuation: AsyncStream<ItemsIndexSections>.Continuation?
+    /// `nil`: subscribed to, but not read yet.
+    init(_ items: [TrackerItem]?) { self.items = items }
     func itemSectionsStream(scope: ItemsScope) -> AsyncStream<ItemsIndexSections> {
-        let s = ItemsPanelViewModel.sections(from: items)
-        let sections = ItemsIndexSections(needsYou: s.needsYou, tasks: s.tasks, decisions: s.decisions, done: s.done, decided: s.decided)
-        return AsyncStream { $0.yield(sections) }
+        let (stream, continuation) = AsyncStream<ItemsIndexSections>.makeStream()
+        self.continuation = continuation
+        if let items { send(items) }
+        return stream
     }
+    func send(_ items: [TrackerItem]) {
+        let s = ItemsPanelViewModel.sections(from: items)
+        continuation?.yield(ItemsIndexSections(needsYou: s.needsYou, tasks: s.tasks, decisions: s.decisions, done: s.done, decided: s.decided))
+    }
+    var isSubscribed: Bool { continuation != nil }
     func itemStream(id: String) -> AsyncStream<TrackerItem?> { AsyncStream { _ in } }
     func commentsStream(itemID: String) -> AsyncStream<[TrackerComment]> { AsyncStream { _ in } }
     func comments(itemID: String) throws -> [TrackerComment] { [] }
@@ -68,6 +76,42 @@ final class MacOriginLabelsFeedTests: XCTestCase {
             try await Task.sleep(nanoseconds: 20_000_000)
         }
         XCTAssertEqual(labels.labels.label(for: item), "Chat one")
+    }
+}
+
+/// The Dock badge is the For you count. Unread chats are not an input to the
+/// feed at all.
+@MainActor
+final class MacDockBadgeFeedTests: XCTestCase {
+    func test_theDockBadgeFollowsTheForYouCount_andWaitsForTheFirstRead() async throws {
+        let store = OneItemStore(nil)
+        let vm = ItemsPanelViewModel(convoID: nil, store: store, api: NoopItemsAPI(), sync: NoopItemsSync())
+        vm.start()
+        defer { vm.stop() }
+        var labels: [String?] = []
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 50, height: 50), styleMask: [.titled],
+                              backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = NSHostingView(rootView: MacDockBadgeFeed(items: vm, setLabel: { labels.append($0) }))
+        window.orderFront(nil)
+        defer { window.orderOut(nil) }
+        func wait(_ condition: () -> Bool) async throws {
+            let deadline = Date().addingTimeInterval(2)
+            while !condition(), Date() < deadline { try await Task.sleep(nanoseconds: 20_000_000) }
+        }
+        try await wait { store.isSubscribed }
+        try await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(labels, [], "not read yet: a badge a push set stays")
+
+        func item(_ n: Int, _ awaiting: ItemAwaiting) -> TrackerItem {
+            TrackerItem(id: "q\(n)", num: n, kind: .question, awaiting: awaiting, title: "Q", originConvoID: "c1")
+        }
+        store.send([item(1, .user), item(2, .user), item(3, .agent)])
+        try await wait { labels == ["2"] }
+        XCTAssertEqual(labels, ["2"])
+        store.send([item(3, .agent)])
+        try await wait { labels.count == 2 }
+        XCTAssertEqual(labels, ["2", nil], "nothing waits: no badge")
     }
 }
 #endif

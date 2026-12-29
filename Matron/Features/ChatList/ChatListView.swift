@@ -1,5 +1,4 @@
 import SwiftUI
-import UserNotifications
 import MatronChat
 import MatronDesignSystem
 import MatronJournal
@@ -295,18 +294,6 @@ struct ChatListView: View {
                 // drop mid-replay should come back as "Reconnecting…".
                 if state == .running || state == .catchingUp { hasEverConnected = true }
             }
-        }
-        // App-icon badge mirrors the chat list's running unread total.
-        // No `initial: true` — on cold start `totalUnread` is 0
-        // before sync delivers the first snapshot, and firing the
-        // badge update with that 0 would actively clear any badge
-        // a push notification (Phase 4 NSE) had set while the app
-        // was backgrounded. Letting the closure run only on actual
-        // changes means we'll write the right count once the chat
-        // list lands its first real snapshot, and we'll keep
-        // tracking decrements as the user reads rooms after that.
-        .onChange(of: viewModel.totalUnread) { _, newValue in
-            UNUserNotificationCenter.current().setBadgeCount(newValue) { _ in }
         }
     }
 

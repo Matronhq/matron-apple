@@ -45,20 +45,21 @@ struct MacNavColumnHost: View {
     }
 }
 
-/// Mirrors the chat list's running unread total onto the Dock tile.
-/// `nil` removes the badge, so a zero count draws no overlay. No
-/// `initial: true`: firing on first appear with a still-zero total would
-/// clear a badge a push notification set while the app was in the
-/// background (see the iOS `ChatListView`).
+/// Mirrors the For you count onto the Dock tile: the number on the For you
+/// entry, and the one the journal puts in its pushes. `nil` removes the
+/// badge, so a zero count draws no overlay. Nothing is written until the
+/// count has been read: a zero from before that would clear a badge a push
+/// set while the app was in the background.
 struct MacDockBadgeFeed: View {
-    let viewModel: ChatListViewModel
+    let items: ItemsPanelViewModel
+    var setLabel: (String?) -> Void = { NSApp.dockTile.badgeLabel = $0 }
 
     var body: some View {
         Color.clear
             .frame(width: 0, height: 0)
             .accessibilityHidden(true)
-            .onChange(of: viewModel.totalUnread) { _, newValue in
-                NSApp.dockTile.badgeLabel = newValue > 0 ? "\(newValue)" : nil
+            .onChange(of: items.appBadgeCount, initial: true) { _, count in
+                if let count { setLabel(PushBadge.label(for: count)) }
             }
     }
 }
