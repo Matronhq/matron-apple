@@ -1598,6 +1598,32 @@ class ItemsSyncTests: XCTestCase {
         }
     }
 
+    /// A tap made this moment is posted without a check, but not once it
+    /// has waited behind a reply that failed: the question may have been
+    /// answered meanwhile.
+    func testAFreshTapThatWaitedBehindAFailedReplyIsChecked() async throws {
+        let api = FakeItems()
+        api.commentErrorForItemID = ["it_1": JournalAPIError.http(status: 500, message: "boom")]
+        let (sync, store, _, _) = try make(api: api, retryBase: 60)
+        try store.upsertItems([question()])
+        let now = Int64(Date().timeIntervalSince1970 * 1000)
+        try store.itemOutboxInsert([
+            ItemOutboxRecord(localID: "L1", itemID: "it_1", op: "comment", payloadJSON: #"{"body":"One more thing","attachments":[]}"#,
+                             createdAt: now, attempts: 0, lastError: nil),
+            ItemOutboxRecord(localID: "L2", itemID: "it_1", op: "comment",
+                             payloadJSON: #"{"body":"Go","attachments":[],"action":"Go","queuedAt":\#(now)}"#,
+                             createdAt: now + 1, attempts: 0, lastError: nil)
+        ])
+        await sync.drainOutbox()
+        XCTAssertEqual(try store.itemOutboxRecord(localID: "L2")?.attempts, 1)
+        api.commentErrorForItemID = [:]
+        api.detail["it_1"] = (question(awaiting: .agent, chosen: "Wait"), [])
+        await sync.drainOutbox()
+        await sync.stop()
+        XCTAssertEqual(api.commentCalls.map(\.1), ["L1", "L1"], "the reply again, not the tap")
+        XCTAssertEqual(try store.itemOutboxRecord(localID: "L2")?.lastError, ItemsSync.questionChangedReason)
+    }
+
     /// Drains two taps on one question, "Go" and then "Wait", when the
     /// journal already carries "Go", tapped on `device` (this one is 7).
     private func drainTwoTaps(device: Int64, firstAttempts: Int, replyTo: String?) async throws -> (FakeItems, JournalStore) {
@@ -1826,7 +1852,7 @@ class ItemsSyncTests: XCTestCase {
         XCTAssertEqual(api.commentCalls.map(\.1), ["L1", "L3", "L4"], "it_a's second reply waits behind its first; it_b's go")
         XCTAssertEqual(try store.itemOutboxPending().map(\.localID), ["L1", "L2"])
         XCTAssertEqual(try store.itemOutboxRecord(localID: "L1")?.attempts, 1)
-        XCTAssertEqual(try store.itemOutboxRecord(localID: "L2")?.attempts, 0)
+        XCTAssertEqual(try store.itemOutboxRecord(localID: "L2")?.attempts, 1, "never tried, but it waits too")
         await sync.stop()
     }
 

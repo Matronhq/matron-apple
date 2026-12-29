@@ -1745,14 +1745,15 @@ public actor ItemsSync {
                     retryAttempts = min(retryAttempts ?? .max, row.attempts + 1)
                     // Offline, or the journal as a whole is not taking
                     // requests: the rest would fail the same way.
-                    if Self.stopsThePass(error) {
+                    let stops = Self.stopsThePass(error)
+                    if stops || row.itemID != nil {
                         do {
-                            try store.itemOutboxMarkUntriedWaiting(error: error.localizedDescription)
+                            try store.itemOutboxMarkUntriedWaiting(itemID: stops ? nil : row.itemID, error: error.localizedDescription)
                         } catch let markError {
                             Self.logger.error("itemOutboxMarkUntriedWaiting failed: \(markError.localizedDescription, privacy: .public)")
                         }
-                        return .retry(attempts: retryAttempts ?? row.attempts + 1)
                     }
+                    if stops { return .retry(attempts: retryAttempts ?? row.attempts + 1) }
                     // About this request alone: this item's later rows wait
                     // behind it (order matters for replies on one item);
                     // other items' rows, and other creates, still go.

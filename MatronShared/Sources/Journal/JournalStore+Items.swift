@@ -801,12 +801,16 @@ extension JournalStore {
             try db.execute(sql: "UPDATE item_outbox SET attempts = attempts + 1, last_error = ? WHERE local_id = ?", arguments: [error, localID])
         }
     }
-    /// The journal could not take one row, so the pass stopped before the
-    /// rows behind it were tried: they wait for the retry as it does, and
-    /// say so rather than "Sending…". Refused rows keep their reason.
-    public func itemOutboxMarkUntriedWaiting(error: String?) throws {
+    /// The journal could not take one row, so the rows behind it were not
+    /// tried (every one, or `itemID`'s): they wait for the retry as it
+    /// does, and say so rather than "Sending…". Refused rows keep their
+    /// reason.
+    public func itemOutboxMarkUntriedWaiting(itemID: String? = nil, error: String?) throws {
         try metrics.measureWrite("itemOutboxMarkUntriedWaiting", on: db) { db in
-            try db.execute(sql: "UPDATE item_outbox SET attempts = 1, last_error = ? WHERE attempts = 0 AND rejected_at IS NULL", arguments: [error])
+            try db.execute(sql: """
+                UPDATE item_outbox SET attempts = 1, last_error = ?
+                WHERE attempts = 0 AND rejected_at IS NULL AND (? IS NULL OR item_id = ?)
+                """, arguments: [error, itemID, itemID])
         }
     }
     /// Takes a refused row out of the drain and keeps it, with `reason`,
