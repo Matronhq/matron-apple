@@ -475,6 +475,8 @@ public actor JournalSyncEngine {
         refreshSummariesTask = nil
         mediaUploadRetry?.cancel()
         mediaUploadRetry = nil
+        flushRetry?.cancel()
+        flushRetry = nil
         // Don't clobber a terminal offline reason (e.g. auth revocation) that
         // was already set before endSync() was called.
         if case .offline = state {} else {
@@ -1210,8 +1212,13 @@ public actor JournalSyncEngine {
     /// times the attachment goes first: `sendMedia` stamps a message after
     /// any text already queued in its conversation.
     private func nextQueuedSend() -> QueuedSend? {
-        let texts = (try? store.outboxPending()) ?? []
-        let media = (try? store.mediaOutboxPending()) ?? []
+        // A queue that cannot be read is not an empty one: with only half
+        // the picture a later message could go out ahead of an earlier
+        // one. Nothing is sent this pass; a flush soon after reads again.
+        guard let texts = try? store.outboxPending(), let media = try? store.mediaOutboxPending() else {
+            scheduleFlushRetry()
+            return nil
+        }
         var text = texts[...]
         var attachment = media[...]
         var held: Set<String> = []
@@ -1246,6 +1253,24 @@ public actor JournalSyncEngine {
                 return .text(row)
             }
         }
+    }
+
+    private var flushRetry: Task<Void, Never>?
+
+    /// One more flush, shortly: the queue could not be read, and nothing
+    /// else is coming to ask for it.
+    private func scheduleFlushRetry() {
+        guard flushRetry == nil else { return }
+        let delay = mediaUploadRetryBase
+        flushRetry = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            await self?.retryFlush()
+        }
+    }
+
+    private func retryFlush() async {
+        flushRetry = nil
+        await flushOutbox()
     }
 
     /// Uploads a queued attachment's bytes. Injected in tests.
@@ -1348,10 +1373,18 @@ public actor JournalSyncEngine {
         } while mediaUploadRequestedWhileBusy
     }
 
+    /// One upload at a time. One that doesn't get through holds back only
+    /// its own conversation: the pass goes on to the others, and comes back
+    /// to it after a wait.
     private func uploadQueuedMediaPass() async {
+        var waiting: Set<String> = []
         while liveConnection != nil {
-            let rows = (try? store.mediaOutboxPending()) ?? []
-            guard let next = rows.first(where: { $0.blobRef == nil }) else { return }
+            guard let rows = try? store.mediaOutboxPending() else {
+                // The queue could not be read: not the same as empty.
+                scheduleMediaUploadRetry()
+                return
+            }
+            guard let next = rows.first(where: { $0.blobRef == nil && !waiting.contains($0.convoID) }) else { break }
             do {
                 let blobRef = try await uploadMediaFile(next.fileURL, next.contentType)
                 // Discarded, or signed out, while it uploaded: nothing to record.
@@ -1377,10 +1410,10 @@ public actor JournalSyncEngine {
                     continue
                 }
                 Self.logger.warning("queued media \(next.localID, privacy: .public) upload didn't get through, will retry: \(error.localizedDescription, privacy: .public)")
-                scheduleMediaUploadRetry()
-                return
+                waiting.insert(next.convoID)
             }
         }
+        if !waiting.isEmpty { scheduleMediaUploadRetry() }
     }
 
     /// Whether an upload error is the server's refusal of this file, which
@@ -1391,9 +1424,11 @@ public actor JournalSyncEngine {
         switch error {
         case .http(let status, _):
             return (400..<500).contains(status) && status != 408 && status != 429
-        case .forbidden, .notFound, .conflict, .accountLocked, .approvalRequired, .approvalInvalid, .badCredentials:
+        case .forbidden, .notFound, .conflict, .approvalRequired, .approvalInvalid, .badCredentials:
             return true
-        case .transport, .rateLimited, .lockedOut, .unauthenticated:
+        // A locked account says nothing about the file: it waits, and
+        // uploads once the lock is cleared.
+        case .transport, .rateLimited, .lockedOut, .unauthenticated, .accountLocked:
             return false
         }
     }
@@ -1406,8 +1441,16 @@ public actor JournalSyncEngine {
         mediaUploadRetry = Task { [weak self] in
             try? await Task.sleep(for: delay)
             guard !Task.isCancelled else { return }
-            await self?.uploadQueuedMedia()
+            await self?.retryMediaUpload()
         }
+    }
+
+    /// The wait is over, and this task is not the pending retry any more: the
+    /// upload pass cancels that, and an upload in a cancelled task fails at
+    /// once.
+    private func retryMediaUpload() async {
+        mediaUploadRetry = nil
+        await uploadQueuedMedia()
     }
 
     /// The user's retry of a failed (or waiting) queued attachment.
