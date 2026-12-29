@@ -124,6 +124,7 @@ struct AppShellView: View {
         .environment(\.goToNumber, GoToNumberActions(open: { await openNumber($0) }))
         .fullScreenCover(item: $nav.voiceMode, content: voiceModeCover)
         .modifier(CarPlayMicrophoneRule(voiceNotes: voiceNotes, nav: nav))
+        .background(AppIconBadgeFeed(items: decisionsVM))
     }
 
     /// The iPad's split view at regular width (`SplitShellRule`), else the

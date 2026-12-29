@@ -452,6 +452,26 @@ final class ItemsPanelViewModelTests: XCTestCase {
         XCTAssertEqual(vm.needsYouCount, 0, "the app-wide instance has no conversation badge")
     }
 
+    /// The app icon and Dock badge follow the For you count, and stay
+    /// `nil` until the store has been read, an empty first read included.
+    func testTheAppBadgeIsTheForYouCount_onceTheStoreHasBeenRead() async throws {
+        let store = FakeItemsStore(); let sync = FakeSync()
+        let vm = ItemsPanelViewModel(convoID: nil, store: store, api: FakeAPI(), sync: sync)
+        vm.start()
+        try await waitUntil { store.cont != nil }
+        XCTAssertNil(vm.appBadgeCount, "nothing read yet: a push's badge stays")
+        let changed = ChangeFlag()
+        withObservationTracking { _ = vm.appBadgeCount } onChange: { changed.set() }
+        store.cont?.yield([])
+        try await waitUntil { vm.appBadgeCount != nil }
+        XCTAssertEqual(vm.appBadgeCount, 0, "read, and nothing waits: the badge clears")
+        XCTAssertTrue(changed.value)
+        store.cont?.yield([t("q", num: 1, kind: .question, awaiting: .user, rank: 1), t("a", num: 2, rank: 2)])
+        try await waitUntil { vm.appBadgeCount == 1 }
+        store.cont?.yield([t("a", num: 2, rank: 2)])
+        try await waitUntil { vm.appBadgeCount == 0 }
+    }
+
     /// Only the app-wide instance backs the For you list and the shells'
     /// badge; a conversation's own pane leaves `awaitingYou` empty, even
     /// with its scope picker on All.

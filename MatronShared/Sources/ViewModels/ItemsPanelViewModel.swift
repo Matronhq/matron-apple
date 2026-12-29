@@ -274,6 +274,11 @@ public final class ItemsPanelViewModel {
     /// changes whenever any awaiting item is touched, these two far less
     /// often — so a touched item no longer re-evaluates the whole window.
     public private(set) var awaitingYouCount = 0
+    /// The app icon and Dock badge: the For you count, or `nil` until the
+    /// store has been read. A launch starts at zero before that, and writing
+    /// that zero would clear a badge a push set while the app was closed.
+    public var appBadgeCount: Int? { hasReadAwaiting ? awaitingYouCount : nil }
+    private var hasReadAwaiting = false
     public private(set) var awaitingOriginConvoIDs: Set<String> = []
     /// The store's latest awaiting list, before `tapsInFlight` is hidden.
     private var awaitingSource: [TrackerItem] = []
@@ -613,6 +618,7 @@ public final class ItemsPanelViewModel {
         if convoID == nil, scope == .all {
             updateDecided(next.decided)
             updateAwaiting(next.needsYou)
+            if !hasReadAwaiting { hasReadAwaiting = true }
             if next.tasks != spareAllowanceSource {
                 OffMainRelease.replace(&spareAllowanceSource, with: next.tasks)
                 // `tasks` is already in rank order: filtering keeps it.
