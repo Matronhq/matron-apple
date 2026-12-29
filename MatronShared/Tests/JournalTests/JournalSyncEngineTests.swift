@@ -1520,9 +1520,11 @@ class JournalSyncEngineTests: XCTestCase {
     /// and `history` as its newest events. Returns the read markers sent.
     /// With `historyFailsFirst` the history can't be fetched on the first
     /// socket after the rebuild, and can on the next. `whileAsking` is a
-    /// frame the journal sends while its history is being fetched.
+    /// frame the journal sends while its history is being fetched. With
+    /// `socketDies` the socket goes at that point instead, and the frame is
+    /// what its replacement still has to catch up on, a little later.
     private func markersSentAfterARebuild(unread: Int, history: String, historyFailsFirst: Bool = false,
-                                          whileAsking: String? = nil) async throws -> [Int64] {
+                                          whileAsking: String? = nil, socketDies: Bool = false) async throws -> [Int64] {
         SnapshotRequiredStubURLProtocol.reset()
         defer { SnapshotRequiredStubURLProtocol.reset() }
         SnapshotRequiredStubURLProtocol.snapshotBody = #"""
@@ -1542,10 +1544,20 @@ class JournalSyncEngineTests: XCTestCase {
         sockets[0].serve(helloOK(500))
         sockets[0].serve(#"{"kind":"control","op":"snapshot_required"}"#)
         sockets[1].serve(helloOK(400))
-        sockets[2].serve(helloOK(400))
+        sockets[2].serve(helloOK(socketDies ? 401 : 400))
         if let whileAsking {
             SnapshotRequiredStubURLProtocol.beforeMessages = {
-                guard store.cursor == 400 else { return }
+                guard store.cursor == 400, !sockets[1].isClosed else { return }
+                if socketDies {
+                    sockets[1].closeFromServer()
+                    for _ in 0..<500 where sockets[2].sent.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+                    try? await Task.sleep(for: .milliseconds(50))
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(150))
+                        sockets[2].serve(whileAsking)
+                    }
+                    return
+                }
                 sockets[1].serve(whileAsking)
                 for _ in 0..<500 where store.cursor == 400 { try? await Task.sleep(for: .milliseconds(10)) }
             }
@@ -1611,6 +1623,16 @@ class JournalSyncEngineTests: XCTestCase {
     func testAReadMadeOfflineIsNotSentWhenAnotherDeviceReadsWhileTheHistoryIsFetched() async throws {
         let marker = #"{"kind":"journal","seq":401,"convo_id":"c1","ts":401000,"sender":"user:alice","type":"read_marker","payload":{"convo_id":"c1","up_to_seq":400}}"#
         let sent = try await markersSentAfterARebuild(unread: 3, history: Self.newerMessage, whileAsking: marker)
+        XCTAssertEqual(sent, [])
+    }
+
+    /// The socket is replaced while the journal is being asked. The new one
+    /// still has another device's marker to catch up on, so the read waits
+    /// until it has.
+    func testAReadMadeOfflineIsNotSentOnASocketStillCatchingUp() async throws {
+        let marker = #"{"kind":"journal","seq":401,"convo_id":"c1","ts":401000,"sender":"user:alice","type":"read_marker","payload":{"convo_id":"c1","up_to_seq":400}}"#
+        let sent = try await markersSentAfterARebuild(unread: 3, history: Self.newerMessage, whileAsking: marker,
+                                                      socketDies: true)
         XCTAssertEqual(sent, [])
     }
 

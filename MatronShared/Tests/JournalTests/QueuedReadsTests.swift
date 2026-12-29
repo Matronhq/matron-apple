@@ -193,4 +193,38 @@ final class QueuedReadsTests: XCTestCase {
         XCTAssertTrue(readMarkers(socket).isEmpty)
         await engine.endSync()
     }
+
+    /// A chat read further while the queued markers go out: its newer
+    /// marker is written before the row moves on, and the older one must
+    /// not follow it.
+    func testAnOlderQueuedMarkerDoesNotFollowANewerOne() async throws {
+        let first = FakeWebSocketConnection()
+        first.serve(helloOK)
+        first.holdSends(containing: "read_marker")
+        let second = FakeWebSocketConnection()
+        second.serve(helloOK)
+        let store = try seededStore()
+        try store.setReadPosition(convoID: "c2", upTo: 2)
+        try store.setQueuedReads(["c1": 4, "c2": 2])
+        let engine = makeEngine(store, [first, second])
+
+        await engine.beginSync()
+        try await waitUntil { first.heldCount == 1 }
+        let reading = Task { try await engine.markRead(["c2"]) }
+        try await waitUntil { first.heldCount == 2 }
+        // c1's marker is out, so c2's turn comes with its newer one still
+        // at the gate: either c2 is passed over, or a third send waits.
+        first.releaseOldestHeldSend()
+        try await waitUntil { try store.queuedReads()["c1"] == nil || first.heldCount == 2 }
+        first.releaseHeldSends()
+        try await reading.value
+
+        let toC2 = readMarkers(first).filter { $0["convo_id"] as? String == "c2" }
+        XCTAssertEqual(toC2.map { ($0["up_to_seq"] as? NSNumber)?.int64Value }, [4])
+        first.closeFromServer()
+        try await waitUntil { try store.queuedReads().isEmpty }
+        XCTAssertEqual(try store.queuedReads(), [:], "the older one is done with")
+        XCTAssertTrue(readMarkers(second).isEmpty)
+        await engine.endSync()
+    }
 }

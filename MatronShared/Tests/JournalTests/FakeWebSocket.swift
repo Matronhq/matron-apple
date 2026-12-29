@@ -91,9 +91,19 @@ final class FakeWebSocketConnection: WebSocketConnection, @unchecked Sendable {
     /// `releaseHeldSends()`. Lets a test freeze the engine mid-send.
     func holdSends(after n: Int) { lock.withLock { holdAfter = n } }
 
+    private var holdContaining: String?
+    /// From now on, a send whose frame contains `text` waits at the gate.
+    func holdSends(containing text: String) { lock.withLock { holdContaining = text } }
+
+    /// Lets only the send that has waited longest through. The gate stays.
+    func releaseOldestHeldSend() {
+        lock.withLock { held.isEmpty ? nil : held.removeFirst() }?.resume()
+    }
+
     func releaseHeldSends() {
         let waiting = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
             holdAfter = nil
+            holdContaining = nil
             let waiting = held
             held = []
             return waiting
@@ -104,7 +114,7 @@ final class FakeWebSocketConnection: WebSocketConnection, @unchecked Sendable {
     func sendText(_ text: String) async throws {
         await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
             lock.lock()
-            if let holdAfter, _sent.count >= holdAfter {
+            if holdAfter.map({ _sent.count >= $0 }) ?? false || holdContaining.map(text.contains) ?? false {
                 held.append(continuation)
                 lock.unlock()
             } else {
