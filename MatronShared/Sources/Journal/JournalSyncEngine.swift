@@ -870,9 +870,12 @@ public actor JournalSyncEngine {
         let epoch = storeEpoch
         for convoID in unproven.sorted() {
             if let upTo = queued[convoID] {
-                guard let furthest = await furthestRead(convoID: convoID, after: upTo),
-                      epoch == storeEpoch else { return unproven }
-                if furthest <= upTo, (try? store.setReadPosition(convoID: convoID, upTo: upTo)) == nil { return unproven }
+                // Put back before the journal is asked, not after: a read
+                // another device makes meanwhile moves the row on from here.
+                guard (try? store.setReadPosition(convoID: convoID, upTo: upTo)) != nil,
+                      let furthest = await furthestRead(convoID: convoID, after: upTo),
+                      epoch == storeEpoch,
+                      (try? store.advanceReadPosition(convoID: convoID, to: furthest)) != nil else { return unproven }
             }
             unproven.remove(convoID)
             guard (try? store.setUnprovenReads(unproven)) != nil else { return unproven.union([convoID]) }

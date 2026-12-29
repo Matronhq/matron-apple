@@ -133,6 +133,8 @@ public actor ItemsSync {
     /// own read on return to the front, or the catch-up's), and keeps the
     /// background from reading it at all unless an item changed.
     private let listPacer: RefreshPacer
+    /// This device's id on the journal: see `answeredFromHere`.
+    private let ownDeviceID: Int64?
     /// Whether the socket is replaying what this device missed.
     private var catchingUp = false
     /// Tests wait on this rather than on time: a state and a marker reach
@@ -231,8 +233,10 @@ public actor ItemsSync {
                 retryBase: TimeInterval = 2,
                 reconcileInterval: TimeInterval? = 6 * 60 * 60,
                 sharedMissions: (@Sendable () -> AsyncStream<SharedMissionSignal>)? = nil,
-                listPacer: RefreshPacer = RefreshPacer(interval: .seconds(30))) {
+                listPacer: RefreshPacer = RefreshPacer(interval: .seconds(30)),
+                ownDeviceID: Int64? = nil) {
         self.api = api; self.store = store; self.markers = markers; self.connectionStates = connectionStates
+        self.ownDeviceID = ownDeviceID
         self.listPacer = listPacer
         self.retryBase = retryBase
         self.reconcileInterval = reconcileInterval
@@ -1069,8 +1073,8 @@ public actor ItemsSync {
         /// The question already carries exactly this answer (this tap
         /// reached the journal and its response was lost, or the same
         /// answer was given on another device): nothing is owed. The row
-        /// goes without a word.
-        case alreadyAnswered
+        /// goes without a word. `fromHere`: this device gave the answer.
+        case alreadyAnswered(fromHere: Bool)
         /// Not sent; the sentence says why, on the item.
         case refuse(String)
     }
@@ -1084,8 +1088,8 @@ public actor ItemsSync {
     /// is then waiting on the agent because of the user's own earlier
     /// words, which is no reason to hold back the tap that followed them.
     /// `tappedHere` is set when this pass posted a tap on this very
-    /// question, or found an earlier pass's tap there: the answer it
-    /// carries is then the user's own earlier one.
+    /// question, or found an earlier one from this device there: the
+    /// answer it carries is then the user's own earlier one.
     /// A typed reply does not excuse that check, since it answers no button.
     ///
     /// Throws when the question could not be read: the tap waits, it is
@@ -1105,11 +1109,14 @@ public actor ItemsSync {
             guard let found = fresh.comments.first(where: { $0.id == replyTo }) else { return .refuse(Self.questionChangedReason) }
             if !tappedHere, !found.chosenActions.isEmpty {
                 // Answered elsewhere: the same way, or differently.
-                return found.chosenActions == answer ? .alreadyAnswered : .refuse(Self.questionChangedReason)
+                guard found.chosenActions == answer else { return .refuse(Self.questionChangedReason) }
+                return .alreadyAnswered(fromHere: answeredFromHere(replyTo: replyTo, in: fresh.comments))
             }
             asking = found
         } else if !tappedHere, !fresh.item.chosenActions.isEmpty {
-            if fresh.item.chosenActions == answer { return .alreadyAnswered }
+            if fresh.item.chosenActions == answer {
+                return .alreadyAnswered(fromHere: answeredFromHere(replyTo: nil, in: fresh.comments))
+            }
             // Answered differently elsewhere. Whom the item waits on says so
             // too, but not once a reply of this pass has changed that.
             if answeredHere { return .refuse(Self.questionChangedReason) }
@@ -1119,6 +1126,13 @@ public actor ItemsSync {
             return .refuse(Self.questionChangedReason)
         }
         return .send
+    }
+
+    /// Whether the answer a question carries was given on this device: the
+    /// journal says which device each tap came from.
+    private func answeredFromHere(replyTo: String?, in comments: [TrackerComment]) -> Bool {
+        guard let ownDeviceID else { return false }
+        return comments.last { $0.action != nil && $0.replyTo == replyTo }?.deviceID == ownDeviceID
     }
 
     // MARK: Queueing
@@ -1645,12 +1659,12 @@ public actor ItemsSync {
                         switch verdict {
                         case .send:
                             break
-                        case .alreadyAnswered:
-                            // Tried before: an earlier pass posted it and
-                            // lost the response, so an answer that follows
-                            // is the user changing their own. Never tried:
-                            // another device gave the same answer.
-                            if row.attempts > 0 {
+                        case .alreadyAnswered(let fromHere):
+                            // This tap reached the journal and its response
+                            // was lost, so an answer that follows is the
+                            // user changing their own. From another device
+                            // the same answer is somebody else's.
+                            if fromHere {
                                 answeredHere.insert(itemID)
                                 tappedHere.insert(TappedQuestion(itemID: itemID, replyTo: p.replyTo))
                             }
