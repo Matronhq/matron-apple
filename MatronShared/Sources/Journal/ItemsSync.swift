@@ -784,8 +784,10 @@ public actor ItemsSync {
                 .filter { id, stamp in !pending.contains(id) && stamp < recent }
                 .map(\.key).sorted()
             if candidates.count > Self.maxReconcileChecks {
-                Self.logger.notice("reconcile: \(candidates.count, privacy: .public) candidates, checking the first \(Self.maxReconcileChecks, privacy: .public)")
-                candidates = Array(candidates.prefix(Self.maxReconcileChecks))
+                Self.logger.notice("reconcile: \(candidates.count, privacy: .public) candidates, checking \(Self.maxReconcileChecks, privacy: .public)")
+                // Any of them, not the first: some may be candidates every
+                // time, and must not keep the others from their turn.
+                candidates = Array(candidates.shuffled().prefix(Self.maxReconcileChecks))
             }
             var gone: [String] = []
             var checkFailure: (any Error)?

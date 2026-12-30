@@ -304,6 +304,20 @@ final class ItemsReconcileTests: XCTestCase {
         XCTAssertTrue(after.unknown.isEmpty, "each is asked for once")
     }
 
+    /// More than one pass can check, and some are candidates every time:
+    /// the others still get their turn.
+    func testItemsThatAreCheckedEveryTimeDoNotKeepOthersFromTheirTurn() async throws {
+        let api = ReconcileFakeItems()
+        let (sync, store) = try make(api)
+        let served = (1...ItemsSync.maxReconcileChecks).map { granted("it_a\($0)", num: $0) }
+        try store.upsertItems(served + [granted("it_z", num: 900)])
+        api.visible = Dictionary(uniqueKeysWithValues: served.map { ($0.id, $0) })
+        for _ in 0..<40 where try store.item(id: "it_z") != nil { await sync.reconcile() }
+        // Left out of one pass with a chance of 1 in 101; never first in
+        // line, it would be left out of all of them.
+        XCTAssertNil(try store.item(id: "it_z"))
+    }
+
     /// The user's own list settles whose an item is, without asking for it.
     func testTheUsersOwnListClearsTheMark() async throws {
         let api = ReconcileFakeItems()

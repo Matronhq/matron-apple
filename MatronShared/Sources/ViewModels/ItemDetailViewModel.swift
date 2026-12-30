@@ -1039,11 +1039,15 @@ public final class ItemDetailViewModel {
     /// arrive now are the thread as it was, not new replies (`show`).
     private var isOpeningReadMissing = false
 
-    /// Shows `thread`. Until the opening read has worked it also counts as
-    /// loaded, in the same update, so the page does not follow it to the
-    /// bottom as if someone had just replied (`shouldFollowTail`).
+    /// Shows `thread`. The first that brings more after a failed opening
+    /// read, whichever read it came from, also counts as loaded, in the same
+    /// update, so the page does not follow it to the bottom as if someone
+    /// had just replied (`shouldFollowTail`).
     private func show(_ thread: [TrackerComment]) {
-        if isOpeningReadMissing { loadedCommentCount = thread.count }
+        if isOpeningReadMissing, thread.count > comments.count {
+            loadedCommentCount = thread.count
+            isOpeningReadMissing = false
+        }
         comments = thread
     }
 
