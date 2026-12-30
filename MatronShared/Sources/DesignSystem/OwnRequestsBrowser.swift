@@ -101,6 +101,12 @@ public struct OwnRequestDetail: View {
         // the last look appears.
         .task(id: request.seq) { await reload() }
         .refreshable { await reload() }
+        #if os(iOS)
+        // This page has no list of its own, so inside a sheet it gets no
+        // background: the sheet then shows through as the opposite of the
+        // app's appearance and hides the text.
+        .background(Color(.systemBackground))
+        #endif
     }
 
     @ViewBuilder
