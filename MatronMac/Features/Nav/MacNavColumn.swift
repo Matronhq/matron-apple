@@ -138,6 +138,19 @@ struct MacNavColumn: View {
         return label
     }
 
+    /// An entry's tooltip: its title, then what its counts mean, since a
+    /// bare number does not say. On the Coordinator and the desks the
+    /// orange count is the items that chat raised that await the user and
+    /// the red one its unread messages; on the other entries the single red
+    /// count is what awaits the user there.
+    static func tooltip(_ title: String, needsYou: Int?, unread: Int?, hint: String? = nil) -> String {
+        var parts = [title]
+        if let needsYou { parts.append(needsYou == 1 ? "1 item waiting for you" : "\(needsYou) items waiting for you") }
+        if let unread { parts.append("\(unread) unread") }
+        if let hint { parts.append(hint) }
+        return parts.joined(separator: " — ")
+    }
+
     private func fixedEntry(_ entry: MacNav) -> some View {
         let count = Self.badgeCount(badges, for: entry)
         let needs = Self.badgeCount(needsYou, for: entry)
@@ -148,12 +161,12 @@ struct MacNavColumn: View {
                             .frame(height: 28)
                             .overlay(alignment: .topTrailing) {
                                 if let count {
-                                    countBadge(count)
+                                    Self.countBadge(count)
                                 }
                             }
                             .overlay(alignment: .topLeading) {
                                 if let needs {
-                                    countBadge(needs, color: .orange, leading: true)
+                                    Self.countBadge(needs, color: .orange, leading: true)
                                 }
                             }
                         Text(entry.title)
@@ -169,7 +182,8 @@ struct MacNavColumn: View {
                     .contentShape(RoundedRectangle(cornerRadius: 8))
                 }
                 .buttonStyle(.plain)
-                .help(entry.title)
+                .help(Self.tooltip(entry.title, needsYou: entry == .coordinator ? needs : count,
+                                   unread: entry == .coordinator ? count : nil))
                 .accessibilityLabel(entry == .coordinator
                                     ? Self.accessibilityLabel(entry.title, needsYou: needs, count: count)
                                     : entry.title + (count.map { ", \($0) need you" } ?? ""))
@@ -229,13 +243,13 @@ struct MacNavColumn: View {
                 PinGlyph(pin.glyph, size: 28, dimmed: pin.missing)
                     .overlay(alignment: .topTrailing) {
                         if let count {
-                            countBadge(count)
+                            Self.countBadge(count)
                         } else if hint != nil {
                             Circle().fill(Color.accentColor).frame(width: 9, height: 9).offset(x: 4, y: -3)
                         }
                     }
                     .overlay(alignment: .topLeading) {
-                        if let needs { countBadge(needs, color: .orange, leading: true) }
+                        if let needs { Self.countBadge(needs, color: .orange, leading: true) }
                     }
                 Text(pin.label)
                     .font(.caption2)
@@ -250,7 +264,8 @@ struct MacNavColumn: View {
             .contentShape(RoundedRectangle(cornerRadius: 8))
         }
         .buttonStyle(.plain)
-        .help(hint.map { "\(pin.label) — \($0)" } ?? (pin.missing ? "\(pin.label) — conversation gone" : pin.label))
+        .help(Self.tooltip(pin.label, needsYou: needs, unread: count,
+                           hint: pin.missing ? "conversation gone" : hint))
         .contextMenu {
             if let onPinAction {
                 MacPinMenu(pin: pin, successorHint: hint, readToggle: readToggles[pin.convoID],
@@ -263,9 +278,14 @@ struct MacNavColumn: View {
         .accessibilityIdentifier("nav.pin.\(pin.convoID)")
     }
 
-    private func countBadge(_ count: Int, color: Color = .red, leading: Bool = false) -> some View {
+    /// A count over an entry's glyph. It is drawn in an overlay, which
+    /// offers it only the glyph's width: without a fixed size a narrow
+    /// glyph wraps "99+" onto two lines.
+    static func countBadge(_ count: Int, color: Color = .red, leading: Bool = false) -> some View {
         Text(count > 99 ? "99+" : "\(count)")
             .font(.caption2.weight(.semibold))
+            .lineLimit(1)
+            .fixedSize()
             .foregroundStyle(.white)
             .padding(.horizontal, 5)
             .padding(.vertical, 1)
