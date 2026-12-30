@@ -38,6 +38,14 @@ final class ItemDetailViewModelTests: XCTestCase {
             if holdRefresh { holdRefresh = false; await withCheckedContinuation { refreshGate = $0 } }
             refetched.append(id)
         }
+        /// How many of the next reads fail.
+        var failingReads = 0
+        func refreshItemSucceeded(id: String) async -> Bool {
+            await refreshItem(id: id)
+            guard failingReads > 0 else { return true }
+            failingReads -= 1
+            return false
+        }
         /// The `action` each enqueued comment carried, in order.
         var actions: [String?] = []
         /// The `replyTo` each enqueued comment carried, in order.
@@ -204,6 +212,33 @@ final class ItemDetailViewModelTests: XCTestCase {
         vm.stop()
         vm.start()
         try await waitUntil { sync.refetched.count == 2 && vm.loadedCommentCount == 1 }
+    }
+
+    /// A read that fails as the item opens is tried again until one works;
+    /// the thread used to stay as it was until the item changed.
+    func testAFailedOpeningReadIsTriedAgainUntilItArrives() async throws {
+        let sync = Sync(); let store = Store()
+        sync.failingReads = 2
+        let vm = ItemDetailViewModel(itemID: "it_1", store: store, api: API(), sync: sync)
+        vm.openingReadRetryDelays = [.milliseconds(10), .milliseconds(10), .milliseconds(10), .milliseconds(10)]
+        vm.start()
+        try await waitUntil { sync.refetched.count == 3 }
+        XCTAssertNotNil(vm.loadedCommentCount, "the page does not wait for the new tries")
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(sync.refetched.count, 3, "nothing more is asked for once the thread is here")
+        vm.stop()
+    }
+
+    func testClosingTheItemEndsTheNewTries() async throws {
+        let sync = Sync(); let store = Store()
+        sync.failingReads = 100
+        let vm = ItemDetailViewModel(itemID: "it_1", store: store, api: API(), sync: sync)
+        vm.openingReadRetryDelays = Array(repeating: .milliseconds(50), count: 4)
+        vm.start()
+        try await waitUntil { vm.loadedCommentCount != nil }
+        vm.stop()
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(sync.refetched.count, 1)
     }
 
     /// Bugbot (PR #198, round 4): the comments subscription taken at

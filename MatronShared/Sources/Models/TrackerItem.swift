@@ -386,10 +386,15 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
         /// predates the fields.
         let recommendedAction: String?
         let recommendedReason: String?
+        /// The journal says the item is another person's (`owner`, sent only
+        /// on an item they share). Read only from a fresh fetch, like
+        /// `consentKind`: the local store keeps it as a mark of its own.
+        let sharedByAnother: Bool
     }
 
     public var id: String { storage.fields.id }
     public var consentKind: String? { storage.fields.consentKind }
+    public var sharedByAnother: Bool { storage.fields.sharedByAnother }
     public var stepUp: Bool { storage.fields.stepUp }
     public var subject: [String: String]? { storage.fields.subject }
     public var num: Int { storage.fields.num }
@@ -447,7 +452,8 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
                 deviceName: String? = nil, stepUp: Bool = false, subject: [String: String]? = nil,
                 consentKind: String? = nil, multiSelect: Bool = false, chosenActions: [String]? = nil,
                 integrationSource: IntegrationSource? = nil, pendingOwner: Bool = false,
-                recommendedAction: String? = nil, recommendedReason: String? = nil) {
+                recommendedAction: String? = nil, recommendedReason: String? = nil,
+                sharedByAnother: Bool = false) {
         storage = Storage(Fields(
             id: id, num: num, kind: kind, state: state, resolution: resolution, awaiting: awaiting, rank: rank,
             title: title, body: body, labels: labels, links: links, attachments: attachments,
@@ -463,7 +469,8 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
             },
             stepUp: stepUp, subject: subject, consentKind: consentKind,
             integrationSource: integrationSource, pendingOwner: pendingOwner,
-            recommendedAction: Self.nonEmpty(recommendedAction), recommendedReason: Self.nonEmpty(recommendedReason)))
+            recommendedAction: Self.nonEmpty(recommendedAction), recommendedReason: Self.nonEmpty(recommendedReason),
+            sharedByAnother: sharedByAnother))
     }
 
     /// A trimmed string, or `nil` when nothing is left.
@@ -518,7 +525,8 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
             integrationSource: IntegrationSource(json: json["source"]),
             pendingOwner: json["pending_owner"] as? Bool ?? false,
             recommendedAction: json["recommended_action"] as? String,
-            recommendedReason: json["recommended_reason"] as? String)
+            recommendedReason: json["recommended_reason"] as? String,
+            sharedByAnother: json["owner"] is [String: Any])
     }
 
     /// Where a closed item sorts in the For you list's Closed tab, and the

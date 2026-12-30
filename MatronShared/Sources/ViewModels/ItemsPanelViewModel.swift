@@ -50,6 +50,9 @@ public protocol ItemsSyncing: Sendable {
     @discardableResult
     func refresh(scope: ItemsScope) async -> ItemsRefreshOutcome
     func refreshItem(id: String) async
+    /// `refreshItem`, then whether the item and its thread arrived: `false`
+    /// when the read failed, so an open page can try again.
+    func refreshItemSucceeded(id: String) async -> Bool
     /// `action` marks the reply as a tap on that action (`nil` for a typed
     /// reply) and `replyTo` names the comment whose buttons it answers
     /// (`nil` for the item's own); both ride the outbox row to the POST.
@@ -128,6 +131,12 @@ public extension ItemsSyncing {
     /// as a typed reply: the words still go.
     func enqueueSelection(itemID: String, localID: String, selected: [String], body: String, replyTo: String?) async {
         await enqueueComment(itemID: itemID, localID: localID, body: body, attachments: [], action: nil, replyTo: nil)
+    }
+
+    /// A sync that cannot tell counts every read as arrived.
+    func refreshItemSucceeded(id: String) async -> Bool {
+        await refreshItem(id: id)
+        return true
     }
 
     /// A sync with no notion of taps queues the label as an action reply.

@@ -76,6 +76,16 @@ final class MissionsAPITests: XCTestCase {
         XCTAssertEqual(detail.conversations.map(\.id), ["c1"])
     }
 
+    /// The detail names the owner of a shared mission once, on the mission.
+    func testTheItemsOfAnotherPersonsMissionAreMarkedAsTheirs() throws {
+        var mission = MissionModelTests.missionJSON
+        var obj: [String: Any] = ["mission": mission, "items": [ItemsAPITests.itemJSON]]
+        XCTAssertEqual(try JournalAPI.decodeMissionDetail(obj).items.map(\.sharedByAnother), [false])
+        mission["owner"] = ["user_id": 2, "name": "bob"] as [String: Any]
+        obj["mission"] = mission
+        XCTAssertEqual(try JournalAPI.decodeMissionDetail(obj).items.map(\.sharedByAnother), [true])
+    }
+
     func testDecodeMissionDetailWithoutAMissionIsATransportError() {
         XCTAssertThrowsError(try JournalAPI.decodeMissionDetail(["milestones": []])) { error in
             guard case JournalAPIError.transport = error else { return XCTFail("expected .transport, got \(error)") }

@@ -1001,7 +1001,7 @@ public final class ItemDetailViewModel {
         refreshTask?.cancel()
         loadedCommentCount = nil
         refreshTask = Task { [weak self] in
-            await self?.sync.refreshItem(id: id)
+            let arrived = await self?.sync.refreshItemSucceeded(id: id) ?? true
             guard let self, !Task.isCancelled else { return }
             // Drop the old subscription first: its `for await` guard sees
             // the cancellation, so a pre-refetch snapshot it still holds
@@ -1011,8 +1011,27 @@ public final class ItemDetailViewModel {
             if let fresh = try? self.store.comments(itemID: id) { self.comments = fresh }
             self.loadedCommentCount = self.comments.count
             self.refreshSpawnConsent()
+            if !arrived { self.retryOpeningRead() }
         }
     }
+
+    /// The read that opening the item makes failed (a dropped request on a
+    /// poor connection), and nothing else asks for the thread until the item
+    /// changes or is opened again: try again, a little later each time. What
+    /// arrives reaches the page through `subscribeComments`.
+    private func retryOpeningRead() {
+        let id = itemID, delays = openingReadRetryDelays
+        tasks.append(Task { [weak self] in
+            for delay in delays {
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, let sync = self?.sync else { return }
+                if await sync.refreshItemSucceeded(id: id) { return }
+            }
+        })
+    }
+
+    /// How long to wait before each new try of a failed opening read.
+    var openingReadRetryDelays: [Duration] = [.seconds(1), .seconds(3), .seconds(8), .seconds(20)]
 
     /// How often an open item that shows its session working is re-read.
     var workingRecheckInterval: Duration = .seconds(30)

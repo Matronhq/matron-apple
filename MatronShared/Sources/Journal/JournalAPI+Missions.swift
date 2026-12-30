@@ -106,10 +106,16 @@ extension JournalAPI: MissionsProviding {
     }
 
     static func decodeMissionDetail(_ obj: [String: Any]) throws -> MissionDetail {
-        MissionDetail(
+        // A mission another person shares names its owner once, on the
+        // mission; its items are that person's too.
+        let owner = (obj["mission"] as? [String: Any])?["owner"] as? [String: Any]
+        let items = (obj["items"] as? [[String: Any]] ?? []).map { row in
+            owner.map { row.merging(["owner": $0]) { own, _ in own } } ?? row
+        }
+        return MissionDetail(
             mission: try decodeMission(obj),
             milestones: (obj["milestones"] as? [[String: Any]] ?? []).compactMap(Milestone.init(json:)),
-            items: (obj["items"] as? [[String: Any]] ?? []).compactMap(TrackerItem.init(json:)),
+            items: items.compactMap(TrackerItem.init(json:)),
             conversations: (obj["conversations"] as? [[String: Any]] ?? []).compactMap(MissionConversation.init(json:)))
     }
 

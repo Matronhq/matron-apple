@@ -530,13 +530,15 @@ class ItemsSyncTests: XCTestCase {
     /// actually fetched.
     func testRefreshPagesAndUsesWatermark() async throws {
         let api = FakeItems()
-        api.listResponses = [ItemsPage(items: [item("a", num: 1, updated: 10)], nextCursor: "n"), ItemsPage(items: [item("b", num: 2, updated: 20)], nextCursor: nil)]
+        // Newest first, as the journal lists them.
+        api.listResponses = [ItemsPage(items: [item("b", num: 2, updated: 20)], nextCursor: "n"), ItemsPage(items: [item("a", num: 1, updated: 10)], nextCursor: nil)]
         let (sync, store, _, _) = try make(api: api)
         await sync.refresh(scope: .convo("c1"))
         XCTAssertEqual(try store.items(scope: .all).count, 2)
         XCTAssertEqual(api.listQueries.count, 2); XCTAssertEqual(api.listQueries[1].cursor, "n"); XCTAssertEqual(api.listQueries[0].convoID, "c1")
         XCTAssertNil(api.listQueries[0].since, "no persisted watermark yet for this scope → full fetch")
-        XCTAssertEqual(try store.itemsWatermark(scope: .convo("c1")), Date(timeIntervalSince1970: 20), "watermark = newest updated_at seen across every fetched page, persisted only after the pagination loop completes")
+        XCTAssertEqual(try store.itemsWatermark(scope: .convo("c1")), Date(timeIntervalSince1970: 20), "watermark = newest updated_at seen across every fetched page")
+        XCTAssertNil(try store.itemsListCursor(scope: .convo("c1")), "nothing is left to read")
 
         // A second refresh of the SAME scope now uses that persisted watermark.
         api.listResponses = [ItemsPage(items: [], nextCursor: nil)]
@@ -606,29 +608,34 @@ class ItemsSyncTests: XCTestCase {
         XCTAssertEqual(try store.itemsLastUserInputBackfilled(), true)
     }
 
-    /// CRITICAL #1: a throw partway through pagination must NOT persist a
-    /// watermark for whatever pages happened to land first — that would
-    /// permanently convince the next refresh it's already caught up past a
-    /// gap it never actually fetched (the journal returns `sort=updated`
-    /// DESC, so the pages that DID land are the newest ones; a naive "read
-    /// MAX(updated_at) back from the table" watermark would look correct
-    /// while silently missing everything after the failure).
-    func testMidPaginationFailureLeavesWatermarkUnset() async throws {
+    /// CRITICAL #1: a throw partway through pagination must NOT leave a
+    /// watermark on its own for whatever pages happened to land first —
+    /// that would permanently convince the next refresh it's already caught
+    /// up past a gap it never actually fetched (the journal returns
+    /// `sort=updated` DESC, so the pages that DID land are the newest ones;
+    /// a naive "read MAX(updated_at) back from the table" watermark would
+    /// look correct while silently missing everything after the failure).
+    /// The cursor of the first page not read is kept with it, and the next
+    /// refresh reads on from there.
+    func testMidPaginationFailureKeepsThePlaceOfTheUnreadPages() async throws {
         struct BoomError: Error {}
         let api = FakeItems()
         api.listResponses = [ItemsPage(items: [item("a", num: 1, updated: 10)], nextCursor: "n")]
         api.listErrorQueue = [nil, BoomError()] // call 1 succeeds (page 1), call 2 throws
         let (sync, store, _, _) = try make(api: api)
         await sync.refresh(scope: .all)
-        XCTAssertNil(try store.itemsWatermark(scope: .all), "mid-pagination failure must not persist a partial watermark")
+        XCTAssertEqual(try store.itemsListCursor(scope: .all), "n", "the watermark never stands without the place of the gap")
         XCTAssertEqual(try store.items(scope: .all).count, 1, "page 1's item, upserted before the failure, is still cached")
 
-        // The NEXT refresh is still a full fetch — not poisoned by a
-        // watermark that believed it covered the gap.
+        // The NEXT refresh fetches what changed, then the gap.
         api.listErrorQueue = []
-        api.listResponses = [ItemsPage(items: [], nextCursor: nil)]
+        api.listResponses = [ItemsPage(items: [], nextCursor: nil), ItemsPage(items: [item("b", num: 2, updated: 5)], nextCursor: nil)]
         await sync.refresh(scope: .all)
-        XCTAssertNil(api.listQueries.last?.since, "no persisted watermark → next refresh is a full fetch")
+        XCTAssertEqual(api.listQueries.count, 4)
+        XCTAssertNotNil(api.listQueries[2].since); XCTAssertNil(api.listQueries[2].cursor)
+        XCTAssertNil(api.listQueries[3].since); XCTAssertEqual(api.listQueries[3].cursor, "n")
+        XCTAssertEqual(try store.items(scope: .all).count, 2)
+        XCTAssertNil(try store.itemsListCursor(scope: .all))
     }
 
     /// Fix round 3: `refreshItem` has always coalesced per id; `refresh`
@@ -974,9 +981,9 @@ class ItemsSyncTests: XCTestCase {
         XCTAssertEqual(try store.item(id: "it_1")?.awaiting, .agent)
     }
 
-    /// Fix round 2, IMPORTANT #2: a truncated pagination run (repeated
-    /// `nextCursor`, or the 50-page cap — same code path) must not persist
-    /// a watermark for the pages that DID land. The journal returns
+    /// Fix round 2, IMPORTANT #2: a pagination run cut short by a repeated
+    /// `nextCursor` must not persist a watermark for the pages that DID
+    /// land. The journal returns
     /// `sort=updated` DESC, so bailing out early always leaves an older,
     /// unfetched tail — persisting a watermark here would make the NEXT
     /// refresh believe that tail was already covered and skip it forever.

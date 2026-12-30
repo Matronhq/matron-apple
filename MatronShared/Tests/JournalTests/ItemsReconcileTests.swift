@@ -72,6 +72,9 @@ final class ItemsReconcileTests: XCTestCase {
         return (sync, store)
     }
 
+    /// The ids of every cached item.
+    private func ids(_ store: JournalStore) throws -> Set<String> { Set(try store.items(scope: .all).map(\.id)) }
+
     // MARK: store
 
     func testDeleteItemsRemovesRowsAndCommentsButKeepsItemsWithOutboxRows() throws {
@@ -89,7 +92,7 @@ final class ItemsReconcileTests: XCTestCase {
         XCTAssertNotNil(try store.item(id: "it_b"), "an item with an outbox row is kept")
         XCTAssertNotNil(try store.item(id: "it_c"))
         XCTAssertEqual(try store.itemOutboxItemIDs(), ["it_b"])
-        XCTAssertEqual(Set(try store.itemUpdatedAts().keys), ["it_b", "it_c"])
+        XCTAssertEqual(try ids(store), ["it_b", "it_c"])
     }
 
     func testDeleteItemsDropsTheRowFromTheItemsList() async throws {
@@ -116,27 +119,23 @@ final class ItemsReconcileTests: XCTestCase {
         XCTAssertEqual(try store.comments(itemID: "it_gone"), [])
         XCTAssertNotNil(try store.item(id: "it_own"))
         XCTAssertNotNil(try store.item(id: "it_kept"))
-        XCTAssertEqual(api.itemCalls, ["it_gone"], "only the row missing from both lists is checked")
-        let shared = api.queries.filter(\.shared)
-        XCTAssertEqual(shared.count, 1)
-        XCTAssertNil(api.queries.first { !$0.shared }?.since, "the reconcile reads the whole list, not since a watermark")
+        XCTAssertEqual(api.itemCalls, ["it_gone"], "only the row missing from the shared list is checked")
+        XCTAssertEqual(api.queries.map(\.shared), [true], "the user's own list is not read")
     }
 
-    func testReconcileReadsEveryPageOfBothLists() async throws {
+    func testReconcileReadsEveryPageOfTheSharedList() async throws {
         let api = ReconcileFakeItems()
         let (sync, store) = try make(api)
         try store.upsertItems([own("it_1", num: 1), own("it_2", num: 2), granted("it_3", num: 3), granted("it_4", num: 4)])
-        api.ownPages = [ItemsPage(items: [own("it_1", num: 1)], nextCursor: "o2"),
-                        ItemsPage(items: [own("it_2", num: 2)], nextCursor: nil)]
         api.sharedPages = [ItemsPage(items: [granted("it_3", num: 3)], nextCursor: "s2"),
                            ItemsPage(items: [granted("it_4", num: 4)], nextCursor: nil)]
 
         let outcome = await sync.reconcile()
         XCTAssertEqual(outcome, .succeeded)
 
-        XCTAssertEqual(Set(try store.itemUpdatedAts().keys), ["it_1", "it_2", "it_3", "it_4"])
+        XCTAssertEqual(try ids(store), ["it_1", "it_2", "it_3", "it_4"])
         XCTAssertEqual(api.itemCalls, [])
-        XCTAssertEqual(api.queries.map(\.cursor), [nil, "o2", nil, "s2"])
+        XCTAssertEqual(api.queries.map(\.cursor), [nil, "s2"])
     }
 
     func testReconcileKeepsARowTheJournalStillServesOnItsOwn() async throws {
@@ -144,8 +143,8 @@ final class ItemsReconcileTests: XCTestCase {
         let (sync, store) = try make(api)
         // Updated while the list was being paged, so it slipped past the
         // cursor: absent from the list, but the journal still serves it.
-        try store.upsertItems([own("it_moved", num: 5)])
-        api.visible = ["it_moved": own("it_moved", num: 5)]
+        try store.upsertItems([granted("it_moved", num: 5)])
+        api.visible = ["it_moved": granted("it_moved", num: 5)]
 
         let outcome = await sync.reconcile()
         XCTAssertEqual(outcome, .succeeded)
@@ -157,16 +156,15 @@ final class ItemsReconcileTests: XCTestCase {
         let api = ReconcileFakeItems()
         let (sync, store) = try make(api)
         try store.upsertItems([own("it_own", num: 1), granted("it_g", num: 2)])
-        api.ownError = JournalAPIError.transport("offline")
+        api.sharedError = JournalAPIError.transport("offline")
 
         guard case .failed = await sync.reconcile() else { return XCTFail("expected a failure") }
-        XCTAssertEqual(Set(try store.itemUpdatedAts().keys), ["it_own", "it_g"])
+        XCTAssertEqual(try ids(store), ["it_own", "it_g"])
         XCTAssertEqual(api.itemCalls, [])
 
-        api.ownError = nil
         api.sharedError = JournalAPIError.http(status: 400, message: "bad_request")
         guard case .failed = await sync.reconcile() else { return XCTFail("expected a failure") }
-        XCTAssertEqual(Set(try store.itemUpdatedAts().keys), ["it_own", "it_g"],
+        XCTAssertEqual(try ids(store), ["it_own", "it_g"],
                        "a journal that cannot list shared items removes nothing")
     }
 
@@ -175,11 +173,13 @@ final class ItemsReconcileTests: XCTestCase {
         let (sync, store) = try make(api)
         try store.upsertItems([granted("it_g", num: 2)])
         // A cursor that repeats: the list never completes.
-        api.ownPages = [ItemsPage(items: [], nextCursor: "x"), ItemsPage(items: [], nextCursor: "x")]
+        api.sharedPages = [ItemsPage(items: [], nextCursor: "x"), ItemsPage(items: [], nextCursor: "x")]
 
         guard case .failed = await sync.reconcile() else { return XCTFail("expected a failure") }
         XCTAssertNotNil(try store.item(id: "it_g"))
         XCTAssertEqual(api.itemCalls, [])
+        let due = await sync.reconcileDue()
+        XCTAssertFalse(due, "the next reconnect would only read the same list again")
     }
 
     func testAnEmptyListRemovesOnlyWhatTheJournalConfirmsGone() async throws {
@@ -243,7 +243,69 @@ final class ItemsReconcileTests: XCTestCase {
         let outcome = await sync.reconcile()
         XCTAssertEqual(outcome, .succeeded)
 
-        XCTAssertEqual(Set(try store.itemUpdatedAts().keys), ["it_own"])
+        XCTAssertEqual(try ids(store), [], "a refresh brings the user's own; nobody else's are added")
+    }
+
+    // MARK: whose item it is
+
+    /// An item shared by the per-repo rule keeps its origin conversation:
+    /// only `owner` says it is another person's.
+    private func shared(_ id: String, num: Int) -> TrackerItem {
+        TrackerItem(id: id, num: num, kind: .task, title: "Theirs", originConvoID: "c_bob", updatedAt: old, sharedByAnother: true)
+    }
+
+    func testAnItemSharedWithItsConversationIsRemovedOnceItIsNoLongerServed() async throws {
+        let api = ReconcileFakeItems()
+        let (sync, store) = try make(api)
+        try store.upsertItems([own("it_own", num: 1), shared("it_s", num: 2)])
+        // A later copy that does not name the owner does not clear the mark.
+        try store.upsertItems([TrackerItem(id: "it_s", num: 2, kind: .task, title: "Renamed", originConvoID: "c_bob",
+                                           updatedAt: old.addingTimeInterval(1))])
+        XCTAssertEqual(Set(try store.sharedItemUpdatedAts().keys), ["it_s"])
+
+        let outcome = await sync.reconcile()
+        XCTAssertEqual(outcome, .succeeded)
+        XCTAssertEqual(try ids(store), ["it_own"])
+    }
+
+    func testAnItemCachedBeforeTheMarkIsLearnedFromTheSharedList() async throws {
+        let api = ReconcileFakeItems()
+        let (sync, store) = try make(api)
+        try store.upsertItems([own("it_own", num: 1), TrackerItem(id: "it_s", num: 2, kind: .task, title: "Theirs",
+                                                                  originConvoID: "c_bob", updatedAt: old)])
+        api.sharedPages = [ItemsPage(items: [shared("it_s", num: 2)], nextCursor: nil)]
+        await sync.reconcile()
+        XCTAssertEqual(try ids(store), ["it_own", "it_s"])
+
+        // The share ended.
+        await sync.reconcile()
+        XCTAssertEqual(api.itemCalls, ["it_s"])
+        XCTAssertEqual(try ids(store), ["it_own"])
+    }
+
+    func testTheSharedListIsReadOnlyAsFarAsNeeded() async throws {
+        let api = ReconcileFakeItems()
+        let (sync, store) = try make(api)
+        await sync.reconcile()
+        XCTAssertEqual(api.queries.count, 1, "the first pass looks for items cached before the mark")
+        await sync.reconcile()
+        XCTAssertEqual(api.queries.count, 1, "nothing here is another person's: nothing to ask")
+
+        try store.upsertItems([granted("it_g", num: 3)])
+        api.sharedPages = [ItemsPage(items: [granted("it_x", num: 9), granted("it_g", num: 3)], nextCursor: "s2")]
+        let outcome = await sync.reconcile()
+        XCTAssertEqual(outcome, .succeeded)
+        XCTAssertEqual(api.queries.count, 2, "every shared item here has been seen on the first page")
+        XCTAssertEqual(try ids(store), ["it_g"])
+    }
+
+    func testAnOwnerInTheJSONMarksTheItem() throws {
+        var json = ItemsAPITests.itemJSON
+        XCTAssertFalse(try XCTUnwrap(TrackerItem(json: json)).sharedByAnother)
+        json["owner"] = NSNull()
+        XCTAssertFalse(try XCTUnwrap(TrackerItem(json: json)).sharedByAnother)
+        json["owner"] = ["user_id": 2, "name": "bob"] as [String: Any]
+        XCTAssertTrue(try XCTUnwrap(TrackerItem(json: json)).sharedByAnother)
     }
 
     func testReconcileIsDueOncePerSessionThenPerInterval() async throws {
