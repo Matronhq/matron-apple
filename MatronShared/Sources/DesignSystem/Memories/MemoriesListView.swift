@@ -12,9 +12,14 @@ public struct MemoriesListView: View {
         public var isSupported: Bool
         public var isLoading: Bool
         public var loadError: String?
-        public init(memories: [Memory]?, isSupported: Bool, isLoading: Bool, loadError: String? = nil) {
+        /// "Showing what was loaded … ago": said in place of the refresh
+        /// error while the list on screen is an older copy.
+        public var staleNotice: String?
+        public init(memories: [Memory]?, isSupported: Bool, isLoading: Bool, loadError: String? = nil,
+                    staleNotice: String? = nil) {
             self.memories = memories; self.isSupported = isSupported; self.isLoading = isLoading
             self.loadError = loadError
+            self.staleNotice = staleNotice
         }
     }
 
@@ -181,7 +186,8 @@ public struct MemoriesListView: View {
             // never clear it) but says it may be out of date.
             if let loadError = model.loadError {
                 HStack(spacing: 6) {
-                    Text("Couldn't refresh memories, so they may be out of date.")
+                    Text(model.staleNotice.map { "\($0)." }
+                         ?? "Couldn't refresh memories, so they may be out of date.")
                     Button("Try again") { Task { await onRefresh() } }
                 }
                 .font(.caption)

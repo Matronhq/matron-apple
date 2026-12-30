@@ -26,13 +26,6 @@ public final class ChatListViewModel {
     /// re-evaluate on every snapshot the way a read of `groups` does.
     public private(set) var hasChats: Bool = false
     public private(set) var isLoading: Bool = true
-    /// Sum of `unreadCount` across every chat in `groups`. Drives the
-    /// app-icon badge (iOS `UNUserNotificationCenter.setBadgeCount`)
-    /// and the macOS dock badge (`NSApp.dockTile.badgeLabel`). Updated
-    /// in lockstep with `groups` from inside the snapshot consumer
-    /// loop so the host's `.onChange` listener fires exactly once per
-    /// snapshot — no separate stream wiring needed.
-    public private(set) var totalUnread: Int = 0
     /// Last error raised by the upstream `chatSummaries()` stream. Phase 2
     /// surfaces this as a banner / `ContentUnavailableView` overlay so a
     /// `SyncReadyError.timeout` doesn't manifest as an "infinite spinner
@@ -41,9 +34,9 @@ public final class ChatListViewModel {
     public private(set) var error: String?
 
     /// The Coordinator's conversation (Coordinator redesign §3b/§3c): left
-    /// out of `groups` — the Conversations list — but still counted in
-    /// `totalUnread` and published as `hiddenSummary` for the Coordinator
-    /// button's unread dot and the panel / sheet title. `nil` hides nothing.
+    /// out of `groups` — the Conversations list — but published as
+    /// `hiddenSummary` for the Coordinator button's unread dot and the
+    /// panel / sheet title. `nil` hides nothing.
     /// Changing it re-partitions the latest snapshot at once.
     public var hiddenConversationID: String? {
         didSet {
@@ -87,7 +80,7 @@ public final class ChatListViewModel {
     /// them — and that the user has not opened since. Rows draw a "New"
     /// marker for these: the arrival is shown in the list, never by taking
     /// the selection. In memory only: a relaunch starts
-    /// clean, and the unread badge carries on from there.
+    /// clean, and the row's unread count carries on from there.
     public private(set) var newConversationIDs: Set<String> = []
 
     /// A session arrived quietly (`NewConversation.startedHere == false`).
@@ -189,11 +182,10 @@ public final class ChatListViewModel {
         partition(snapshot, hiding: hiding, pinned: pinned)
     }
 
-    /// One snapshot split for the list: the grouped rows, the whole unread
-    /// count, the Coordinator's summary and the pinned chats'.
+    /// One snapshot split for the list: the grouped rows, the
+    /// Coordinator's summary and the pinned chats'.
     public struct Partition: Equatable, Sendable {
         public var groups: [GroupedSummaries]
-        public var totalUnread: Int
         public var hidden: ChatSummary?
         public var pinned: [String: ChatSummary]
         /// Every chat's id and title, hidden and pinned ones too.
@@ -209,9 +201,7 @@ public final class ChatListViewModel {
         }
     }
 
-    /// Splits the hidden chat and the pinned ones out of a snapshot. Unread
-    /// counts the whole snapshot: the app and dock badges include the
-    /// Coordinator and the desks.
+    /// Splits the hidden chat and the pinned ones out of a snapshot.
     public nonisolated static func partition(_ snapshot: [ChatSummary], hiding hiddenID: String?,
                                              pinned pinnedIDs: Set<String> = []) -> Partition {
         let hidden = hiddenID.flatMap { id in snapshot.first { $0.id == id } }
@@ -226,8 +216,7 @@ public final class ChatListViewModel {
             }
             visible.append(summary)
         }
-        return Partition(groups: group(summaries: visible), totalUnread: snapshot.reduce(0) { $0 + $1.unreadCount },
-                         hidden: hidden, pinned: pinned,
+        return Partition(groups: group(summaries: visible), hidden: hidden, pinned: pinned,
                          titles: snapshot.map { ChatTitle(id: $0.id, title: $0.title) })
     }
 
@@ -309,7 +298,6 @@ public final class ChatListViewModel {
             OffMainRelease.replace(&allTitles, with: partition.titles)
             causes.note("ChatList.allTitles")
         }
-        if totalUnread != partition.totalUnread { totalUnread = partition.totalUnread; causes.note("ChatList.totalUnread") }
         if isLoading { isLoading = false }
         if error != nil { error = nil }
     }

@@ -23,6 +23,9 @@ public protocol ItemsStoreReading: Sendable {
     func itemOutboxRows(itemID: String) throws -> [ItemOutboxRecord]
     /// Every queued "create" outbox row, feeding `ItemsPanelViewModel.pendingCreates`.
     func itemOutboxCreatesStream() -> AsyncStream<[ItemOutboxRecord]>
+    /// The items with an answer tap on their own buttons waiting in the
+    /// outbox (`JournalStore.itemOutboxQueuedTapItemIDsStream`).
+    func itemOutboxQueuedTapItemIDsStream() -> AsyncStream<Set<String>>
     /// The sections for a scope, kept by the store's items index.
     func itemSectionsStream(scope: ItemsScope) -> AsyncStream<ItemsIndexSections>
     /// Only the open items that await the user, newest update first: the
@@ -34,6 +37,8 @@ extension JournalStore: ItemsStoreReading {}
 
 public extension ItemsStoreReading {
     func needsUserItems() throws -> [TrackerItem]? { nil }
+    /// A store with no outbox to watch — test doubles.
+    func itemOutboxQueuedTapItemIDsStream() -> AsyncStream<Set<String>> { AsyncStream { $0.finish() } }
     func itemSectionsStream(scope: ItemsScope) -> AsyncStream<ItemsIndexSections> { AsyncStream { $0.finish() } }
 }
 
@@ -49,6 +54,12 @@ public protocol ItemsSyncing: Sendable {
     /// reply) and `replyTo` names the comment whose buttons it answers
     /// (`nil` for the item's own); both ride the outbox row to the POST.
     func enqueueComment(itemID: String, localID: String, body: String, attachments: [TrackerAttachment], action: String?, replyTo: String?) async
+    /// Sends a tap on a button: the item's own (`replyTo` nil) or a
+    /// follow-up question's. An answer to a question is queued with a
+    /// record of the question as the user saw it, and drained at once; an
+    /// approval is posted now or not at all (`ItemsSync.sendTap`).
+    @discardableResult
+    func sendTap(itemID: String, localID: String, label: String, replyTo: String?) async -> ItemTapOutcome
     /// Queues a multi-select answer: the ticked labels as `selected`,
     /// `replyTo` naming the asking comment (`nil` for the item's own
     /// question), `body` the text the thread shows for it. Same outbox and
@@ -66,6 +77,16 @@ public protocol ItemsSyncing: Sendable {
     /// reply the new one stands in for.
     @discardableResult
     func queueComment(itemID: String, localID: String, body: String, attachments: [TrackerAttachment], replaces: String?) async -> Bool
+    /// Queues a reply whose `files` are not uploaded yet, and returns as
+    /// soon as it is durable, as `queueComment` does. The files are moved
+    /// into the queue; the sync uploads them when there is a connection
+    /// and then posts the comment once. `attachments` are already
+    /// uploaded. `.notQueued` when nothing was queued, with the files
+    /// where they were; `.unavailable` from a sync that keeps no files
+    /// (test doubles), whose callers upload first instead.
+    @discardableResult
+    func queueReply(itemID: String, localID: String, body: String, attachments: [TrackerAttachment],
+                    files: [QueuedMediaAttachment], replaces: String?) async -> ReplyQueueResult
     /// Returns whether the outbox insert itself succeeded (fix wave, item
     /// I3) — `false` when the sync engine is stopped or the local write
     /// throws. Callers use this to tell "your item is queued" apart from
@@ -85,6 +106,11 @@ public protocol ItemsSyncing: Sendable {
     /// Withdraws a reply still in the outbox before it is posted — the
     /// item thread's Cancel.
     func cancelQueuedComment(localID: String) async -> OutboxCancelResult
+    /// Sends a create the journal refused again — the pending row's Retry.
+    func retryCreate(localID: String) async
+    /// Withdraws a create still in the outbox — the pending row's Discard.
+    @discardableResult
+    func discardCreate(localID: String) async -> OutboxCancelResult
     // `async` (rather than a plain nonisolated requirement) because
     // `ItemsSync` is an actor and its `supportedStream()` is
     // actor-isolated — an async requirement lets that isolated method
@@ -104,6 +130,13 @@ public extension ItemsSyncing {
         await enqueueComment(itemID: itemID, localID: localID, body: body, attachments: [], action: nil, replyTo: nil)
     }
 
+    /// A sync with no notion of taps queues the label as an action reply.
+    @discardableResult
+    func sendTap(itemID: String, localID: String, label: String, replyTo: String?) async -> ItemTapOutcome {
+        await enqueueComment(itemID: itemID, localID: localID, body: label, attachments: [], action: label, replyTo: replyTo)
+        return .queued
+    }
+
     /// Nothing is ever deferred — test doubles and read-only hosts.
     func deferredItemsRead() async -> AsyncStream<Set<String>> { AsyncStream { $0.finish() } }
 
@@ -113,6 +146,11 @@ public extension ItemsSyncing {
     func queueComment(itemID: String, localID: String, body: String, attachments: [TrackerAttachment], replaces: String?) async -> Bool {
         await queueComment(itemID: itemID, localID: localID, body: body, attachments: attachments)
     }
+
+    /// No queue for files: the caller uploads them itself.
+    @discardableResult
+    func queueReply(itemID: String, localID: String, body: String, attachments: [TrackerAttachment],
+                    files: [QueuedMediaAttachment], replaces: String?) async -> ReplyQueueResult { .unavailable }
 }
 extension ItemsSync: ItemsSyncing {}
 
@@ -123,6 +161,10 @@ public extension ItemsSyncing {
     func retryComments(itemID: String) async { await drainOutbox() }
     /// No outbox to withdraw from.
     func cancelQueuedComment(localID: String) async -> OutboxCancelResult { .failed }
+    /// No outbox: nothing was refused, nothing to send again or discard.
+    func retryCreate(localID: String) async {}
+    @discardableResult
+    func discardCreate(localID: String) async -> OutboxCancelResult { .failed }
 }
 
 /// `TrackerItem.rank` is `let` (the model has no mutation API) — this is
@@ -183,8 +225,12 @@ public final class ItemsPanelViewModel {
         public let title: String
         public let attempts: Int
         public let lastError: String?
-        public init(id: String, kind: ItemKind, title: String, attempts: Int, lastError: String?) {
+        /// The journal refused this create (`lastError` says why): it is
+        /// kept, not retried, until the user sends it again or discards it.
+        public let isRefused: Bool
+        public init(id: String, kind: ItemKind, title: String, attempts: Int, lastError: String?, isRefused: Bool = false) {
             self.id = id; self.kind = kind; self.title = title; self.attempts = attempts; self.lastError = lastError
+            self.isRefused = isRefused
         }
     }
 
@@ -228,6 +274,11 @@ public final class ItemsPanelViewModel {
     /// changes whenever any awaiting item is touched, these two far less
     /// often — so a touched item no longer re-evaluates the whole window.
     public private(set) var awaitingYouCount = 0
+    /// The app icon and Dock badge: the For you count, or `nil` until the
+    /// store has been read. A launch starts at zero before that, and writing
+    /// that zero would clear a badge a push set while the app was closed.
+    public var appBadgeCount: Int? { hasReadAwaiting ? awaitingYouCount : nil }
+    private var hasReadAwaiting = false
     public private(set) var awaitingOriginConvoIDs: Set<String> = []
     /// The store's latest awaiting list, before `tapsInFlight` is hidden.
     private var awaitingSource: [TrackerItem] = []
@@ -239,6 +290,12 @@ public final class ItemsPanelViewModel {
     /// Watches each in-flight tap's outbox row until it is posted or
     /// refused.
     private var tapWatches: [String: Task<Void, Never>] = [:]
+    /// Items whose answer tap is waiting in the outbox, read from the
+    /// outbox itself. `tapsInFlight` lives only as long as this object, so
+    /// after the app is closed and opened again this is what keeps a row
+    /// that was already answered from being offered a second time.
+    private var queuedTapItemIDs: Set<String> = []
+    private var queuedTapsTask: Task<Void, Never>?
     /// Ranks staged by drag reorders the journal hasn't confirmed yet,
     /// laid over every store emission until it does — the store still
     /// holds the pre-move rank, so without this a write landing mid-flight
@@ -446,6 +503,7 @@ public final class ItemsPanelViewModel {
         publishGeneration += 1
         itemsTask?.cancel(); itemsTask = nil
         pendingCreatesTask?.cancel(); pendingCreatesTask = nil
+        queuedTapsTask?.cancel(); queuedTapsTask = nil
         supportedTask?.cancel(); supportedTask = nil
         refreshTask?.cancel(); refreshTask = nil
     }
@@ -495,11 +553,25 @@ public final class ItemsPanelViewModel {
                           let payload = try? JSONDecoder().decode(PendingCreatePayload.self, from: data),
                           let kind = ItemKind(rawValue: payload.kind) else { return nil }
                     if case .convo(let home) = scope, payload.convoID != home { return nil }
-                    return PendingItem(id: row.localID, kind: kind, title: payload.title, attempts: row.attempts, lastError: row.lastError)
+                    return PendingItem(id: row.localID, kind: kind, title: payload.title, attempts: row.attempts, lastError: row.lastError,
+                                       isRefused: row.isRejected)
                 }
                 if self.pendingCreates != pending {
                     self.pendingCreates = pending
                     StallCauseRecorder.shared.note("Items.pendingCreates")
+                }
+            }
+        }
+        queuedTapsTask?.cancel(); queuedTapsTask = nil
+        // Only the app-wide instance publishes `awaitingYou`.
+        if convoID == nil, scope == .all {
+            queuedTapsTask = Task { [weak self] in
+                guard let stream = self?.store.itemOutboxQueuedTapItemIDsStream() else { return }
+                for await ids in stream {
+                    guard let self, !Task.isCancelled else { return }
+                    guard ids != self.queuedTapItemIDs else { continue }
+                    self.queuedTapItemIDs = ids
+                    self.publishAwaitingYou()
                 }
             }
         }
@@ -546,6 +618,7 @@ public final class ItemsPanelViewModel {
         if convoID == nil, scope == .all {
             updateDecided(next.decided)
             updateAwaiting(next.needsYou)
+            if !hasReadAwaiting { hasReadAwaiting = true }
             if next.tasks != spareAllowanceSource {
                 OffMainRelease.replace(&spareAllowanceSource, with: next.tasks)
                 // `tasks` is already in rank order: filtering keeps it.
@@ -569,7 +642,8 @@ public final class ItemsPanelViewModel {
     }
 
     private func publishAwaitingYou() {
-        let shown = tapsInFlight.isEmpty ? awaitingSource : awaitingSource.filter { tapsInFlight[$0.id] == nil }
+        let shown = tapsInFlight.isEmpty && queuedTapItemIDs.isEmpty ? awaitingSource
+            : awaitingSource.filter { tapsInFlight[$0.id] == nil && !queuedTapItemIDs.contains($0.id) }
         if awaitingYou != shown { awaitingYou = shown; StallCauseRecorder.shared.note("Items.awaitingYou") }
         // Explicit: an `@Observable` setter only skips an equal write on
         // newer toolchains (Swift 6.3 here; CI's still notifies).
@@ -606,7 +680,7 @@ public final class ItemsPanelViewModel {
     /// refetched, and shows the journal's reason in `error`. A tap still
     /// queued (offline) keeps the row hidden while it waits.
     private func tap(_ item: TrackerItem, label: String) async {
-        guard tapsInFlight[item.id] == nil else { return }
+        guard tapsInFlight[item.id] == nil, !queuedTapItemIDs.contains(item.id) else { return }
         let localID = UUID().uuidString
         tapsInFlight[item.id] = localID
         // A tap that needs a signature (Approve on an ask aimed at a
@@ -625,7 +699,27 @@ public final class ItemsPanelViewModel {
             return
         }
         publishAwaitingYou()
-        await sync.enqueueComment(itemID: item.id, localID: localID, body: label, attachments: [], action: label, replyTo: nil)
+        // An approval is posted now or not at all: with no connection it
+        // comes straight back with the reason, and the row with it.
+        switch await sync.sendTap(itemID: item.id, localID: localID, label: label, replyTo: nil) {
+        case .queued:
+            break
+        case .sent:
+            // Posted and stored: the list now shows the item as the
+            // journal has it.
+            if tapsInFlight[item.id] == localID {
+                endTap(item.id)
+                publishAwaitingYou()
+            }
+            return
+        case .notSent(let reason):
+            if tapsInFlight[item.id] == localID {
+                endTap(item.id)
+                publishAwaitingYou()
+            }
+            error = reason
+            return
+        }
         // Answered or refused already (the drain usually posts it before
         // the enqueue returns)? Only a row still queued needs watching.
         guard tapsInFlight[item.id] == localID else { return }
@@ -679,6 +773,16 @@ public final class ItemsPanelViewModel {
     private func endTap(_ itemID: String) {
         tapsInFlight[itemID] = nil
         tapWatches.removeValue(forKey: itemID)?.cancel()
+    }
+
+    /// Retry on a create the journal refused: sends it again.
+    public func retryCreate(_ id: String) async {
+        await sync.retryCreate(localID: id)
+    }
+
+    /// Discard on a create that has not been made yet: it is never sent.
+    public func discardCreate(_ id: String) async {
+        if await sync.discardCreate(localID: id) == .failed { error = "Couldn't discard that. Try again." }
     }
 
     public func refresh() async {

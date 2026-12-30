@@ -176,65 +176,6 @@ final class ChatListViewModelTests: XCTestCase {
         XCTAssertEqual(vm.groups.flatMap(\.summaries).count, 2, "refresh-driven yield must reach the VM through the live stream")
     }
 
-    /// `totalUnread` mirrors the running sum of `ChatSummary.unreadCount`
-    /// across every snapshot. Drives the iOS app-icon badge and the
-    /// macOS dock-tile badge — both consume the published value via
-    /// `.onChange` so a regression here would silently break the badge.
-    @MainActor
-    func test_totalUnread_isSumOfUnreadCounts_acrossLatestSnapshot() async throws {
-        let bot = BotIdentity(matrixID: "@b:s", displayName: "Bot", avatarURL: nil)
-        let fake = FakeStreamingChatService()
-        fake.snapshotsToEmit = [[
-            ChatSummary(id: "!a:s", title: "A", bot: bot, lastActivity: .now, unreadCount: 3),
-            ChatSummary(id: "!b:s", title: "B", bot: bot, lastActivity: .now, unreadCount: 0),
-            ChatSummary(id: "!c:s", title: "C", bot: bot, lastActivity: .now, unreadCount: 7),
-        ]]
-        let vm = ChatListViewModel(chat: fake)
-        vm.start()
-        let start = Date()
-        while vm.groups.isEmpty && Date().timeIntervalSince(start) < 2 {
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
-        XCTAssertEqual(vm.totalUnread, 10,
-                       "totalUnread must sum unreadCount across every chat in the snapshot")
-    }
-
-    /// A subsequent yield with a different unread distribution must
-    /// update `totalUnread` in lockstep — the host's `.onChange`
-    /// listener depends on this for the badge to drop after the user
-    /// reads a chat (which causes `markAsRead()` → next snapshot drops
-    /// the count).
-    @MainActor
-    func test_totalUnread_updatesWith_eachSnapshot() async throws {
-        let bot = BotIdentity(matrixID: "@b:s", displayName: "Bot", avatarURL: nil)
-        let fake = FakeStreamingChatService()
-        fake.snapshotsToEmit = [
-            [ChatSummary(id: "!a:s", title: "A", bot: bot, lastActivity: .now, unreadCount: 5)],
-            [ChatSummary(id: "!a:s", title: "A", bot: bot, lastActivity: .now, unreadCount: 0)],
-        ]
-        let vm = ChatListViewModel(chat: fake)
-        vm.start()
-        let start = Date()
-        while vm.totalUnread != 0 && Date().timeIntervalSince(start) < 2 {
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
-        XCTAssertEqual(vm.totalUnread, 0,
-                       "second snapshot's zero-unread state must replace the prior 5")
-    }
-
-    @MainActor
-    func test_totalUnread_isZero_forEmptySnapshot() async throws {
-        let fake = FakeStreamingChatService()
-        fake.snapshotsToEmit = [[]]
-        let vm = ChatListViewModel(chat: fake)
-        vm.start()
-        let start = Date()
-        while vm.isLoading && Date().timeIntervalSince(start) < 2 {
-            try? await Task.sleep(nanoseconds: 10_000_000)
-        }
-        XCTAssertEqual(vm.totalUnread, 0, "empty snapshot must clear the badge")
-    }
-
     /// While agents are live the service yields several snapshots a second
     /// and every applied one re-diffs the whole sidebar `List`; the VM holds
     /// snapshots to one per `coalesceInterval`, keeping only the newest.
@@ -252,14 +193,14 @@ final class ChatListViewModelTests: XCTestCase {
         while vm.groups.isEmpty && Date().timeIntervalSince(start) < 2 {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
-        XCTAssertEqual(vm.totalUnread, 1, "the first snapshot applies immediately")
+        XCTAssertEqual(vm.allSummaries.count, 1, "the first snapshot applies immediately")
         try await Task.sleep(for: .milliseconds(300))
-        XCTAssertEqual(vm.totalUnread, 1, "snapshots inside the interval are held, not applied one by one")
+        XCTAssertEqual(vm.allSummaries.count, 1, "snapshots inside the interval are held, not applied one by one")
         start = Date()
-        while vm.totalUnread != 4 && Date().timeIntervalSince(start) < 4 {
+        while vm.allSummaries.count != 4 && Date().timeIntervalSince(start) < 4 {
             try? await Task.sleep(nanoseconds: 10_000_000)
         }
-        XCTAssertEqual(vm.totalUnread, 4, "the newest held snapshot lands once the interval is up")
+        XCTAssertEqual(vm.allSummaries.count, 4, "the newest held snapshot lands once the interval is up")
         XCTAssertEqual(fake.callCount, 1)
     }
 
@@ -335,7 +276,7 @@ final class ChatListViewModelTests: XCTestCase {
     /// Coordinator redesign §3b/§3c: the Coordinator's conversation is left
     /// out of the list but still counted and still findable.
     @MainActor
-    func test_hiddenConversation_leavesTheList_butStaysCountedAndSearchable() async {
+    func test_hiddenConversation_leavesTheList_butStaysSearchable() async {
         let bot = BotIdentity(matrixID: "@b:s", displayName: "Bot", avatarURL: nil)
         let fake = FakeStreamingChatService()
         fake.snapshotsToEmit = [[
@@ -348,7 +289,6 @@ final class ChatListViewModelTests: XCTestCase {
         await waitForGroups(vm)
         XCTAssertEqual(vm.groups.flatMap(\.summaries).map(\.id), ["!b:s"])
         XCTAssertEqual(vm.hiddenSummary?.id, "!coord:s")
-        XCTAssertEqual(vm.totalUnread, 3, "the badge still counts the Coordinator's unread")
         XCTAssertEqual(Set(vm.allSummaries.map(\.id)), ["!coord:s", "!b:s"])
     }
 
@@ -379,7 +319,6 @@ final class ChatListViewModelTests: XCTestCase {
         let result = ChatListViewModel.partition([a], hiding: "!a:s")
         XCTAssertTrue(result.groups.isEmpty)
         XCTAssertEqual(result.hidden?.id, "!a:s")
-        XCTAssertEqual(result.totalUnread, 4)
     }
 
     /// Pinned desk chats leave the list for their own entries, stay in the
@@ -400,7 +339,6 @@ final class ChatListViewModelTests: XCTestCase {
         vm.pinnedConversationIDs = ["!b:s"]
         XCTAssertEqual(vm.groups.flatMap(\.summaries).map(\.id), ["!c:s"])
         XCTAssertEqual(vm.pinnedSummaries["!b:s"]?.title, "B")
-        XCTAssertEqual(vm.totalUnread, 6, "desks count towards the app badge")
         XCTAssertEqual(Set(vm.allSummaries.map(\.id)), ["!a:s", "!b:s", "!c:s"], "desks stay searchable")
         vm.pinnedConversationIDs = []
         XCTAssertEqual(Set(vm.groups.flatMap(\.summaries).map(\.id)), ["!b:s", "!c:s"])
@@ -439,7 +377,6 @@ final class ChatListViewModelTests: XCTestCase {
         XCTAssertTrue(result.groups.isEmpty)
         XCTAssertEqual(result.hidden?.id, "!a:s")
         XCTAssertEqual(Array(result.pinned.keys), ["!b:s"], "the Coordinator stays the Coordinator; a missing pin has no summary")
-        XCTAssertEqual(result.totalUnread, 3)
     }
 
     /// A session that arrived without the user starting it here is marked
@@ -536,7 +473,7 @@ final class ChatListNavCountsTests: XCTestCase {
         XCTAssertEqual(vm.groups.flatMap(\.summaries).map(\.id), ["a"], "held: the new chat waits")
         gate.endHold()
         XCTAssertEqual(Set(vm.groups.flatMap(\.summaries).map(\.id)), ["a", "b"])
-        XCTAssertEqual(vm.totalUnread, 4)
+        XCTAssertEqual(vm.allSummaries.first { $0.id == "b" }?.unreadCount, 4)
     }
 
     /// A user's own change (hiding a chat) applies at once, and a parked

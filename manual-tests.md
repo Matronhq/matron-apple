@@ -427,21 +427,28 @@ If the Matron bridge also runs on this Mac, it may keep the Mac awake on its own
 
 These need push notifications working on the build, so they are for the maintainer's own build of this branch.
 
-- [ ] Hide Matron until its socket closes. Send a message that raises an alert push — the notification shows, and the Dock badge shows the account's unread count from the push (not from the stream).
-- [ ] While hidden and closed, read a chat on another device — the silent push updates the Dock badge to the lower count (or clears it at zero).
-- [ ] An event that changes the count without an alert (a muted chat) updates the badge on the next silent push, and no later than the next time Matron comes forward.
+- [ ] Hide Matron until its socket closes. Have an agent file an item that needs you — the notification shows, and the Dock badge shows the For you count from the push (not from the stream).
+- [ ] While hidden and closed, answer an item on another device — a silent push updates the Dock badge to the lower count (or clears it at zero), usually within seconds. With an older journal it waits for the next push, which can take 20 minutes.
+- [ ] An event that changes the count without an alert (an item answered elsewhere) updates the badge by silent push, and no later than the next time Matron comes forward.
 - [ ] Bring Matron forward — the badge keeps the same count after the catch-up (it must not flash to zero or double).
-- [ ] Hide Matron until closed, then send a message that raises the push badge to a number that differs from the app's own count (for example, while the chat is muted, so the app would count it differently), then bring Matron forward. When the banner is gone (the catch-up has finished), the Dock badge shows the app's own unread count, even if that equals the count from before hiding. (The tile may show the pre-hide count for a moment while the catch-up lands: it corrects itself when the count changes, and the write is what fixes the unchanged case.)
+- [ ] Hide Matron until closed, then let a push change the badge (an agent files an item) and answer that item on another device, then bring Matron forward. When the banner is gone (the catch-up has finished), the Dock badge shows the same count as the For you entry, even if that equals the count from before hiding. (The tile may show the pre-hide count for a moment while the catch-up lands: it corrects itself when the count changes, and the write is what fixes the unchanged case.)
 - [ ] Settings ▸ General ▸ Connection: the footer under "Stay connected in the background" reads "When this is off, Matron disconnects a minute after its windows are hidden or covered, to save battery. Notifications and the Dock badge still update, though changes in muted chats can take a few minutes to show. Turn this on to stay connected all the time. This uses more battery."
 - [ ] With "Stay connected in the background" on (Settings ▸ General ▸ Connection), hide Matron for 5 minutes — the socket stays open and the badge follows the stream. Off (the default): it closes after the grace.
+
+### App icon badge (iPhone and iPad)
+
+- [ ] With unread chats and items waiting in For you, go to the Home Screen — the icon badge is the number on the For you tab, not the unread chats.
+- [ ] Read a chat — the icon badge does not change. Answer an item — it drops by one, and clears at zero.
+- [ ] Close the app, have an agent file an item, then open the app — the badge ends on the For you count.
+- [ ] Close the app and answer an item on another device — the icon badge drops without opening the app, usually within seconds (needs a journal that pushes badge changes).
 
 ### Push wake-up checks (Mac)
 
 For the maintainer's own build of this branch (they need working Apple push, which we cannot run).
 
 - [ ] Alert push while hidden or covered (socket closed): the banner notification appears; expected: Dock badge equals the count in the push.
-- [ ] Silent push that changes the count (read elsewhere): expected: the Dock badge updates with no window shown and no socket opened.
+- [ ] Silent push that changes the count (an item answered elsewhere): expected: the Dock badge updates with no window shown and no socket opened.
 - [ ] Bring the app forward after either: expected: it reconnects at once, no banner (or "Reconnecting…" only after 2 s), catches up from the cursor, rows complete.
 - [ ] Sleep and wake with Matron hidden, and a network change (switch Wi-Fi network) while hidden: expected: nothing opens while hidden; bringing it forward reconnects at once.
 - [ ] Hotkey voice note while covered: expected: the upload starts immediately over HTTP, and the note is delivered over a socket opened for it, then the socket closes.
-- [ ] iPhone: this change does not touch the iPhone app. Spot-check that its Dock-less badge and silent-push catch-up behave as before.
+- [ ] iPhone: spot-check that silent-push catch-up behaves as before. For its icon badge, see "App icon badge (iPhone and iPad)" above.

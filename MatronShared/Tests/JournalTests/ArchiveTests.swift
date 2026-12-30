@@ -232,10 +232,14 @@ final class ArchiveSyncTests: XCTestCase {
     private actor FakeWriter: ArchiveWriting {
         var calls: [(ids: [String], archived: Bool)] = []
         var failing = false
+        var refusing = false
         var gate: CheckedContinuation<Void, Never>?
         var holds = false
 
+        /// The journal cannot be reached.
         func setFailing(_ value: Bool) { failing = value }
+        /// The journal answers, and says no.
+        func setRefusing(_ value: Bool) { refusing = value }
         func hold() { holds = true }
         func release() {
             holds = false
@@ -247,6 +251,7 @@ final class ArchiveSyncTests: XCTestCase {
             calls.append((convoIDs, archived))
             if holds { await withCheckedContinuation { gate = $0 } }
             if failing { throw JournalAPIError.transport("offline") }
+            if refusing { throw JournalAPIError.http(status: 400, message: "bad request") }
         }
     }
 
@@ -362,15 +367,108 @@ final class ArchiveSyncTests: XCTestCase {
     }
 
     func testARefusedWritePutsTheRowBack() async throws {
-
         let store = try seeded(["a"])
         try store.setArchiveSince(1)
         let writer = FakeWriter()
-        await writer.setFailing(true)
+        await writer.setRefusing(true)
         let sync = ArchiveSync(store: store, writer: writer)
         await sync.setArchived(["a"], archived: true)
         await sync.waitUntilIdle()
         XCTAssertEqual(try archived(store), [])
+        XCTAssertEqual(try store.pendingArchiveWrites(), [:], "a refused write is not sent again")
+    }
+
+    /// Archiving with no connection is not a refusal: the row stays
+    /// archived and the write goes out with the next `hello_ok`.
+    func testAWriteMadeOfflineStaysAndGoesOutOnReconnect() async throws {
+        let store = try seeded(["a", "b"])
+        try store.setArchiveSince(1)
+        let writer = FakeWriter()
+        await writer.setFailing(true)
+        let sync = ArchiveSync(store: store, writer: writer, retryDelay: .seconds(3600))
+        await sync.setArchived(["a"], archived: true)
+        await sync.waitUntilIdle()
+        XCTAssertEqual(try archived(store), ["a"], "not put back")
+        XCTAssertEqual(try store.pendingArchiveWrites(), ["a": true])
+        let pending = await sync.hasPendingWrites
+        XCTAssertTrue(pending)
+
+        // Back online. The hello still lists it unarchived, from before the
+        // write: the user's choice stands and is sent.
+        await writer.setFailing(false)
+        await sync.applyHello(ArchiveDelta(changes: [ArchiveChange(convoID: "a", archivedAt: nil)], at: 4))
+        await sync.waitUntilIdle()
+        let calls = await writer.calls
+        XCTAssertEqual(calls.map(\.ids), [["a"], ["a"]])
+        XCTAssertEqual(calls.last?.archived, true)
+        XCTAssertEqual(try archived(store), ["a"])
+        XCTAssertEqual(try store.pendingArchiveWrites(), [:])
+        await sync.cancelRetry()
+    }
+
+    /// Only the last choice made offline is sent.
+    func testTheLastChoiceMadeOfflineWins() async throws {
+        let store = try seeded(["a"])
+        try store.setArchiveSince(1)
+        let writer = FakeWriter()
+        await writer.setFailing(true)
+        let sync = ArchiveSync(store: store, writer: writer, retryDelay: .seconds(3600))
+        await sync.setArchived(["a"], archived: true)
+        await sync.waitUntilIdle()
+        await sync.setArchived(["a"], archived: false)
+        await sync.waitUntilIdle()
+        XCTAssertEqual(try store.pendingArchiveWrites(), ["a": false])
+
+        await writer.setFailing(false)
+        await sync.applyHello(ArchiveDelta(changes: [], at: 4))
+        await sync.waitUntilIdle()
+        let calls = await writer.calls
+        XCTAssertEqual(calls.last?.ids, ["a"])
+        XCTAssertEqual(calls.last?.archived, false)
+        XCTAssertEqual(try archived(store), [])
+        await sync.cancelRetry()
+    }
+
+    /// The choice is kept in the store, so quitting the app offline does
+    /// not lose it.
+    func testAWriteMadeOfflineSurvivesARelaunch() async throws {
+        let store = try seeded(["a"])
+        try store.setArchiveSince(1)
+        let offline = FakeWriter()
+        await offline.setFailing(true)
+        let before = ArchiveSync(store: store, writer: offline, retryDelay: .seconds(3600))
+        await before.setArchived(["a"], archived: true)
+        await before.waitUntilIdle()
+        await before.cancelRetry()
+
+        let writer = FakeWriter()
+        let after = ArchiveSync(store: store, writer: writer)
+        await after.applyHello(ArchiveDelta(changes: [], at: 4))
+        await after.waitUntilIdle()
+        let calls = await writer.calls
+        XCTAssertEqual(calls.map(\.ids), [["a"]])
+        XCTAssertEqual(calls.map(\.archived), [true])
+        XCTAssertEqual(try archived(store), ["a"])
+        XCTAssertEqual(try store.pendingArchiveWrites(), [:])
+    }
+
+    /// With the socket still up, a write the journal did not answer is
+    /// sent again after a wait.
+    func testAWriteTheJournalDidNotAnswerIsSentAgainAfterAWait() async throws {
+        let store = try seeded(["a"])
+        try store.setArchiveSince(1)
+        let writer = FakeWriter()
+        await writer.setFailing(true)
+        let sync = ArchiveSync(store: store, writer: writer, retryDelay: .milliseconds(20))
+        await sync.setArchived(["a"], archived: true)
+        await sync.waitUntilIdle()
+        await writer.setFailing(false)
+        let deadline = Date().addingTimeInterval(5)
+        while try !store.pendingArchiveWrites().isEmpty, Date() < deadline {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(try store.pendingArchiveWrites(), [:])
+        XCTAssertEqual(try archived(store), ["a"])
     }
 
     func testAFrameDoesNotOverrideAWriteStillGoingOut() async throws {

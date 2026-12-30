@@ -7,6 +7,15 @@ import MatronModels
 /// each box's sessions and whether a disconnected box can be woken.
 public protocol BoxesProviding: AgentRPCProviding {
     func roster() async throws -> RosterSnapshot
+    /// The device list and roster as they were last fetched, for showing
+    /// with no connection.
+    func lastGoodDevices() async -> LastGood<[DeviceDTO]>?
+    func lastGoodRoster() async -> LastGood<RosterSnapshot>?
+}
+
+public extension BoxesProviding {
+    func lastGoodDevices() async -> LastGood<[DeviceDTO]>? { nil }
+    func lastGoodRoster() async -> LastGood<RosterSnapshot>? { nil }
 }
 
 /// One row of the Boxes screen.
@@ -68,6 +77,15 @@ public struct BoxesSummary {
 public final class BoxesViewModel {
     public private(set) var hasLoaded = false
     public private(set) var errorMessage: String?
+    /// When the boxes on screen were fetched: now for a live answer,
+    /// earlier for the copy kept from the last good one.
+    public private(set) var loadedAt: Date?
+    /// Set while the boxes on screen are older than the last attempt to
+    /// refresh them (no connection): when they were fetched. The screen
+    /// says "Showing what was loaded … ago" instead of an error.
+    public var staleSince: Date? {
+        errorMessage != nil && !devices.isEmpty ? loadedAt : nil
+    }
     private var devices: [DeviceDTO] = []
     private var reports: [Int64: BoxStatus] = [:]
     /// Nil until the first roster answer. Until then a disconnected box
@@ -88,6 +106,21 @@ public final class BoxesViewModel {
 
     public func load() async {
         let started = Date()
+        // Nothing on screen yet: show the copy from the last good load
+        // while this one runs (and instead of it, with no connection).
+        if !hasLoaded, devices.isEmpty, let kept = await api.lastGoodDevices() {
+            let keptRoster = await api.lastGoodRoster()
+            if !hasLoaded, devices.isEmpty {
+                let agents = kept.value.filter { $0.kind == "agent" }
+                devices = agents
+                if roster == nil, let keptRoster { roster = keptRoster.value }
+                for agent in agents {
+                    if let status = agent.status { adopt(status, for: agent.id) }
+                }
+                loadedAt = kept.savedAt
+                if !agents.isEmpty { hasLoaded = true }
+            }
+        }
         do {
             let agents = try await api.devices().filter { $0.kind == "agent" }
             let snapshot = try? await api.roster()
@@ -104,6 +137,7 @@ public final class BoxesViewModel {
                 if let status = agent.status { adopt(status, for: agent.id) }
             }
             errorMessage = nil
+            loadedAt = Date()
         } catch {
             Self.logger.error("boxes load failed: \(String(describing: error), privacy: .public)")
             errorMessage = "Couldn't load your boxes. Try again."

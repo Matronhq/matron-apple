@@ -34,6 +34,10 @@ final class MacItemsPaneRows: MacListRows {
         /// A task dropped in Tasks: its id and its new index, counted
         /// without it.
         var move: (String, Int) -> Void = { _, _ in }
+        /// Retry on a create the journal refused, by its pending row id.
+        var retryPending: (String) -> Void = { _ in }
+        /// Discard on a create that has not been made yet.
+        var discardPending: (String) -> Void = { _ in }
     }
 
     var actions = Actions()
@@ -102,6 +106,17 @@ final class MacItemsPaneRows: MacListRows {
 
     /// `ItemsListView`'s row menu: Open conversation, in the All scope.
     func menuItems(for ids: [String]) -> [NSMenuItem] {
+        // A create not made yet: Retry when the journal refused it, and
+        // Discard.
+        if let id = ids.first, case .pending(let pending)? = row(id)?.content {
+            let retry = actions.retryPending
+            let discard = actions.discardPending
+            let pendingID = pending.id
+            var items: [NSMenuItem] = []
+            if pending.refusal != nil { items.append(MacActionMenuItem("Retry") { retry(pendingID) }) }
+            items.append(MacActionMenuItem("Discard") { discard(pendingID) })
+            return items
+        }
         guard let id = ids.first, let shown = row(id), case .item(let item, origin: .some) = shown.content else {
             return []
         }
@@ -219,7 +234,7 @@ final class MacPendingItemCell: MacDrawnCellView {
     }
 
     static func accessibilityLabel(for row: ItemsListView.PendingRow) -> String {
-        "\(row.title), \(row.isFailed ? "failed, will retry" : "sending")"
+        "\(row.title), \(row.spokenCaption)"
     }
 
     override func draw(_ dirtyRect: NSRect) {
@@ -234,8 +249,8 @@ final class MacPendingItemCell: MacDrawnCellView {
                                width: layout.title.width, height: M.titleLineHeight)
             MacItemRowCell.draw(line, in: frame)
         }
-        let caption = MacItemRowCell.captionString(row.isFailed ? Self.failed : Self.sending,
-                                                   color: row.isFailed ? .systemRed : .matronTextSecondary)
+        let caption = MacItemRowCell.captionString(row.caption,
+                                                   color: row.captionIsAlert ? .systemRed : .matronTextSecondary)
         MacChatListCell.drawLine(caption, in: layout.caption, lineHeight: M.captionLineHeight)
         let scale = window?.backingScaleFactor ?? 2
         NSColor.separatorColor.setFill()

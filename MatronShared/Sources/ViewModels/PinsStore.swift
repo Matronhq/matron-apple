@@ -18,6 +18,9 @@ public final class PinsStore {
     /// In the user's order. Empty until the first answer.
     public private(set) var pins: [ConvoPin] = []
     public private(set) var limit = ConvoPin.defaultLimit
+    /// Whether `limit` is the journal's: a read or a write's answer says it,
+    /// a live frame doesn't.
+    private var limitIsKnown = false
     /// `nil` until the journal answers; `false` once `GET /pins` 404s — a
     /// journal predating pins, where nothing is drawn and Settings says so.
     public private(set) var isSupported: Bool?
@@ -46,6 +49,11 @@ public final class PinsStore {
     private let pacer: RefreshPacer
     private let reader: PacedReader
     private var boxNamesTask: Task<Void, Never>?
+    /// The list still to be kept on this device, and the task keeping it.
+    private var listToKeep: ConvoPinList??
+    private var keepTask: Task<Void, Never>?
+    /// Reads the kept list at the start. Nothing is written over it before.
+    private var keptRead: Task<Void, Never>?
 
     public init(api: any PinsProviding,
                 updates: @escaping @Sendable () -> AsyncStream<[ConvoPin]>,
@@ -93,6 +101,24 @@ public final class PinsStore {
 
     public func start() {
         guard updatesTask == nil else { return }
+        // Until the journal answers, show the pins as this device last
+        // showed them. Any newer answer (a live frame, a read) bumps `epoch`
+        // and wins.
+        let startEpoch = epoch
+        let api = self.api
+        keptRead = Task { [weak self] in
+            guard let kept = await api.lastGoodPins(), let self else { return }
+            // A live frame can be here already. It is newer, but carries no
+            // limit: the kept one stands, also in what is kept of that frame.
+            if !self.limitIsKnown {
+                self.limit = kept.value.limit
+                if let waiting = self.listToKeep, let list = waiting {
+                    self.listToKeep = ConvoPinList(pins: list.pins, limit: kept.value.limit)
+                }
+            }
+            guard self.epoch == startEpoch, self.updatesTask != nil, self.isSupported == nil else { return }
+            if self.pins != kept.value.pins { self.pins = kept.value.pins }
+        }
         let stream = updates()
         updatesTask = Task { [weak self] in
             for await pins in stream {
@@ -161,6 +187,7 @@ public final class PinsStore {
             guard epoch == startEpoch else { return }
             isSupported = false
             pins = []
+            keep(nil)
         } catch {
             Self.logger.warning("GET /pins failed: \(error.localizedDescription, privacy: .public)")
             pacer.reset()
@@ -259,11 +286,31 @@ public final class PinsStore {
         epoch += 1
         isSupported = true
         if self.pins != pins { self.pins = pins }
+        keep(ConvoPinList(pins: pins, limit: limit))
     }
 
     private func adopt(_ answer: ConvoPinList) {
         epoch += 1
         limit = answer.limit
+        limitIsKnown = true
         if pins != answer.pins { pins = answer.pins }
+        keep(answer)
+    }
+
+    /// Keeps the list just shown for the next start with no connection.
+    /// Only the journal's own lists reach this, whichever way they came: a
+    /// read, a write's answer or a live frame. One write at a time, so the
+    /// newest list is the one that stays.
+    private func keep(_ list: ConvoPinList?) {
+        listToKeep = .some(list)
+        guard keepTask == nil else { return }
+        keepTask = Task { [api] in
+            await keptRead?.value
+            while let next = listToKeep {
+                listToKeep = .none
+                await api.keepPins(next)
+            }
+            keepTask = nil
+        }
     }
 }

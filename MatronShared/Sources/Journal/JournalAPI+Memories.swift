@@ -39,6 +39,8 @@ public enum MemoriesError: Error, Equatable, Sendable, LocalizedError {
 /// per-memory `GET` is not needed: the list carries every field.
 public protocol MemoriesProviding: Sendable {
     func listMemories() async throws -> [Memory]
+    /// The list as it was last fetched, for showing with no connection.
+    func lastGoodMemories() async -> LastGood<[Memory]>?
     /// `PUT /memories/:name` — an upsert by name, and the whole memory: the
     /// body is always sent, since an omitted body CLEARS the stored one.
     /// 201 (created) and 200 (updated) both answer the stored memory.
@@ -49,6 +51,10 @@ public protocol MemoriesProviding: Sendable {
     /// `DELETE /memories/:name` — the deleted row comes back.
     @discardableResult
     func deleteMemory(name: String) async throws -> Memory
+}
+
+public extension MemoriesProviding {
+    func lastGoodMemories() async -> LastGood<[Memory]>? { nil }
 }
 
 extension JournalAPI: MemoriesProviding {
@@ -88,8 +94,21 @@ extension JournalAPI: MemoriesProviding {
 
     public func listMemories() async throws -> [Memory] {
         let obj: [String: Any]
-        do { obj = try await request(path: "/memories") } catch { throw Self.memoriesError(error, collection: true) }
-        return try Self.decodeMemories(obj)
+        let mark = lastGoodMark(.memories)
+        do {
+            obj = try await request(path: "/memories")
+        } catch {
+            let mapped = Self.memoriesError(error, collection: true)
+            if case MemoriesError.unsupported = mapped { forgetLastGood(.memories, since: mark) }
+            throw mapped
+        }
+        let memories = try Self.decodeMemories(obj)
+        rememberLastGood(obj, as: .memories, since: mark)
+        return memories
+    }
+
+    public func lastGoodMemories() async -> LastGood<[Memory]>? {
+        lastGood(.memories) { try Self.decodeMemories($0) }
     }
 
     @discardableResult

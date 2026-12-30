@@ -478,6 +478,9 @@ struct ChatView: View {
 
     private var chatPage: some View {
         VStack(spacing: 0) {
+            // The connection has been down for a few seconds: say so here
+            // too, since the chat list's indicator is out of sight.
+            ChatConnectionBanner()
             // QA finding #10: surface upstream stream failures (e.g.
             // `SyncReadyError.timeout`) in a banner above the timeline
             // so the user understands why nothing is loading instead
@@ -489,7 +492,8 @@ struct ChatView: View {
                     .padding(.horizontal, 12)
                     .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Color.red.opacity(0.9))
+                    // Below the floating title, which can't be read over red.
+                    .background(Color.red.opacity(0.9), ignoresSafeAreaEdges: [])
                     .accessibilityLabel("Chat error: \(errorMessage)")
             }
             // In-conversation search (armed by a grouped search-result
@@ -640,8 +644,12 @@ struct ChatView: View {
                     // yet — without it a create sheet dismisses into
                     // apparent nothing until the next successful drain.
                     pending: itemsVM.pendingCreates.map {
+                        // Tried and not sent (offline) is waiting, not
+                        // failed; only a refusal by the journal is.
                         ItemsListView.PendingRow(id: $0.id, kind: $0.kind, title: $0.title,
-                                                 isFailed: $0.lastError != nil, error: $0.lastError)
+                                                 isFailed: false, error: $0.lastError,
+                                                 isWaiting: $0.attempts > 0 && !$0.isRefused,
+                                                 refusal: $0.isRefused ? ($0.lastError ?? "The journal refused this item.") : nil)
                     }
                 ),
                 scope: Binding(get: { itemsVM.scope }, set: { itemsVM.scope = $0 }),
@@ -655,7 +663,9 @@ struct ChatView: View {
                     // entry onto the chat already showing — skip it.
                     guard id != viewModel.roomID else { return }
                     navigationPath?.wrappedValue.append(id)
-                }
+                },
+                onRetryPending: { id in Task { await itemsVM.retryCreate(id) } },
+                onDiscardPending: { id in Task { await itemsVM.discardCreate(id) } }
             )
             // `conversationOriginLabels()` — a full id→label scan, drawn
             // only by the "All" scope, so the conversation scope skips it

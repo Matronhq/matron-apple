@@ -108,6 +108,13 @@ extension JournalAPI: UnreadMarksWriting {
 /// value, is left alone. A refused write puts the row back, unless the
 /// journal is known to be there already. A journal that does not answer
 /// `unread_marks_since` keeps the marks on this device.
+///
+/// A read made with no connection (`queueRead`) shows at once, like any
+/// read, and its `read_marker` is kept, in the store, until the engine has
+/// a socket to send it on (`queuedReadMarkers`, `queuedReadMarkersHandled`).
+/// The marker is the same op whenever it is sent, so sending it twice is
+/// harmless. A Mark as Unread chosen after it is the later choice, and
+/// drops it.
 public actor UnreadMarksSync {
     /// The journal takes at most this many ids per `POST /unread-marks`.
     public static let batchLimit = 500
@@ -168,6 +175,9 @@ public actor UnreadMarksSync {
     /// The last apply's write failed, so the stored cursor is behind:
     /// the owed unmarks wait to be saved with it by the next apply.
     private var applyFailed = false
+    /// Reads made with no connection: the seq each conversation was read up
+    /// to, its `read_marker` still to be sent. Mirrored in the store.
+    private var queuedReads: [String: Int64]
     private let retryDelay: Duration
     private var nextRetryDelay: Duration
     private var retryTask: Task<Void, Never>?
@@ -184,6 +194,7 @@ public actor UnreadMarksSync {
         self.retryDelay = retryDelay
         nextRetryDelay = retryDelay
         syncsWithJournal = (try? store.unreadMarksSince()) != nil
+        queuedReads = (try? store.queuedReads()) ?? [:]
         // Unmarks owed from before a relaunch go out with the first hello.
         let owed = (try? store.unmarkRetries()) ?? []
         storedRetries = owed
@@ -218,9 +229,56 @@ public actor UnreadMarksSync {
         }
         let generation = choose(changed)
         defer { persistRetries() }
+        // Marked unread after a read that is still waiting to be sent: the
+        // mark is the later choice, and that marker would clear it.
+        if unread { dropQueuedReads(changed) }
         guard syncsWithJournal, !changed.isEmpty else { return }
         for id in changed { wanted[id] = Want(state: unread, generation: generation) }
         startWorker()
+    }
+
+    /// A read whose `read_marker` could not be sent (no connection), up to
+    /// `upTo[id]`: the rows stop showing as unread now, as for a marker
+    /// that went out (`noteRead`), and the marker waits for the next
+    /// socket. A conversation the user marked unread after `since` keeps
+    /// its mark, and no marker is kept for it.
+    public func queueRead(_ upTo: [String: Int64], since read: ReadToken? = nil) {
+        guard !upTo.isEmpty else { return }
+        let ids = Array(upTo.keys)
+        let keep = markedSince(read, in: ids)
+        noteRead(ids, upTo: upTo, since: read)
+        for (id, seq) in upTo where !keep.contains(id) {
+            queuedReads[id] = max(queuedReads[id] ?? 0, seq)
+        }
+        persistQueuedReads()
+    }
+
+    /// The `read_marker`s still to be sent: conversation id to seq.
+    public func queuedReadMarkers() -> [String: Int64] { queuedReads }
+
+    /// The journal has these markers, or no longer needs them. A read
+    /// queued again since, further on, stays.
+    public func queuedReadMarkersHandled(_ handled: [String: Int64]) {
+        var changed = false
+        for (id, seq) in handled where queuedReads[id] == seq {
+            queuedReads[id] = nil
+            changed = true
+        }
+        if changed { persistQueuedReads() }
+    }
+
+    private func dropQueuedReads(_ ids: [String]) {
+        var changed = false
+        for id in ids where queuedReads.removeValue(forKey: id) != nil { changed = true }
+        if changed { persistQueuedReads() }
+    }
+
+    private func persistQueuedReads() {
+        do {
+            try store.setQueuedReads(queuedReads)
+        } catch {
+            Self.logger.error("queued reads not saved: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     /// Call before sending the conversations' `read_marker`s, pass the

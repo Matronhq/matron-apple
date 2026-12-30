@@ -47,6 +47,14 @@ public struct JournalAgentRPCService: AgentRPCProviding, BoxesProviding {
         try await api.roster()
     }
 
+    public func lastGoodDevices() async -> LastGood<[DeviceDTO]>? {
+        await api.lastGoodDevices()
+    }
+
+    public func lastGoodRoster() async -> LastGood<RosterSnapshot>? {
+        await api.lastGoodRoster()
+    }
+
     public func agentRequest(agentDeviceID: Int64, method: String, paramsData: Data) async throws -> RPCReply {
         try await engine.agentRequest(agentDeviceID: agentDeviceID, method: method, paramsData: paramsData)
     }

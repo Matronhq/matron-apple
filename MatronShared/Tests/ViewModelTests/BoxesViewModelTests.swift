@@ -6,8 +6,18 @@ import MatronModels
 private struct FakeBoxes: BoxesProviding {
     var agents: [DeviceDTO]
     var snapshot = RosterSnapshot()
+    /// Set: `GET /devices` fails (no connection).
+    var isOffline = false
+    /// The copies kept from the last good load.
+    var keptDevices: LastGood<[DeviceDTO]>?
+    var keptRoster: LastGood<RosterSnapshot>?
 
-    func devices() async throws -> [DeviceDTO] { agents }
+    func devices() async throws -> [DeviceDTO] {
+        if isOffline { throw JournalAPIError.transport("offline") }
+        return agents
+    }
+    func lastGoodDevices() async -> LastGood<[DeviceDTO]>? { keptDevices }
+    func lastGoodRoster() async -> LastGood<RosterSnapshot>? { keptRoster }
     func roster() async throws -> RosterSnapshot { snapshot }
     func agentRequest(agentDeviceID: Int64, method: String, paramsData: Data) async throws -> RPCReply {
         .failure(code: "agent_unreachable", detail: nil)
@@ -110,5 +120,41 @@ final class BoxesViewModelTests: XCTestCase {
     func test_namesText_truncates() {
         XCTAssertEqual(BoxesSummary.namesText(["a", "b"]), "a, b")
         XCTAssertEqual(BoxesSummary.namesText(["a", "b", "c", "d", "e"]), "a, b, c and 2 more")
+    }
+
+    // MARK: The copy kept from the last good load
+
+    func test_withNoConnection_theKeptBoxesAreShownWithTheirAge() async {
+        let savedAt = now.addingTimeInterval(-3600)
+        var fake = FakeBoxes(agents: [])
+        fake.isOffline = true
+        fake.keptDevices = LastGood(value: [box(1, "box-a"), box(2, "box-b", connected: false)], savedAt: savedAt)
+        fake.keptRoster = LastGood(value: RosterSnapshot(wakeableBoxes: [2]), savedAt: savedAt)
+        let vm = BoxesViewModel(api: fake, capacityCache: InMemoryBoxCapacityCache())
+        await vm.load()
+        XCTAssertTrue(vm.hasLoaded)
+        XCTAssertEqual(vm.rows(now: now).map(\.device.name), ["box-a", "box-b"])
+        XCTAssertEqual(vm.rows(now: now).map(\.state), [.online, .asleep])
+        XCTAssertEqual(vm.staleSince, savedAt)
+    }
+
+    func test_aLiveAnswer_replacesTheKeptBoxes_andIsNotStale() async {
+        var fake = FakeBoxes(agents: [box(3, "box-c")])
+        fake.keptDevices = LastGood(value: [box(1, "box-a")], savedAt: now.addingTimeInterval(-3600))
+        let vm = BoxesViewModel(api: fake, capacityCache: InMemoryBoxCapacityCache())
+        await vm.load()
+        XCTAssertEqual(vm.rows(now: now).map(\.device.name), ["box-c"])
+        XCTAssertNil(vm.staleSince)
+        XCTAssertNil(vm.errorMessage)
+    }
+
+    func test_withNothingKept_aFailedLoadIsJustAnError() async {
+        var fake = FakeBoxes(agents: [])
+        fake.isOffline = true
+        let vm = BoxesViewModel(api: fake, capacityCache: InMemoryBoxCapacityCache())
+        await vm.load()
+        XCTAssertNil(vm.staleSince)
+        XCTAssertNotNil(vm.errorMessage)
+        XCTAssertTrue(vm.rows(now: now).isEmpty)
     }
 }

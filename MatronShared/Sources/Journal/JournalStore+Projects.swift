@@ -120,7 +120,12 @@ extension JournalStore {
 
     public func upsertProjects(_ projects: [Project]) throws {
         guard !projects.isEmpty else { return }
-        try metrics.measureWrite("upsertProjects", on: db) { db in for p in projects { try Self.save(p, db) } }
+        try metrics.measureWrite("upsertProjects", on: db) { db in
+            for p in projects {
+                try self.throwIfSuspended()
+                try Self.save(p, db)
+            }
+        }
     }
 
     /// `GET /projects` returns the complete set, so this write is
@@ -140,7 +145,10 @@ extension JournalStore {
             return Set(listed.filter { Self.record($0, over: byID[$0.id]) != byID[$0.id] }.map(\.id))
         }
         try metrics.measureWrite("replaceProjects", on: db) { db in
-            for p in listed where changed.contains(p.id) { try Self.save(p, db) }
+            for p in listed where changed.contains(p.id) {
+                try self.throwIfSuspended()
+                try Self.save(p, db)
+            }
             let ids = Array(Set(projects.map(\.id)).union(protectedIDs))
             try ProjectRecord.filter(!ids.contains(Column("id"))).deleteAll(db)
         }

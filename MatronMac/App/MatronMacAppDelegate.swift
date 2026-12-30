@@ -51,7 +51,7 @@ final class MatronMacAppDelegate: NSObject, NSApplicationDelegate {
 
     /// A silent push (`content-available`) from the journal. While nothing of
     /// Matron is visible its socket is closed, so the push is what keeps the
-    /// Dock badge right: it carries the account's unread count as `aps.badge`.
+    /// Dock badge right: it carries the For you count as `aps.badge`.
     func application(
         _ application: NSApplication,
         didReceiveRemoteNotification userInfo: [String: Any]

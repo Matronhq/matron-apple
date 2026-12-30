@@ -11,8 +11,31 @@ public struct ItemsListView: View {
         public let title: String
         public let isFailed: Bool
         public let error: String?
-        public init(id: String, kind: ItemKind, title: String, isFailed: Bool, error: String?) {
+        /// Tried and not sent yet (no connection, most often): it waits,
+        /// and is sent when it can be. Not a failure.
+        public let isWaiting: Bool
+        /// Why the journal refused this create, when it did. A refused row
+        /// is kept until the user retries or discards it.
+        public let refusal: String?
+        public init(id: String, kind: ItemKind, title: String, isFailed: Bool, error: String?,
+                    isWaiting: Bool = false, refusal: String? = nil) {
             self.id = id; self.kind = kind; self.title = title; self.isFailed = isFailed; self.error = error
+            self.isWaiting = isWaiting; self.refusal = refusal
+        }
+
+        /// The line under the title.
+        public var caption: String {
+            if let refusal { return "Not created. \(refusal)" }
+            if isFailed { return "Failed — will retry" }
+            return isWaiting ? "Waiting to send…" : "Sending…"
+        }
+        /// Whether `caption` reports a failure (drawn red).
+        public var captionIsAlert: Bool { refusal != nil || isFailed }
+        /// The caption as VoiceOver reads it after the title.
+        public var spokenCaption: String {
+            if let refusal { return "not created. \(refusal)" }
+            if isFailed { return "failed, will retry" }
+            return isWaiting ? "waiting to send" : "sending"
         }
     }
 
@@ -46,12 +69,18 @@ public struct ItemsListView: View {
     let onMove: (String, Int) -> Void
     let onCreate: () -> Void
     let onOpenConversation: (String) -> Void
+    /// Retry on a pending row the journal refused, by row id.
+    let onRetryPending: ((String) -> Void)?
+    /// Discard on a pending row, by row id.
+    let onDiscardPending: ((String) -> Void)?
 
     public init(model: Model, scope: Binding<ItemsScope>, convoID: String?, thumbnail: @escaping (TrackerItem) -> Image?,
                 onSelect: @escaping (TrackerItem) -> Void, onMove: @escaping (String, Int) -> Void,
-                onCreate: @escaping () -> Void, onOpenConversation: @escaping (String) -> Void) {
+                onCreate: @escaping () -> Void, onOpenConversation: @escaping (String) -> Void,
+                onRetryPending: ((String) -> Void)? = nil, onDiscardPending: ((String) -> Void)? = nil) {
         self.model = model; self._scope = scope; self.convoID = convoID; self.thumbnail = thumbnail
         self.onSelect = onSelect; self.onMove = onMove; self.onCreate = onCreate; self.onOpenConversation = onOpenConversation
+        self.onRetryPending = onRetryPending; self.onDiscardPending = onDiscardPending
     }
 
     private var isAll: Bool { if case .all = scope { return true } else { return false } }
@@ -121,8 +150,21 @@ public struct ItemsListView: View {
             Section("Pending") {
                 ForEach(model.pending) { row in
                     PendingItemRow(row: row)
+                        .swipeActions(edge: .trailing) { pendingActions(row) }
+                        .contextMenu { pendingActions(row) }
                 }
             }
+        }
+    }
+
+    /// A refused row offers Retry; every pending row can be discarded.
+    @ViewBuilder
+    private func pendingActions(_ row: PendingRow) -> some View {
+        if row.refusal != nil, let onRetryPending {
+            Button("Retry") { onRetryPending(row.id) }
+        }
+        if let onDiscardPending {
+            Button("Discard", role: .destructive) { onDiscardPending(row.id) }
         }
     }
 
@@ -170,14 +212,14 @@ struct PendingItemRow: View {
                 .padding(.top, 2)
             VStack(alignment: .leading, spacing: 2) {
                 Text(row.title).font(.body.weight(.medium)).lineLimit(2).foregroundStyle(.matronSecondary)
-                Text(row.isFailed ? "Failed — will retry" : "Sending…")
+                Text(row.caption)
                     .font(.caption2)
-                    .foregroundStyle(row.isFailed ? Color.red : Color.matronSecondaryLabel)
+                    .foregroundStyle(row.captionIsAlert ? Color.red : Color.matronSecondaryLabel)
             }
             Spacer(minLength: 0)
         }
         .contentShape(Rectangle())
         .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(row.title), \(row.isFailed ? "failed, will retry" : "sending")")
+        .accessibilityLabel("\(row.title), \(row.spokenCaption)")
     }
 }

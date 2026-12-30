@@ -86,6 +86,20 @@ final class UnsentReplyStoreTests: XCTestCase {
         interrupted.deleteStagedCopy()
     }
 
+    /// A send that failed goes back in the box and stops being a send in
+    /// one write: a launch at any moment after finds its text once.
+    func testASendPutBackInItsBoxIsForgottenInTheSameWrite() throws {
+        let store = UnsentReplyStore(directory: temporaryDirectory("unsent"))
+        let failed = UnsentReply(text: "didn't go")
+        store.beginSend("a", failed, for: .conversation("c1"), epoch: store.epoch)
+        store.save(failed, for: .conversation("c1"), epoch: store.epoch, ending: "a")
+        XCTAssertEqual(UnsentReplyStore(directory: store.directory).reply(for: .conversation("c1")).text, "didn't go")
+
+        store.beginSend("b", failed, for: .conversation("c2"), epoch: store.epoch)
+        store.giveBack(failed, to: .conversation("c2"), epoch: store.epoch, ending: "b")
+        XCTAssertEqual(UnsentReplyStore(directory: store.directory).reply(for: .conversation("c2")).text, "didn't go")
+    }
+
     /// An empty box leaves no file behind.
     func testAnEmptyBoxDeletesItsFile() {
         let store = UnsentReplyStore(directory: temporaryDirectory("unsent"))

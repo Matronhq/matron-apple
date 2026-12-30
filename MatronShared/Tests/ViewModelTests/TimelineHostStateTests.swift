@@ -66,6 +66,21 @@ final class TimelineHostStateTests: XCTestCase {
         XCTAssertEqual(timeline.quietReads, 1)
     }
 
+    /// Projects opened again with no connection: the page as last read,
+    /// with no alert over it. Pull to refresh still says it.
+    func testALaterVisitWithNoConnectionSaysNothing_andPullToRefreshDoes() async {
+        let state = TimelineHostState()
+        let timeline = StubTimeline()
+        await state.projectsShown { Self.viewModel(timeline) }?.value
+        timeline.isOffline = true
+        await state.projectsShown { Self.viewModel(timeline) }?.value
+        XCTAssertNil(state.viewModel?.error)
+        XCTAssertEqual(state.viewModel?.showsError(on: state.place), false)
+        XCTAssertEqual(state.viewModel?.week?.week, "2026-11-02")
+        await state.refresh()
+        XCTAssertEqual(state.viewModel?.showsError(on: state.place), true)
+    }
+
     func testRefreshReReadsThePageAndTheCounts() async {
         let state = TimelineHostState()
         let timeline = StubTimeline()
@@ -216,6 +231,7 @@ private final class StubTimeline: TimelineProviding, @unchecked Sendable {
     private var quiet = 0
     private var routes: Bool
     private var title: String?
+    private var offline = false
 
     init(supported: Bool = true, weeks: [String] = ["2026-11-02", "2026-10-26"]) {
         self.routes = supported
@@ -226,6 +242,12 @@ private final class StubTimeline: TimelineProviding, @unchecked Sendable {
     var supported: Bool {
         get { lock.withLock { routes } }
         set { lock.withLock { routes = newValue } }
+    }
+
+    /// No connection: the weeks list cannot be read.
+    var isOffline: Bool {
+        get { lock.withLock { offline } }
+        set { lock.withLock { offline = newValue } }
     }
 
     /// The one live project's name; nil: the journal has no all-projects route.
@@ -250,6 +272,7 @@ private final class StubTimeline: TimelineProviding, @unchecked Sendable {
 
     func timelineWeeks(before: String?, limit: Int?) async throws -> (weeks: [TimelineWeekSummary], nextBefore: String?) {
         lock.withLock { weeks += 1 }
+        if isOffline { throw JournalAPIError.transport("offline") }
         guard supported else { throw JournalAPIError.notFound }
         let date = Date(timeIntervalSince1970: 0)
         return (weekKeys.map { TimelineWeekSummary(week: $0, start: date, end: date, sentence: "Moved.", moved: 1) }, nil)

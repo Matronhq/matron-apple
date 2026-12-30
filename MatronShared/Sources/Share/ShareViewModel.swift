@@ -81,6 +81,9 @@ public final class ShareViewModel {
     /// A failure to show: an item that could not be read, or a send that
     /// did not go through. The sheet stays open either way.
     public var errorMessage: String?
+    /// The last send found no connection. Everything shared is still here,
+    /// and Send tries again.
+    public private(set) var isWaitingForConnection = false
 
     @ObservationIgnored private let environment: ShareEnvironment
     @ObservationIgnored private var session: UserSession?
@@ -198,7 +201,11 @@ public final class ShareViewModel {
             if selectedBox == nil { selectedBoxID = boxes.first?.id }
         } catch {
             if targets.isEmpty, errorMessage == nil {
-                errorMessage = "Couldn't load your conversations. \(error.localizedDescription)"
+                if JournalShareTransport.mapped(error) == .noConnection {
+                    errorMessage = "Sharing to Matron needs a connection. Your conversations can't be loaded while you're offline: try again when you're back online."
+                } else {
+                    errorMessage = "Couldn't load your conversations. \(error.localizedDescription)"
+                }
             }
         }
     }
@@ -226,6 +233,7 @@ public final class ShareViewModel {
         let sender = self.sender ?? ShareSender(transport: environment.makeTransport(session))
         self.sender = sender
         errorMessage = nil
+        isWaitingForConnection = false
         phase = .sending(ShareProgress(fileIndex: files.isEmpty ? nil : 1, fileCount: files.count,
                                        filename: files.first?.filename, fraction: 0))
         do {
@@ -239,7 +247,10 @@ public final class ShareViewModel {
             phase = .sent
             cleanUp()
         } catch {
+            // Back to the form with everything as it was: the files, the
+            // message and the pick. Uploads that finished are not repeated.
             phase = .ready
+            isWaitingForConnection = (error as? ShareSendError) == .noConnection
             errorMessage = error.localizedDescription
         }
     }

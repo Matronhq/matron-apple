@@ -1,12 +1,12 @@
 import Foundation
 
-/// The unread count a push carries.
+/// The badge count a push carries.
 ///
 /// With the Mac's socket closed while nothing is visible, the Dock badge
-/// cannot follow the live stream. The journal puts the account's total
-/// unread count in `aps.badge` on every alert and on the silent wake it sends
-/// when something changes (a message arrives, or a chat is read elsewhere),
-/// so the app reads it from the push instead.
+/// cannot follow the live stream. The journal puts the For you count (open
+/// items awaiting the user) in `aps.badge` on every alert and on the silent
+/// wake it sends when something changes (a message arrives, or a chat is
+/// read elsewhere), so the app reads it from the push instead.
 public enum PushBadge {
     /// `aps.badge` from a push's `userInfo`, or nil when it carries none (a
     /// push that leaves the badge alone must not clear it). Only a whole,

@@ -29,6 +29,15 @@ public final class MemoriesViewModel {
     /// The last load's failure. Loads never clear `memories` on failure, so
     /// with a list on screen this reads as "may be out of date".
     public private(set) var loadError: String?
+    /// When the list on screen was fetched: now for a live answer, earlier
+    /// for the copy kept from the last good one.
+    public private(set) var loadedAt: Date?
+    /// Set while the list on screen is older than the last attempt to
+    /// refresh it (no connection): when it was fetched. The screen says
+    /// "Showing what was loaded … ago" instead of an error.
+    public var staleSince: Date? {
+        loadError != nil && memories != nil ? loadedAt : nil
+    }
 
     private let api: any MemoriesProviding
     private let markers: @Sendable () -> AsyncStream<MemoryMarkerEvent>
@@ -83,10 +92,21 @@ public final class MemoriesViewModel {
         loadGeneration += 1
         let generation = loadGeneration
         isLoading = true
+        // Nothing on screen yet: show the copy from the last good load
+        // while this one runs (and instead of it, with no connection).
+        if memories == nil, let kept = await api.lastGoodMemories() {
+            guard generation == loadGeneration else { return }
+            if memories == nil {
+                memories = Self.sorted(kept.value)
+                loadedAt = kept.savedAt
+                if isSupported == nil { isSupported = true }
+            }
+        }
         do {
             let fetched = try await api.listMemories()
             guard generation == loadGeneration else { return }
             memories = Self.sorted(fetched)
+            loadedAt = Date()
             isSupported = true
             loadError = nil
         } catch MemoriesError.unsupported {

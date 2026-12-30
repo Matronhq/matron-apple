@@ -163,6 +163,18 @@ class JournalSyncEngineTests: XCTestCase {
         await engine.endSync()
     }
 
+    /// A frame served before its stream has registered is dropped, and the
+    /// test would then wait for it for ever. Throws if it never registers,
+    /// so the test stops there.
+    private func waitForSubscribers(_ expected: Int, count: () async -> Int) async throws {
+        struct NeverRegistered: Error {}
+        let deadline = ContinuousClock.now + .seconds(5)
+        while await count() < expected {
+            guard ContinuousClock.now < deadline else { throw NeverRegistered() }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+    }
+
     func testEphemeralFanOut() async throws {
         let socket = FakeWebSocketConnection()
         socket.serve(helloOK(0))
@@ -171,6 +183,7 @@ class JournalSyncEngineTests: XCTestCase {
         await engine.beginSync()
         try await engine.waitUntilReady()
         var iterator = engine.ephemerals(convoID: "c1").makeAsyncIterator()
+        try await waitForSubscribers(1) { await engine.ephemeralSubscriberCount }
         socket.serve(#"{"kind":"ephemeral","convo_id":"c1","message_ref":"m1","replace_text":"working…"}"#)
         let update = await iterator.next()
         XCTAssertEqual(update?.replaceText, "working…")
@@ -338,6 +351,7 @@ class JournalSyncEngineTests: XCTestCase {
         try await engine.waitUntilReady()
         var iterC1 = engine.toolStreams(convoID: "c1").makeAsyncIterator()
         var iterC2 = engine.toolStreams(convoID: "c2").makeAsyncIterator()
+        try await waitForSubscribers(2) { await engine.toolStreamSubscriberCount }
         // c2's frame first: if fan-out ignored convoID, c1's iterator would
         // yield this one instead of its own.
         socket.serve(#"{"kind":"ephemeral","convo_id":"c2","message_ref":"tu9","tool_stream":{"event":"end","reason":"stale"}}"#)
@@ -1391,6 +1405,294 @@ class JournalSyncEngineTests: XCTestCase {
         await engine.endSync()
     }
 
+    /// A re-sync must never leave the app empty: after `snapshot_required`
+    /// the old mirror stays readable for as long as the new snapshot cannot
+    /// be fetched, the engine keeps retrying at the reconnect pace without
+    /// saying hello on the stale cursor, and once a fetch succeeds the new
+    /// mirror replaces the old one. Unsent text and tracker writes, and the
+    /// tracker cache, are still there afterwards.
+    func testSnapshotRequiredKeepsTheOldMirrorUntilTheNewSnapshotArrives() async throws {
+        SnapshotRequiredStubURLProtocol.reset()
+        defer { SnapshotRequiredStubURLProtocol.reset() }
+        SnapshotRequiredStubURLProtocol.snapshotBody = #"""
+            {"conversations":[{"id":"c9","title":"fresh","session_state":"running","last_seq":400,"unread_count":0,"snippet":"s","created_at":0}],"seq":400}
+            """#
+        SnapshotRequiredStubURLProtocol.failRequests = true
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SnapshotRequiredStubURLProtocol.self]
+        let api = JournalAPI(serverURL: URL(string: "https://x")!,
+                             urlSession: URLSession(configuration: config))
+
+        let store = try makeStore()
+        try store.applyColdSnapshot([ConvoSummaryDTO(id: "c1", title: "old", sessionState: "running",
+                                                     lastSeq: 0, snippet: "", createdAt: 0)], headSeq: 0)
+        for seq: Int64 in 1...5 {
+            _ = try store.applyJournal(JournalEvent(
+                seq: seq, convoID: "c1", ts: Date(), sender: "agent:a", type: "text",
+                payloadData: Data(#"{"body":"m\#(seq)"}"#.utf8)))
+        }
+        try store.outboxInsert(localID: "L1", convoID: "c1", body: "unsent")
+        try store.upsertItems([TrackerItem(id: "it_1", num: 1, kind: .task, awaiting: .agent, title: "T",
+                                           originConvoID: "c1")])
+        try store.itemOutboxInsert(ItemOutboxRecord(localID: "I1", itemID: "it_1", op: "comment",
+                                                    payloadJSON: "{}", createdAt: 1, attempts: 0, lastError: nil))
+
+        let socket1 = FakeWebSocketConnection()
+        socket1.serve(helloOK(500))
+        socket1.serve(#"{"kind":"control","op":"snapshot_required"}"#)
+        let socket2 = FakeWebSocketConnection()
+        socket2.serve(helloOK(400))
+        let connector = FakeConnector([socket1, socket2])
+        let engine = JournalSyncEngine(api: api, store: store, connector: connector,
+                                       token: "t", ownSender: "user:alice", search: nil,
+                                       backoffBaseSeconds: 0.001)
+        await engine.beginSync()
+
+        // Several failed fetches: the connect's own summary refresh is one,
+        // every later one is a rebuild attempt.
+        for _ in 0..<500 where SnapshotRequiredStubURLProtocol.failedCount < 6 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertGreaterThanOrEqual(SnapshotRequiredStubURLProtocol.failedCount, 6,
+                                    "the rebuild must keep retrying while the fetch fails")
+        XCTAssertEqual(try store.conversations().map(\.id), ["c1"], "the old conversations must stay readable")
+        XCTAssertEqual(try store.events(convoID: "c1").count, 5, "the old messages must stay readable")
+        XCTAssertEqual(store.cursor, 5)
+        XCTAssertEqual(connector.connectCount, 1, "no hello on the stale cursor while a rebuild is owed")
+
+        SnapshotRequiredStubURLProtocol.failRequests = false
+        for _ in 0..<500 where store.cursor != 400 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.cursor, 400)
+        XCTAssertEqual(try store.conversations().map(\.id), ["c9"])
+        XCTAssertTrue(try store.events(convoID: "c1").isEmpty)
+        XCTAssertEqual(try store.outboxRows(convoID: "c1").map(\.localID), ["L1"], "unsent text must survive")
+        XCTAssertEqual(try store.itemOutboxPending().map(\.localID), ["I1"], "unsent tracker writes must survive")
+        XCTAssertEqual(try store.items(scope: .all).map(\.id), ["it_1"],
+                       "the tracker cache is not part of the snapshot and must not be emptied by it")
+
+        for _ in 0..<500 where connector.connectCount < 2 {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        let hello = try XCTUnwrap(socket2.sent.first.flatMap {
+            (try? JSONSerialization.jsonObject(with: Data($0.utf8))) as? [String: Any]
+        })
+        XCTAssertEqual(hello["cursor"] as? Int64, 400, "the hello after the rebuild carries the fresh cursor")
+        await engine.endSync()
+    }
+
+    /// A text written just before a re-sync was delivered, but the frame
+    /// that would have confirmed it lies behind the new cursor. The rebuild
+    /// reads the conversation's newest messages and takes the row off the
+    /// outbox, instead of leaving it to time out as "failed".
+    func testARebuildConfirmsASendThatWasDeliveredBeforeIt() async throws {
+        SnapshotRequiredStubURLProtocol.reset()
+        defer { SnapshotRequiredStubURLProtocol.reset() }
+        SnapshotRequiredStubURLProtocol.snapshotBody = #"""
+            {"conversations":[{"id":"c1","title":"t","session_state":"running","last_seq":400,"unread_count":0,"snippet":"s","created_at":0}],"seq":400}
+            """#
+        SnapshotRequiredStubURLProtocol.messagesBody = #"""
+            {"events":[{"kind":"journal","seq":399,"convo_id":"c1","ts":399000,"sender":"user:alice","type":"text","payload":{"body":"delivered"}},{"kind":"journal","seq":401,"convo_id":"c1","ts":401000,"sender":"agent:a","type":"text","payload":{"body":"later"}}]}
+            """#
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SnapshotRequiredStubURLProtocol.self]
+        let api = JournalAPI(serverURL: URL(string: "https://x")!,
+                             urlSession: URLSession(configuration: config))
+
+        let store = try makeStore()
+        try store.applyColdSnapshot([ConvoSummaryDTO(id: "c1", title: "", sessionState: "running",
+                                                     lastSeq: 0, snippet: "", createdAt: 0)], headSeq: 5)
+        try store.outboxInsert(localID: "L1", convoID: "c1", body: "delivered", now: Date(timeIntervalSince1970: 1))
+        try store.outboxMarkAttempt(localID: "L1")
+        // Never written: nothing in the journal can be its confirmation.
+        try store.outboxInsert(localID: "L2", convoID: "c1", body: "later", now: Date(timeIntervalSince1970: 2))
+
+        let socket1 = FakeWebSocketConnection()
+        socket1.serve(helloOK(500))
+        socket1.serve(#"{"kind":"control","op":"snapshot_required"}"#)
+        let socket2 = FakeWebSocketConnection()
+        socket2.serve(helloOK(400))
+        let engine = JournalSyncEngine(api: api, store: store, connector: FakeConnector([socket1, socket2]),
+                                       token: "t", ownSender: "user:alice", search: nil,
+                                       backoffBaseSeconds: 0.001)
+        await engine.beginSync()
+        for _ in 0..<500 {
+            if try store.outboxRow(localID: "L1") == nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(try store.outboxRow(localID: "L1"), "the delivered send must be confirmed by the rebuild")
+        XCTAssertNotNil(try store.outboxRow(localID: "L2"), "a send that was never written stays queued")
+        XCTAssertEqual(store.cursor, 400)
+        XCTAssertEqual(try store.events(convoID: "c1").map(\.seq), [399],
+                       "nothing past the snapshot head is stored ahead of the socket")
+        await engine.endSync()
+    }
+
+    /// Rebuilds the mirror of a device that read `c1` up to 5 with no
+    /// connection, while the journal has it at seq 400 with `unread` unread
+    /// and `history` as its newest events. Returns the read markers sent.
+    /// With `historyFailsFirst` the history can't be fetched on the first
+    /// socket after the rebuild, and can on the next. `whileAsking` is a
+    /// frame the journal sends while its history is being fetched. With
+    /// `socketDies` the socket goes at that point instead, and the frame is
+    /// what its replacement still has to catch up on, a little later.
+    private func markersSentAfterARebuild(unread: Int, history: String, historyFailsFirst: Bool = false,
+                                          whileAsking: String? = nil, socketDies: Bool = false) async throws -> [Int64] {
+        SnapshotRequiredStubURLProtocol.reset()
+        defer { SnapshotRequiredStubURLProtocol.reset() }
+        SnapshotRequiredStubURLProtocol.snapshotBody = #"""
+            {"conversations":[{"id":"c1","title":"t","session_state":"running","last_seq":400,"unread_count":\#(unread),"snippet":"s","created_at":0}],"seq":400}
+            """#
+        SnapshotRequiredStubURLProtocol.messagesBody = historyFailsFirst ? "not json" : #"{"events":[\#(history)]}"#
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SnapshotRequiredStubURLProtocol.self]
+        let api = JournalAPI(serverURL: URL(string: "https://x")!,
+                             urlSession: URLSession(configuration: config))
+        let store = try makeStore()
+        try store.applyColdSnapshot([ConvoSummaryDTO(id: "c1", title: "", sessionState: "running",
+                                                     lastSeq: 5, snippet: "", createdAt: 0)], headSeq: 5)
+        try store.setQueuedReads(["c1": 5])
+
+        let sockets = (0..<3).map { _ in FakeWebSocketConnection() }
+        sockets[0].serve(helloOK(500))
+        sockets[0].serve(#"{"kind":"control","op":"snapshot_required"}"#)
+        sockets[1].serve(helloOK(400))
+        sockets[2].serve(helloOK(socketDies ? 401 : 400))
+        if let whileAsking {
+            SnapshotRequiredStubURLProtocol.beforeMessages = {
+                guard store.cursor == 400, !sockets[1].isClosed else { return }
+                if socketDies {
+                    sockets[1].closeFromServer()
+                    for _ in 0..<500 where sockets[2].sent.isEmpty { try? await Task.sleep(for: .milliseconds(10)) }
+                    try? await Task.sleep(for: .milliseconds(50))
+                    Task {
+                        try? await Task.sleep(for: .milliseconds(150))
+                        sockets[2].serve(whileAsking)
+                    }
+                    return
+                }
+                sockets[1].serve(whileAsking)
+                for _ in 0..<500 where store.cursor == 400 { try? await Task.sleep(for: .milliseconds(10)) }
+            }
+        }
+        let engine = JournalSyncEngine(api: api, store: store, connector: FakeConnector(sockets),
+                                       token: "t", ownSender: "user:alice", search: nil,
+                                       backoffBaseSeconds: 0.001)
+        await engine.beginSync()
+        let markers = {
+            sockets.flatMap(\.sent).compactMap { text -> Int64? in
+                let op = (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
+                return op?["op"] as? String == "read_marker" ? (op?["up_to_seq"] as? NSNumber)?.int64Value : nil
+            }
+        }
+        if historyFailsFirst {
+            for _ in 0..<500 where sockets[1].sent.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+            try await Task.sleep(for: .milliseconds(100))
+            XCTAssertEqual(markers(), [], "not sent while nobody knows whether another device read further")
+            XCTAssertEqual(try store.queuedReads(), ["c1": 5], "and not given up on")
+            SnapshotRequiredStubURLProtocol.messagesBody = #"{"events":[\#(history)]}"#
+            sockets[1].closeFromServer()
+        }
+        // Either the marker goes out, or it is dropped from the queue.
+        for _ in 0..<500 {
+            if try store.cursor >= 400 && (!markers().isEmpty || store.queuedReads().isEmpty) { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertEqual(store.cursor, whileAsking == nil ? 400 : 401)
+        XCTAssertEqual(try store.unprovenReads(), [])
+        await engine.endSync()
+        return markers()
+    }
+
+    private static let newerMessage =
+        #"{"kind":"journal","seq":400,"convo_id":"c1","ts":400000,"sender":"agent:a","type":"text","payload":{"body":"new"}}"#
+
+    /// A rebuilt row says "read to the end". That is not another device's
+    /// read, so a chat read with no connection still has its marker sent.
+    func testAReadMadeOfflineIsSentAfterARebuild() async throws {
+        let sent = try await markersSentAfterARebuild(unread: 3, history: Self.newerMessage)
+        XCTAssertEqual(sent, [5])
+    }
+
+    /// The history that decides it could not be fetched on that socket: the
+    /// read waits for the next one.
+    func testAReadMadeOfflineOutlivesAFailedCheckAfterARebuild() async throws {
+        let sent = try await markersSentAfterARebuild(unread: 3, history: Self.newerMessage, historyFailsFirst: true)
+        XCTAssertEqual(sent, [5])
+    }
+
+    /// The journal would move its marker back, so a chat another device has
+    /// read further keeps that device's position.
+    func testAReadMadeOfflineIsNotSentAfterARebuildWhenAnotherDeviceReadFurther() async throws {
+        let marker = #"{"kind":"journal","seq":300,"convo_id":"c1","ts":300000,"sender":"user:alice","type":"read_marker","payload":{"convo_id":"c1","up_to_seq":200}}"#
+        let further = try await markersSentAfterARebuild(unread: 3, history: marker + "," + Self.newerMessage)
+        XCTAssertEqual(further, [], "a marker past ours is in the history")
+        let allRead = try await markersSentAfterARebuild(unread: 0, history: Self.newerMessage)
+        XCTAssertEqual(allRead, [], "nothing is unread")
+    }
+
+    /// Another device reads the chat while the journal is being asked: its
+    /// marker is newer than the history that comes back, and is kept.
+    func testAReadMadeOfflineIsNotSentWhenAnotherDeviceReadsWhileTheHistoryIsFetched() async throws {
+        let marker = #"{"kind":"journal","seq":401,"convo_id":"c1","ts":401000,"sender":"user:alice","type":"read_marker","payload":{"convo_id":"c1","up_to_seq":400}}"#
+        let sent = try await markersSentAfterARebuild(unread: 3, history: Self.newerMessage, whileAsking: marker)
+        XCTAssertEqual(sent, [])
+    }
+
+    /// The socket is replaced while the journal is being asked. The new one
+    /// still has another device's marker to catch up on, so the read waits
+    /// until it has.
+    func testAReadMadeOfflineIsNotSentOnASocketStillCatchingUp() async throws {
+        let marker = #"{"kind":"journal","seq":401,"convo_id":"c1","ts":401000,"sender":"user:alice","type":"read_marker","payload":{"convo_id":"c1","up_to_seq":400}}"#
+        let sent = try await markersSentAfterARebuild(unread: 3, history: Self.newerMessage, whileAsking: marker,
+                                                      socketDies: true)
+        XCTAssertEqual(sent, [])
+    }
+
+    /// The confirming frame can sit behind a full page of newer messages:
+    /// the rebuild pages back towards the cursor of the mirror it replaced.
+    func testARebuildPagesBackToConfirmASendBehindNewerMessages() async throws {
+        SnapshotRequiredStubURLProtocol.reset()
+        defer { SnapshotRequiredStubURLProtocol.reset() }
+        SnapshotRequiredStubURLProtocol.snapshotBody = #"""
+            {"conversations":[{"id":"c1","title":"t","session_state":"running","last_seq":400,"unread_count":0,"snippet":"s","created_at":0}],"seq":400}
+            """#
+        let newest = (201...400).map {
+            #"{"kind":"journal","seq":\#($0),"convo_id":"c1","ts":\#($0)000,"sender":"agent:a","type":"text","payload":{"body":"m\#($0)"}}"#
+        }.joined(separator: ",")
+        SnapshotRequiredStubURLProtocol.messagesBody = #"{"events":[\#(newest)]}"#
+        SnapshotRequiredStubURLProtocol.olderMessagesBody = #"""
+            {"events":[{"kind":"journal","seq":150,"convo_id":"c1","ts":150000,"sender":"user:alice","type":"text","payload":{"body":"delivered"}}]}
+            """#
+        let config = URLSessionConfiguration.ephemeral
+        config.protocolClasses = [SnapshotRequiredStubURLProtocol.self]
+        let api = JournalAPI(serverURL: URL(string: "https://x")!,
+                             urlSession: URLSession(configuration: config))
+
+        let store = try makeStore()
+        try store.applyColdSnapshot([ConvoSummaryDTO(id: "c1", title: "", sessionState: "running",
+                                                     lastSeq: 0, snippet: "", createdAt: 0)], headSeq: 5)
+        try store.outboxInsert(localID: "L1", convoID: "c1", body: "delivered", now: Date(timeIntervalSince1970: 1))
+        try store.outboxMarkAttempt(localID: "L1")
+
+        let socket1 = FakeWebSocketConnection()
+        socket1.serve(helloOK(500))
+        socket1.serve(#"{"kind":"control","op":"snapshot_required"}"#)
+        let socket2 = FakeWebSocketConnection()
+        socket2.serve(helloOK(400))
+        let engine = JournalSyncEngine(api: api, store: store, connector: FakeConnector([socket1, socket2]),
+                                       token: "t", ownSender: "user:alice", search: nil,
+                                       backoffBaseSeconds: 0.001)
+        await engine.beginSync()
+        for _ in 0..<500 {
+            if try store.outboxRow(localID: "L1") == nil { break }
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        XCTAssertNil(try store.outboxRow(localID: "L1"), "a send behind a full page of newer messages must be confirmed")
+        await engine.endSync()
+    }
+
     /// Epoch-fence regression: an externally-triggered refreshSummaries()
     /// (e.g. pull-to-refresh → JournalChatService.forceSnapshot) that is
     /// suspended on its /snapshot request across a snapshot_required wipe
@@ -1791,9 +2093,21 @@ final class SnapshotRequiredStubURLProtocol: URLProtocol {
     nonisolated(unsafe) static var snapshotBody: String = ""
     nonisolated(unsafe) static var gatedRequestIndex: Int?
     nonisolated(unsafe) static var gatedBody: String?
+    /// While true every request fails as if the network were down.
+    nonisolated(unsafe) static var failRequests = false
+    /// Answers `GET /convo/<id>/messages` when set; `snapshotBody` otherwise.
+    nonisolated(unsafe) static var messagesBody: String?
+    /// Answers a `messages` request for an older page (`before_seq`) when
+    /// set; `messagesBody` otherwise.
+    nonisolated(unsafe) static var olderMessagesBody: String?
+    /// Awaited, when set, before a `messages` request is answered.
+    nonisolated(unsafe) static var beforeMessages: (@Sendable () async -> Void)?
 
     private static let countLock = NSLock()
     nonisolated(unsafe) private static var requestCount = 0
+    nonisolated(unsafe) private static var failedRequestCount = 0
+    /// How many requests have been failed by `failRequests`.
+    static var failedCount: Int { countLock.withLock { failedRequestCount } }
     private static let gateReachedSemaphore = DispatchSemaphore(value: 0)
     private static let releaseSemaphore = DispatchSemaphore(value: 0)
 
@@ -1802,9 +2116,14 @@ final class SnapshotRequiredStubURLProtocol: URLProtocol {
     static func reset() {
         countLock.lock()
         requestCount = 0
+        failedRequestCount = 0
         countLock.unlock()
         gatedRequestIndex = nil
         gatedBody = nil
+        failRequests = false
+        messagesBody = nil
+        olderMessagesBody = nil
+        beforeMessages = nil
     }
 
     /// Suspends until the gated request's startLoading() has actually been
@@ -1838,6 +2157,21 @@ final class SnapshotRequiredStubURLProtocol: URLProtocol {
         // request on the same URLSession — including the cold-start's own
         // /snapshot call this test depends on completing while the gate is
         // held.
+        if Self.failRequests {
+            Self.countLock.withLock { Self.failedRequestCount += 1 }
+            client?.urlProtocol(self, didFailWithError: URLError(.notConnectedToInternet))
+            return
+        }
+        if let messages = Self.messagesBody, request.url?.path.hasSuffix("/messages") == true {
+            let older = request.url?.query?.contains("before_seq") == true
+            let body = older ? (Self.olderMessagesBody ?? messages) : messages
+            guard let before = Self.beforeMessages else { return respond(body: body) }
+            Task {
+                await before()
+                self.respond(body: body)
+            }
+            return
+        }
         if let gatedIndex = Self.gatedRequestIndex, myIndex == gatedIndex {
             let gatedBody = Self.gatedBody ?? Self.snapshotBody
             Self.gateReachedSemaphore.signal()

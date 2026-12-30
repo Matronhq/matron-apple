@@ -43,6 +43,10 @@ private final class FakeItemsStore: ItemsStoreReading, @unchecked Sendable {
         }
     }
     func itemOutboxCreatesStream() -> AsyncStream<[ItemOutboxRecord]> { AsyncStream { self.createsCont = $0 } }
+    /// Feeds `itemOutboxQueuedTapItemIDsStream`: the items with an answer
+    /// tap waiting in the outbox.
+    var queuedTapsCont: AsyncStream<Set<String>>.Continuation?
+    func itemOutboxQueuedTapItemIDsStream() -> AsyncStream<Set<String>> { AsyncStream { self.queuedTapsCont = $0 } }
     /// What the needs-you-first read serves; `nil` is a store without it.
     var needsUser: [TrackerItem]?
     func needsUserItems() throws -> [TrackerItem]? { needsUser }
@@ -64,6 +68,15 @@ private final class FakeSync: ItemsSyncing {
         comments.append((itemID, body, action, replyTo))
         onEnqueue?(itemID, localID)
     }
+    /// What `sendTap` answers, after recording the tap as `enqueueComment` does.
+    var tapOutcome: ItemTapOutcome = .queued
+    func sendTap(itemID: String, localID: String, label: String, replyTo: String?) async -> ItemTapOutcome {
+        await enqueueComment(itemID: itemID, localID: localID, body: label, attachments: [], action: label, replyTo: replyTo)
+        return tapOutcome
+    }
+    var retriedCreates: [String] = []; var discardedCreates: [String] = []
+    func retryCreate(localID: String) async { retriedCreates.append(localID) }
+    func discardCreate(localID: String) async -> OutboxCancelResult { discardedCreates.append(localID); return .cancelled }
     func queueComment(itemID: String, localID: String, body: String, attachments: [TrackerAttachment]) async -> Bool { true }
     var createSucceeds = true
     func enqueueCreate(localID: String, _ new: NewItem) async -> Bool { created.append(new); return createSucceeds }
@@ -439,6 +452,26 @@ final class ItemsPanelViewModelTests: XCTestCase {
         XCTAssertEqual(vm.needsYouCount, 0, "the app-wide instance has no conversation badge")
     }
 
+    /// The app icon and Dock badge follow the For you count, and stay
+    /// `nil` until the store has been read, an empty first read included.
+    func testTheAppBadgeIsTheForYouCount_onceTheStoreHasBeenRead() async throws {
+        let store = FakeItemsStore(); let sync = FakeSync()
+        let vm = ItemsPanelViewModel(convoID: nil, store: store, api: FakeAPI(), sync: sync)
+        vm.start()
+        try await waitUntil { store.cont != nil }
+        XCTAssertNil(vm.appBadgeCount, "nothing read yet: a push's badge stays")
+        let changed = ChangeFlag()
+        withObservationTracking { _ = vm.appBadgeCount } onChange: { changed.set() }
+        store.cont?.yield([])
+        try await waitUntil { vm.appBadgeCount != nil }
+        XCTAssertEqual(vm.appBadgeCount, 0, "read, and nothing waits: the badge clears")
+        XCTAssertTrue(changed.value)
+        store.cont?.yield([t("q", num: 1, kind: .question, awaiting: .user, rank: 1), t("a", num: 2, rank: 2)])
+        try await waitUntil { vm.appBadgeCount == 1 }
+        store.cont?.yield([t("a", num: 2, rank: 2)])
+        try await waitUntil { vm.appBadgeCount == 0 }
+    }
+
     /// Only the app-wide instance backs the For you list and the shells'
     /// badge; a conversation's own pane leaves `awaitingYou` empty, even
     /// with its scope picker on All.
@@ -694,6 +727,72 @@ final class ItemsPanelViewModelTests: XCTestCase {
         await vm.answer("a", label: "Approve")
         XCTAssertEqual(vm.awaitingYou.map(\.id), ["a"])
         XCTAssertEqual(vm.error, "Couldn't send that answer. Try again.")
+    }
+
+    /// An approval with no connection is not queued: the tap comes back
+    /// at once with the reason, and the row with it, ready to tap again.
+    func testAnApprovalThatCouldNotBeSentBringsTheRowBackWithTheReason() async throws {
+        let store = FakeItemsStore(); let sync = FakeSync()
+        sync.tapOutcome = .notSent(ItemsSync.approvalOfflineReason)
+        let vm = ItemsPanelViewModel(convoID: nil, store: store, api: FakeAPI(), sync: sync)
+        vm.start()
+        try await waitUntil { store.cont != nil }
+        store.cont?.yield([consentAsk("a", num: 2)])
+        try await waitUntil { vm.awaitingYouCount == 1 }
+
+        await vm.answer("a", label: "Approve")
+        XCTAssertEqual(vm.awaitingYou.map(\.id), ["a"], "back on the list")
+        XCTAssertEqual(vm.error, ItemsSync.approvalOfflineReason)
+        // Free for another tap.
+        sync.tapOutcome = .sent
+        await vm.answer("a", label: "Approve")
+        XCTAssertEqual(sync.comments.count, 2)
+    }
+
+    /// After the app is closed and opened again nothing remembers the tap
+    /// but its outbox row: the row it answered stays off the list, and is
+    /// not offered or sent a second time, for as long as that row waits.
+    func testARowWithATapWaitingInTheOutboxIsHiddenAfterARelaunch() async throws {
+        let store = FakeItemsStore(); let sync = FakeSync()
+        let vm = ItemsPanelViewModel(convoID: nil, store: store, api: FakeAPI(), sync: sync)
+        vm.start()
+        try await waitUntil { store.cont != nil && store.queuedTapsCont != nil }
+        store.cont?.yield([t("q", num: 1, kind: .question, awaiting: .user, rank: 1), notice("n", num: 2)])
+        try await waitUntil { vm.awaitingYouCount == 2 }
+
+        store.queuedTapsCont?.yield(["n"])
+        try await waitUntil { vm.awaitingYouCount == 1 }
+        XCTAssertEqual(vm.awaitingYou.map(\.id), ["q"])
+        await vm.markSeen("n")
+        XCTAssertTrue(sync.comments.isEmpty, "already answered: no second tap goes out")
+
+        // Posted, or held back: the outbox row is no longer waiting.
+        store.queuedTapsCont?.yield([])
+        try await waitUntil { vm.awaitingYouCount == 2 }
+    }
+
+    /// A create the journal refused shows as refused, with the reason, and
+    /// its Retry and Discard reach the outbox.
+    func testARefusedCreateIsShownAsRefusedAndCanBeRetriedOrDiscarded() async throws {
+        let store = FakeItemsStore(); let sync = FakeSync()
+        let vm = ItemsPanelViewModel(convoID: nil, store: store, api: FakeAPI(), sync: sync)
+        vm.start()
+        try await waitUntil { store.createsCont != nil }
+        let payload = #"{"kind":"task","title":"Do X","body":"","convoID":"c1","attachments":[]}"#
+        store.createsCont?.yield([
+            ItemOutboxRecord(localID: "L1", itemID: nil, op: "create", payloadJSON: payload, createdAt: 1, attempts: 1,
+                             lastError: "The journal refused this item (error 400).", rejectedAt: 2),
+            ItemOutboxRecord(localID: "L2", itemID: nil, op: "create", payloadJSON: payload, createdAt: 2, attempts: 1,
+                             lastError: "offline"),
+        ])
+        try await waitUntil { vm.pendingCreates.count == 2 }
+        XCTAssertEqual(vm.pendingCreates.map(\.isRefused), [true, false], "waiting for a connection is not a refusal")
+        XCTAssertEqual(vm.pendingCreates.first?.lastError, "The journal refused this item (error 400).")
+        await vm.retryCreate("L1")
+        await vm.discardCreate("L2")
+        XCTAssertEqual(sync.retriedCreates, ["L1"])
+        XCTAssertEqual(sync.discardedCreates, ["L2"])
+        XCTAssertNil(vm.error)
     }
 
     func testRowConsentAnswersRule() {

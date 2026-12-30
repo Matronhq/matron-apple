@@ -16,9 +16,28 @@ final class FakeMediaService: MediaService, @unchecked Sendable {
     private var _requested: [URL] = []
     var requested: [URL] { lock.withLock { _requested } }
     private let lock = NSLock()
+    /// Set: a fetch waits here until `releaseHeldFetches()`, and answers
+    /// with what is stubbed when it began.
+    var holdsFetches = false
+    private var heldFetches: [CheckedContinuation<Void, Never>] = []
+    var heldFetchCount: Int { lock.withLock { heldFetches.count } }
+    func releaseHeldFetches() {
+        let held = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            defer { heldFetches = [] }
+            return heldFetches
+        }
+        held.forEach { $0.resume() }
+    }
+
     func image(for mxc: URL) async -> Data? {
         lock.withLock { _requested.append(mxc) }
-        return stubData[mxc]
+        let data = stubData[mxc]
+        if holdsFetches {
+            await withCheckedContinuation { continuation in
+                lock.withLock { heldFetches.append(continuation) }
+            }
+        }
+        return data
     }
 }
 

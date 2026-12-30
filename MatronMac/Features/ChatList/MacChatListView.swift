@@ -1352,8 +1352,8 @@ struct MacChatListView: View {
                     // count can still be catching up with the replay: if it is
                     // then different, its own `onChange` writes it, so the tile
                     // always ends on the app's count.
-                    if state == .running, quietReconnect.runningReached() {
-                        NSApp.dockTile.badgeLabel = PushBadge.label(for: viewModel.totalUnread)
+                    if state == .running, quietReconnect.runningReached(), let count = decisionsVM?.appBadgeCount {
+                        NSApp.dockTile.badgeLabel = PushBadge.label(for: count)
                     }
                 }
             }
@@ -1390,18 +1390,9 @@ struct MacChatListView: View {
                     }
                 }
             }
-            // Dock-tile badge mirrors the chat list's running unread total.
-            // `NSApp.dockTile.badgeLabel` accepts a String; `nil` removes
-            // the badge so a zero count produces no overlay. AppKit handles
-            // the rendering — capsule, white text, accent fill — so we
-            // don't need to reproduce the iOS pill visual on the dock side.
-            // No `initial: true` for the same reason as iOS — see
-            // `ChatListView` for the rationale: firing on first appear
-            // with a still-zero `totalUnread` actively clears any badge a
-            // push notification set while the app was backgrounded.
-            .background(MacDockBadgeFeed(viewModel: viewModel))
             .background {
                 if let decisionsVM {
+                    MacDockBadgeFeed(items: decisionsVM)
                     MacOriginLabelsFeed(vm: decisionsVM, labels: decisionsOriginLabels) { [deps, session] in
                         guard let deps, let session else { return ItemOriginLabels() }
                         return (try? await deps.journalStore(for: session).itemOriginLabels()) ?? ItemOriginLabels()
