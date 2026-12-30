@@ -1017,17 +1017,34 @@ public final class ItemDetailViewModel {
 
     /// The read that opening the item makes failed (a dropped request on a
     /// poor connection), and nothing else asks for the thread until the item
-    /// changes or is opened again: try again, a little later each time. What
-    /// arrives reaches the page through `subscribeComments`.
+    /// changes or is opened again: try again, a little later each time.
     private func retryOpeningRead() {
         let id = itemID, delays = openingReadRetryDelays
+        isOpeningReadMissing = true
         tasks.append(Task { [weak self] in
             for delay in delays {
                 try? await Task.sleep(for: delay)
                 guard !Task.isCancelled, let sync = self?.sync else { return }
-                if await sync.refreshItemSucceeded(id: id) { return }
+                guard await sync.refreshItemSucceeded(id: id) else { continue }
+                guard let self, !Task.isCancelled else { return }
+                if let fresh = try? self.store.comments(itemID: id) { self.show(fresh) }
+                break
             }
+            guard !Task.isCancelled else { return }
+            self?.isOpeningReadMissing = false
         })
+    }
+
+    /// The opening read failed and is being tried again: comments that
+    /// arrive now are the thread as it was, not new replies (`show`).
+    private var isOpeningReadMissing = false
+
+    /// Shows `thread`. Until the opening read has worked it also counts as
+    /// loaded, in the same update, so the page does not follow it to the
+    /// bottom as if someone had just replied (`shouldFollowTail`).
+    private func show(_ thread: [TrackerComment]) {
+        if isOpeningReadMissing { loadedCommentCount = thread.count }
+        comments = thread
     }
 
     /// How long to wait before each new try of a failed opening read.
@@ -1078,6 +1095,7 @@ public final class ItemDetailViewModel {
         tasks.forEach { $0.cancel() }; tasks = []
         commentsTask?.cancel(); commentsTask = nil
         refreshTask?.cancel(); refreshTask = nil
+        isOpeningReadMissing = false
         consentTask?.cancel(); consentTask = nil; consentConvoID = nil; consentRows = []
         queuedTask?.cancel(); queuedTask = nil; queuedRows = []; queuedTransient = [:]
         if queuedConvoID != nil { originFollow?.follow(nil) }
@@ -1102,7 +1120,7 @@ public final class ItemDetailViewModel {
             guard let s = self?.store.commentsStream(itemID: id) else { return }
             for await v in s {
                 guard let self, !Task.isCancelled else { return }
-                self.comments = v
+                self.show(v)
                 self.settleEnqueueingCommentActions(with: v)
                 self.settleEnqueueingSelections(thread: v)
                 self.refreshSpawnConsent()

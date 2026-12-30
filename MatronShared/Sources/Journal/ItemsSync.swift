@@ -301,11 +301,7 @@ public actor ItemsSync {
                     // the real result once it knows it.
                     await self.endCatchUp()
                     await self.drainOutbox()
-                    // Not awaited: it may have pages to read, and the next
-                    // state must not wait for them.
-                    if self.listPacer.isAppActive, await self.reconcileDue() {
-                        Task { [weak self] in await self?.reconcile() }
-                    }
+                    await self.reconcileIfDue()
                 case .connecting, .offline:
                     await self.leaveCatchUp()
                 }
@@ -475,7 +471,7 @@ public actor ItemsSync {
             for _ in 0..<Self.lastUserInputBackfillPages {
                 let page = try await api.listItems(query)
                 guard !stopped, !Task.isCancelled else { return }
-                try store.upsertItems(page.items)
+                try store.upsertItems(page.items, ownerKnown: true)
                 guard let cursor = page.nextCursor else { break }
                 query.cursor = cursor
             }
@@ -499,6 +495,9 @@ public actor ItemsSync {
         var run: Task<ItemsRefreshOutcome, Never>!
         run = Task { [self] in
             let outcome = await readOlderPagesOnce(scope: scope)
+            // Nothing waits for these pages after a catch-up or a return to
+            // the front: the next one asks again, however soon it comes.
+            if scope == .all, case .failed = outcome { listPacer.reset() }
             if olderPageReads[scope] == run { olderPageReads[scope] = nil }
             return outcome
         }
@@ -516,11 +515,12 @@ public actor ItemsSync {
             for _ in 0..<Self.maxOlderPages {
                 await threadReadsInFlight()
                 guard !stopped, !Task.isCancelled else { return .stopped }
-                guard listPacer.isAppActive, let cursor = try store.itemsListCursor(scope: scope) else { return .succeeded }
+                guard let cursor = try store.itemsListCursor(scope: scope) else { return .succeeded }
+                guard listPacer.isAppActive else { return .failed(Self.incompleteList) }
                 query.cursor = cursor
                 let page = try await api.listItems(query)
                 guard !stopped, !Task.isCancelled else { return .stopped }
-                let newer = try store.upsertItems(page.items)
+                let newer = try store.upsertItems(page.items, ownerKnown: true)
                 if scope == .all, !newer.isEmpty {
                     for watcher in deferredWatchers.values { watcher.yield(newer) }
                 }
@@ -532,13 +532,13 @@ public actor ItemsSync {
                 }
                 try store.advanceItemsListCursor(from: cursor, to: page.nextCursor, scope: scope)
             }
-            return .succeeded
+            return try store.itemsListCursor(scope: scope) == nil ? .succeeded : .failed(Self.incompleteList)
         } catch JournalAPIError.http(status: 400, _) {
             // The journal does not read the saved cursor (any more): start
             // the list again rather than ask with it for good.
             Self.logger.error("refresh(\(String(describing: scope), privacy: .public)): saved cursor refused — starting the list again")
             try? store.clearItemsListProgress(scope: scope)
-            return .failed(ItemsRefreshFailure(message: "The item list was incomplete."))
+            return .failed(Self.incompleteList)
         } catch {
             guard !stopped, !Task.isCancelled else { return .stopped }
             Self.logger.warning("reading older items failed: \(error.localizedDescription, privacy: .public)")
@@ -605,7 +605,7 @@ public actor ItemsSync {
                 // task even if a subsequent `start()` resets the shared
                 // `stopped` var before this resumes.
                 guard !stopped, !Task.isCancelled else { return .stopped }
-                let newer = try store.upsertItems(page.items)
+                let newer = try store.upsertItems(page.items, ownerKnown: true)
                 if scope == .all { nameNewer(newer) }
                 for i in page.items where newestSeen == nil || i.updatedAt > newestSeen! { newestSeen = i.updatedAt }
                 if !sawLastUserInput { sawLastUserInput = page.items.contains { $0.lastUserInputAt != nil } }
@@ -684,10 +684,11 @@ public actor ItemsSync {
     /// only ever adds and updates rows, so without this they would stay on
     /// the device for good.
     ///
-    /// Only other people's items are looked after (the store marks them):
-    /// the user's own never leave the journal. The shared list
-    /// (`GET /items?scope=shared`) is read until every one of them has been
-    /// seen. One it does not hold is only a CANDIDATE: it is fetched on its
+    /// Only other people's items are looked after (the store marks them),
+    /// and the few it cannot place: the user's own never leave the journal.
+    /// The shared list (`GET /items?scope=shared`) is read until every
+    /// marked one has been seen. One it does not hold, or one the store
+    /// could not place, is only a CANDIDATE: it is fetched on its
     /// own, and removed only when the journal answers 404 for it — which
     /// keeps a row that merely moved between pages while the list was read
     /// (it pages by `updated_at`, and an item updated mid-pass can slip past
@@ -700,6 +701,20 @@ public actor ItemsSync {
             reconcileAgain = true
             return await running.value
         }
+        return await startReconcile().value
+    }
+
+    /// Starts the reconcile a reconnect owes, without waiting for it: it may
+    /// have pages to read, and the next connection state must not wait for
+    /// them. Checked and registered in one step, so a `stop()` either
+    /// prevents it or finds it in `inFlightReconcile`.
+    private func reconcileIfDue() {
+        guard !Task.isCancelled, listPacer.isAppActive, reconcileDue() else { return }
+        startReconcile()
+    }
+
+    @discardableResult
+    private func startReconcile() -> Task<ItemsRefreshOutcome, Never> {
         var run: Task<ItemsRefreshOutcome, Never>!
         run = Task { [self] in
             var outcome = await reconcileOnce()
@@ -712,16 +727,18 @@ public actor ItemsSync {
             return outcome
         }
         inFlightReconcile = run
-        return await run.value
+        return run
     }
 
+    private static let incompleteList = ItemsRefreshFailure(message: "The item list was incomplete.")
+
     /// The ids the shared list holds, read until all of `wanted` have been
-    /// seen; with `nil`, to its end, marking each cached one as another
-    /// person's on the way. The list only answers "still readable": this
-    /// pass must not add other people's items to the tracker. `nil` when a
-    /// cursor repeated; at the page cap, the ids read so far, since a row
-    /// not among them is still asked for on its own before it is removed.
-    private func sharedListIDs(lookingFor wanted: Set<String>?) async throws -> Set<String>? {
+    /// seen. The list only answers "still readable": this pass must not add
+    /// other people's items to the tracker. `nil` when a cursor repeated; at
+    /// the page cap, the ids read so far, since a row not among them is
+    /// still asked for on its own before it is removed.
+    private func sharedListIDs(lookingFor wanted: Set<String>) async throws -> Set<String>? {
+        guard !wanted.isEmpty else { return [] }
         var query = ItemsListQuery()
         query.limit = 500
         query.shared = true
@@ -732,13 +749,8 @@ public actor ItemsSync {
             let page = try await api.listItems(query)
             try Task.checkCancellation()
             guard !stopped else { throw CancellationError() }
-            let pageIDs = page.items.map(\.id)
-            ids.formUnion(pageIDs)
-            if let wanted {
-                if wanted.isSubset(of: ids) { return ids }
-            } else {
-                try store.markItemsShared(pageIDs)
-            }
+            ids.formUnion(page.items.map(\.id))
+            if wanted.isSubset(of: ids) { return ids }
             guard let cursor = page.nextCursor else { return ids }
             guard seenCursors.insert(cursor).inserted else {
                 Self.logger.error("reconcile: nextCursor repeated (\(cursor, privacy: .public)) — not removing anything")
@@ -756,26 +768,20 @@ public actor ItemsSync {
         let startedAt = Date()
         refreshedSinceReconcileStart.removeAll()
         do {
-            // Items cached before the store marked other people's: the
-            // first pass marks them from the whole shared list.
-            let marked = try store.sharedItemsMarked()
-            let known = try store.sharedItemUpdatedAts()
-            if marked, known.isEmpty {
-                lastReconcileAt = Date()
-                return .succeeded
-            }
-            guard let readable = try await sharedListIDs(lookingFor: marked ? Set(known.keys) : nil) else {
+            guard let readable = try await sharedListIDs(lookingFor: Set(try store.itemsToReconcile().shared.keys)) else {
                 // The next reconnect would get the same answer: wait for
                 // the interval.
                 lastReconcileAt = Date()
-                return .failed(ItemsRefreshFailure(message: "The item list was incomplete."))
+                return .failed(Self.incompleteList)
             }
-            if !marked { try store.setSharedItemsMarked() }
-            let cached = try store.sharedItemUpdatedAts()
+            let cached = try store.itemsToReconcile()
             let pending = try store.itemOutboxItemIDs()
             let recent = startedAt.addingTimeInterval(-Self.reconcileRecentWindow)
-            var candidates = cached
-                .filter { id, stamp in !readable.contains(id) && !pending.contains(id) && stamp < recent }
+            // Those not known to be the user's are asked for even when the
+            // list holds them: the answer says whose they are.
+            var candidates = cached.shared.filter { !readable.contains($0.key) }
+                .merging(cached.unknown) { stamp, _ in stamp }
+                .filter { id, stamp in !pending.contains(id) && stamp < recent }
                 .map(\.key).sorted()
             if candidates.count > Self.maxReconcileChecks {
                 Self.logger.notice("reconcile: \(candidates.count, privacy: .public) candidates, checking the first \(Self.maxReconcileChecks, privacy: .public)")
@@ -784,10 +790,11 @@ public actor ItemsSync {
             var gone: [String] = []
             var checkFailure: (any Error)?
             for id in candidates {
+                await threadReadsInFlight()
                 do {
                     let r = try await api.item(id: id)
                     guard !stopped, !Task.isCancelled else { return .stopped }
-                    try store.upsertItems([r.item])
+                    try store.upsertItems([r.item], ownerKnown: true)
                     try store.replaceComments(itemID: id, r.comments)
                 } catch JournalAPIError.notFound {
                     gone.append(id)
@@ -993,7 +1000,7 @@ public actor ItemsSync {
             let r = try await api.item(id: id)
             guard !stopped else { return }
             noteThreadRead(id, since: asked, failure: nil)
-            try store.upsertItems([r.item])
+            try store.upsertItems([r.item], ownerKnown: true)
             try store.replaceComments(itemID: id, r.comments)
             refreshedSinceReconcileStart.insert(id)
             failedRefetches.remove(id)

@@ -66,7 +66,16 @@ private final class LongListJournal: ItemsProviding, @unchecked Sendable {
         }
         if fails { throw JournalAPIError.transport("offline") }
         if rejects { throw JournalAPIError.http(status: 400, message: "bad_request") }
-        if holds { await withCheckedContinuation { c in lock.withLock { _heldPages.append(c) } } }
+        if holds {
+            await withCheckedContinuation { c in
+                // Released between the check above and here: go on at once.
+                let released = lock.withLock { () -> Bool in
+                    if _holdOlderPages { _heldPages.append(c) }
+                    return !_holdOlderPages
+                }
+                if released { c.resume() }
+            }
+        }
         return lock.withLock {
             var rows = Array((q.shared ? _shared : _items).values)
             if let convo = q.convoID { rows = rows.filter { $0.originConvoID == convo } }
@@ -121,13 +130,14 @@ final class ItemsLongListTests: XCTestCase {
                     updatedAt: Date(timeIntervalSince1970: TimeInterval(1_000 + n)), missionID: "ms_bob", missionNum: 3)
     }
 
-    private func make(_ api: LongListJournal, reconcileInterval: TimeInterval? = nil)
+    private func make(_ api: LongListJournal, reconcileInterval: TimeInterval? = nil,
+                      pacer: RefreshPacer = RefreshPacer(interval: .zero, activity: AppActivity()))
         throws -> (ItemsSync, JournalStore, AsyncStream<SyncConnectionState>.Continuation) {
         let store = try makeTestStore(.queue)
         let (states, continuation) = AsyncStream<SyncConnectionState>.makeStream()
         let sync = ItemsSync(api: api, store: store, markers: { AsyncStream { _ in } }, connectionStates: { states },
                              reconcileInterval: reconcileInterval,
-                             listPacer: RefreshPacer(interval: .zero, activity: AppActivity()))
+                             listPacer: pacer)
         return (sync, store, continuation)
     }
 
@@ -203,6 +213,45 @@ final class ItemsLongListTests: XCTestCase {
         api.rejectCursors(false)
         await sync.refresh(scope: .all)
         XCTAssertEqual(try store.items(scope: .all).count, 40)
+    }
+
+    /// Left for the background partway, the list is not complete and must
+    /// not be reported as if it were; the return carries on.
+    func testAReadCutShortByTheBackgroundIsNotReportedAsComplete() async throws {
+        let api = LongListJournal()
+        api.put((1...40).map { item($0) })
+        let activity = AppActivity()
+        let (sync, store, _) = try make(api, pacer: RefreshPacer(interval: .seconds(600), activity: activity))
+        api.holdOlderPages()
+        let refresh = Task { await sync.refresh(scope: .all) }
+        try await waitUntil("an older page is asked for") { api.queries.count == 2 }
+        activity.setActive(false)
+        api.releaseOlderPages()
+        guard case .failed = await refresh.value else { return XCTFail("the list is not complete") }
+        XCTAssertLessThan(try store.items(scope: .all).count, 40)
+
+        activity.setActive(true)
+        let outcome = await sync.refresh(scope: .all)
+        XCTAssertEqual(outcome, .succeeded)
+        XCTAssertEqual(try store.items(scope: .all).count, 40)
+    }
+
+    /// An older page that fails is asked for again on the next reconnect,
+    /// however soon that comes.
+    func testAFailedOlderPageIsAskedForAgainOnTheNextReconnect() async throws {
+        let api = LongListJournal()
+        api.put((1...40).map { item($0) })
+        let (sync, store, states) = try make(api, pacer: RefreshPacer(interval: .seconds(600), activity: AppActivity()))
+        api.failListCall(3)
+        await sync.start()
+        states.yield(.catchingUp)
+        try await waitUntil("a page has failed") { api.queries.count == 3 }
+        try await Task.sleep(for: .milliseconds(50))
+        XCTAssertLessThan(try store.items(scope: .all).count, 40)
+        states.yield(.connecting)
+        states.yield(.catchingUp)
+        try await waitUntil("the rest has arrived") { try store.items(scope: .all).count == 40 }
+        await sync.stop()
     }
 
     // MARK: Staying out of the way

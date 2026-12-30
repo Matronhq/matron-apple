@@ -229,6 +229,31 @@ final class ItemDetailViewModelTests: XCTestCase {
         vm.stop()
     }
 
+    /// The thread a later try brings is the history, not a new reply: it
+    /// counts as loaded, so the page stays where the reader is.
+    func testAThreadThatArrivesOnALaterTryCountsAsLoaded() async throws {
+        let sync = Sync(); let store = Store()
+        sync.failingReads = 1
+        let vm = ItemDetailViewModel(itemID: "it_1", store: store, api: API(), sync: sync)
+        vm.openingReadRetryDelays = [.milliseconds(50)]
+        vm.start()
+        try await waitUntil { vm.loadedCommentCount == 0 && store.commentsCont != nil }
+        let thread = [TrackerComment(id: "ic_1", itemID: "it_1", author: .user, body: "x"),
+                      TrackerComment(id: "ic_2", itemID: "it_1", author: .agent, body: "y")]
+        store.storedComments = thread
+        store.commentsCont?.yield(thread)
+        try await waitUntil { vm.comments.count == 2 }
+        XCTAssertEqual(vm.loadedCommentCount, 2)
+        try await waitUntil { sync.refetched.count == 2 }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+
+        // From here on a new comment is a new reply again.
+        store.commentsCont?.yield(thread + [TrackerComment(id: "ic_3", itemID: "it_1", author: .agent, body: "z")])
+        try await waitUntil { vm.comments.count == 3 }
+        XCTAssertEqual(vm.loadedCommentCount, 2)
+        vm.stop()
+    }
+
     func testClosingTheItemEndsTheNewTries() async throws {
         let sync = Sync(); let store = Store()
         sync.failingReads = 100
