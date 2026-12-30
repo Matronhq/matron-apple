@@ -290,11 +290,13 @@ struct MacNavColumn: View {
         Text(badgeText(count))
             .font(.caption2.weight(.semibold))
             .lineLimit(1)
-            .fixedSize()
             .foregroundStyle(.white)
             .padding(.horizontal, 5)
             .padding(.vertical, 1)
             .frame(minWidth: 16)
+            // After the frame: a frame with only a minimum width shrinks
+            // to what it is offered, and would cut the capsule short.
+            .fixedSize()
             .background(color, in: Capsule())
     }
 }
