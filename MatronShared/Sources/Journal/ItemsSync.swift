@@ -202,9 +202,9 @@ public actor ItemsSync {
     /// lists may predate it. Generous enough to absorb clock skew between
     /// this device and the journal.
     static let reconcileRecentWindow: TimeInterval = 10 * 60
-    /// The most rows one reconcile checks one by one (`GET /items/:id`) —
-    /// a bound on the requests a single pass can make. Anything beyond it
-    /// waits for the next pass.
+    /// The most rows of each kind (not listed, not placed) one reconcile
+    /// checks one by one (`GET /items/:id`) — a bound on the requests a
+    /// single pass can make. Anything beyond it waits for the next pass.
     static let maxReconcileChecks = 100
 
     /// Items whose markers are waiting for their refetch, oldest first,
@@ -777,21 +777,20 @@ public actor ItemsSync {
             let cached = try store.itemsToReconcile()
             let pending = try store.itemOutboxItemIDs()
             let recent = startedAt.addingTimeInterval(-Self.reconcileRecentWindow)
-            func checkable(_ items: [String: Date]) -> [String] {
-                items.filter { id, stamp in !pending.contains(id) && stamp < recent }.map(\.key).sorted()
+            /// The items of one kind to ask for in this pass. Past the limit
+            /// any of them, not the first: some may be candidates every
+            /// time, and must not keep the others from their turn.
+            func toCheck(_ items: [String: Date], _ kind: String) -> [String] {
+                let ids = items.filter { id, stamp in !pending.contains(id) && stamp < recent }.map(\.key).sorted()
+                guard ids.count > Self.maxReconcileChecks else { return ids }
+                Self.logger.notice("reconcile: \(ids.count, privacy: .public) \(kind, privacy: .public), checking \(Self.maxReconcileChecks, privacy: .public)")
+                return Array(ids.shuffled().prefix(Self.maxReconcileChecks))
             }
             // Those not known to be the user's are asked for even when the
-            // list holds them, and first: one answer settles whose each is.
-            let unplaced = checkable(cached.unknown)
-            var unlisted = checkable(cached.shared.filter { !readable.contains($0.key) })
-            var candidates = unplaced + unlisted
-            if candidates.count > Self.maxReconcileChecks {
-                Self.logger.notice("reconcile: \(candidates.count, privacy: .public) candidates, checking \(Self.maxReconcileChecks, privacy: .public)")
-                // Any of the unlisted, not the first: some may be candidates
-                // every time, and must not keep the others from their turn.
-                unlisted.shuffle()
-                candidates = Array((unplaced + unlisted).prefix(Self.maxReconcileChecks))
-            }
+            // list holds them: the answer settles whose each is. The limit
+            // is for each kind, so neither waits for the other.
+            let candidates = toCheck(cached.shared.filter { !readable.contains($0.key) }, "not listed")
+                + toCheck(cached.unknown, "not placed")
             var gone: [String] = []
             var checkFailure: (any Error)?
             for id in candidates {

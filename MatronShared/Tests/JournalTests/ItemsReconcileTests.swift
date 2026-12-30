@@ -324,17 +324,25 @@ final class ItemsReconcileTests: XCTestCase {
         XCTAssertEqual(try store.itemsToReconcile().shared.count, ItemsSync.maxReconcileChecks, "the others stay marked")
     }
 
-    /// One the store cannot place is in the very next pass, however many
-    /// others there are.
-    func testAnItemNotKnownToBeTheUsersIsCheckedFirst() async throws {
+    /// Items the store cannot place and items whose share may have ended do
+    /// not wait for each other, however many of either there are.
+    func testNeitherKindOfCheckWaitsForTheOther() async throws {
+        let notKnown = "UPDATE item SET shared = 2 WHERE id "
         let api = ReconcileFakeItems()
         let (sync, store) = try make(api)
         try crowded(api, store)
         try store.upsertItems([own("it_z", num: 900)])
-        try await store.db.write { db in try db.execute(sql: "UPDATE item SET shared = 2 WHERE id = 'it_z'") }
+        try await store.db.write { db in try db.execute(sql: notKnown + "= 'it_z'") }
         await sync.reconcile()
-        XCTAssertEqual(api.itemCalls.first, "it_z")
-        XCTAssertNil(try store.item(id: "it_z"))
+        XCTAssertNil(try store.item(id: "it_z"), "one not known to be the user's, among many shared ones")
+
+        let otherAPI = ReconcileFakeItems()
+        let (otherSync, otherStore) = try make(otherAPI)
+        try crowded(otherAPI, otherStore)
+        try await otherStore.db.write { db in try db.execute(sql: notKnown + "LIKE 'it_a%'") }
+        try otherStore.upsertItems([shared("it_z", num: 900)])
+        await otherSync.reconcile()
+        XCTAssertNil(try otherStore.item(id: "it_z"), "an ended share, among many not known to be the user's")
     }
 
     /// The user's own list settles whose an item is, without asking for it.
