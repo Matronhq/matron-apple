@@ -17,26 +17,45 @@ import MatronModels
 ///       -only-testing:MatronMacTests/MacNavColumnBadgeTests
 @MainActor
 final class MacNavColumnBadgeTests: XCTestCase {
-    /// How many pixel rows the badge's red fill covers when it is drawn,
-    /// as the column draws it, in an overlay of a glyph `glyphWidth` wide.
-    private func badgeRows(_ count: Int, glyphWidth: CGFloat) throws -> Int {
+    /// The counts drawn, as the column draws them, in an overlay of a
+    /// glyph `glyphWidth` wide: how many pixel rows the red fill covers,
+    /// and how many pixels are red.
+    private func redFill(needsYou: Int? = nil, _ count: Int, glyphWidth: CGFloat) throws -> (rows: Int, pixels: Int) {
         let view = Color.white.frame(width: glyphWidth, height: 28)
-            .overlay(alignment: .topTrailing) { MacNavColumn.countBadge(count) }
-            .frame(width: 120, height: 100)
+            .overlay(alignment: .top) { MacNavColumn.countBadges(needsYou: needsYou, count: count) }
+            .frame(width: 160, height: 100)
             .background(Color.white)
         let renderer = ImageRenderer(content: view)
         renderer.scale = 2
         let image = try XCTUnwrap(renderer.cgImage)
         let rep = NSBitmapImageRep(cgImage: image)
-        var rows = 0
+        var rows = 0, pixels = 0
         for y in 0..<rep.pixelsHigh {
-            let red = (0..<rep.pixelsWide).contains { x in
+            let red = (0..<rep.pixelsWide).filter { x in
                 guard let c = rep.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
                 return c.redComponent > 0.7 && c.greenComponent < 0.45 && c.blueComponent < 0.45
-            }
-            if red { rows += 1 }
+            }.count
+            if red > 0 { rows += 1 }
+            pixels += red
         }
-        return rows
+        return (rows, pixels)
+    }
+
+    private func badgeRows(_ count: Int, glyphWidth: CGFloat) throws -> Int {
+        try redFill(count, glyphWidth: glyphWidth).rows
+    }
+
+    /// Two long counts on one entry sit side by side: the orange one
+    /// covers none of the red one.
+    func test_twoLongCountsDoNotCoverEachOther() throws {
+        for width: CGFloat in [20, 28] {
+            for count in [120, 1200] {
+                let alone = try redFill(count, glyphWidth: width).pixels
+                XCTAssertGreaterThan(alone, 0)
+                XCTAssertEqual(try redFill(needsYou: 1200, count, glyphWidth: width).pixels, alone,
+                               "\(count) beside 999+ over a glyph \(width) pt wide")
+            }
+        }
     }
 
     func test_countShowsInFullUpTo999() {

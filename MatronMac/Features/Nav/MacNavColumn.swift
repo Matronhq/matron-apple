@@ -159,16 +159,7 @@ struct MacNavColumn: View {
                         Image(systemName: entry.symbol)
                             .font(.system(size: 22))
                             .frame(height: 28)
-                            .overlay(alignment: .topTrailing) {
-                                if let count {
-                                    Self.countBadge(count)
-                                }
-                            }
-                            .overlay(alignment: .topLeading) {
-                                if let needs {
-                                    Self.countBadge(needs, color: .orange, leading: true)
-                                }
-                            }
+                            .overlay(alignment: .top) { Self.countBadges(needsYou: needs, count: count) }
                         Text(entry.title)
                             .font(.caption2)
                             .lineLimit(1)
@@ -242,15 +233,11 @@ struct MacNavColumn: View {
             VStack(spacing: 4) {
                 PinGlyph(pin.glyph, size: 28, dimmed: pin.missing)
                     .overlay(alignment: .topTrailing) {
-                        if let count {
-                            Self.countBadge(count)
-                        } else if hint != nil {
+                        if count == nil, hint != nil {
                             Circle().fill(Color.accentColor).frame(width: 9, height: 9).offset(x: 4, y: -3)
                         }
                     }
-                    .overlay(alignment: .topLeading) {
-                        if let needs { Self.countBadge(needs, color: .orange, leading: true) }
-                    }
+                    .overlay(alignment: .top) { Self.countBadges(needsYou: needs, count: count) }
                 Text(pin.label)
                     .font(.caption2)
                     .lineLimit(1)
@@ -282,10 +269,24 @@ struct MacNavColumn: View {
     /// shows it, then "999+" so a runaway count cannot fill the column.
     static func badgeText(_ count: Int) -> String { count > 999 ? "999+" : "\(count)" }
 
-    /// A count over an entry's glyph. It is drawn in an overlay, which
-    /// offers it only the glyph's width: without a fixed size a narrow
-    /// glyph wraps a long count onto two lines.
-    static func countBadge(_ count: Int, color: Color = .red, leading: Bool = false) -> some View {
+    /// An entry's counts, for a top-aligned overlay on its glyph: what
+    /// needs the user in orange at the leading corner, the red count at
+    /// the trailing one, each 8 pt past the glyph's edge. An overlay is
+    /// offered only the glyph's width, so each count keeps its own size
+    /// (a narrow glyph would wrap a long one onto two lines), and two
+    /// counts too long for that width sit side by side, never one over
+    /// the other.
+    static func countBadges(needsYou: Int?, count: Int?) -> some View {
+        HStack(spacing: 2) {
+            if let needsYou { countBadge(needsYou, color: .orange) }
+            Spacer(minLength: 0)
+            if let count { countBadge(count) }
+        }
+        .padding(.horizontal, -8)
+        .offset(y: -6)
+    }
+
+    static func countBadge(_ count: Int, color: Color = .red) -> some View {
         Text(badgeText(count))
             .font(.caption2.weight(.semibold))
             .lineLimit(1)
@@ -295,6 +296,5 @@ struct MacNavColumn: View {
             .padding(.vertical, 1)
             .frame(minWidth: 16)
             .background(color, in: Capsule())
-            .offset(x: leading ? -8 : 8, y: -6)
     }
 }
