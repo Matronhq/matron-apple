@@ -21,6 +21,10 @@ struct CoordinatorRequestsSheet: View {
             })
         .id(ObjectIdentifier(viewModel))
         .presentationDetents([.medium, .large])
+        // A solid sheet. On the default glass one, the answers page (which
+        // has no list of its own) gets no background: it comes out as the
+        // opposite of the app's appearance and hides the text.
+        .presentationBackground(Color(.systemBackground))
         .task(id: ObjectIdentifier(viewModel)) {
             requests = nil
             requests = await viewModel.ownRequests()
