@@ -19,7 +19,8 @@ final class ItemDetailViewModelTests: XCTestCase {
         func itemOutboxRows(itemID: String) throws -> [ItemOutboxRecord] { storedOutbox }
         func itemSectionsStream(scope: ItemsScope) -> AsyncStream<ItemsIndexSections> { AsyncStream { _ in } }
         func itemStream(id: String) -> AsyncStream<TrackerItem?> { AsyncStream { self.itemCont = $0 } }
-        func commentsStream(itemID: String) -> AsyncStream<[TrackerComment]> { AsyncStream { self.commentsCont = $0 } }
+        var commentsStreams = 0
+        func commentsStream(itemID: String) -> AsyncStream<[TrackerComment]> { commentsStreams += 1; return AsyncStream { self.commentsCont = $0 } }
         func itemOutboxStream(itemID: String) -> AsyncStream<[ItemOutboxRecord]> { AsyncStream { self.outboxCont = $0; $0.yield([]) } }
         func itemOutboxCreatesStream() -> AsyncStream<[ItemOutboxRecord]> { AsyncStream { _ in } }
     }
@@ -37,6 +38,14 @@ final class ItemDetailViewModelTests: XCTestCase {
         func refreshItem(id: String) async {
             if holdRefresh { holdRefresh = false; await withCheckedContinuation { refreshGate = $0 } }
             refetched.append(id)
+        }
+        /// How many of the next reads fail.
+        var failingReads = 0
+        func refreshItemSucceeded(id: String) async -> Bool {
+            await refreshItem(id: id)
+            guard failingReads > 0 else { return true }
+            failingReads -= 1
+            return false
         }
         /// The `action` each enqueued comment carried, in order.
         var actions: [String?] = []
@@ -204,6 +213,60 @@ final class ItemDetailViewModelTests: XCTestCase {
         vm.stop()
         vm.start()
         try await waitUntil { sync.refetched.count == 2 && vm.loadedCommentCount == 1 }
+    }
+
+    /// A read that fails as the item opens is tried again until one works;
+    /// the thread used to stay as it was until the item changed.
+    func testAFailedOpeningReadIsTriedAgainUntilItArrives() async throws {
+        let sync = Sync(); let store = Store()
+        sync.failingReads = 2
+        let vm = ItemDetailViewModel(itemID: "it_1", store: store, api: API(), sync: sync)
+        vm.openingReadRetryDelays = [.milliseconds(10), .milliseconds(10), .milliseconds(10), .milliseconds(10)]
+        vm.start()
+        try await waitUntil { sync.refetched.count == 3 }
+        XCTAssertNotNil(vm.loadedCommentCount, "the page does not wait for the new tries")
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(sync.refetched.count, 3, "nothing more is asked for once the thread is here")
+        vm.stop()
+    }
+
+    /// The thread that arrives after a failed opening read is the history,
+    /// not a new reply, even when another read brings it before the next
+    /// try: it counts as loaded, so the page stays where the reader is.
+    func testAThreadThatArrivesAfterAFailedOpeningReadCountsAsLoaded() async throws {
+        let sync = Sync(); let store = Store()
+        let vm = ItemDetailViewModel(itemID: "it_1", store: store, api: API(), sync: sync)
+        // Also when every new try has failed.
+        sync.failingReads = 2
+        vm.openingReadRetryDelays = [.milliseconds(10)]
+        vm.start()
+        // The failed read took the subscription again.
+        try await waitUntil { sync.refetched.count == 2 && vm.loadedCommentCount == 0 && store.commentsStreams == 2 }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        let thread = [TrackerComment(id: "ic_1", itemID: "it_1", author: .user, body: "x"),
+                      TrackerComment(id: "ic_2", itemID: "it_1", author: .agent, body: "y")]
+        store.storedComments = thread
+        store.commentsCont?.yield(thread)
+        try await waitUntil { vm.comments.count == 2 }
+        XCTAssertEqual(vm.loadedCommentCount, 2)
+
+        // From here on a new comment is a new reply again.
+        store.commentsCont?.yield(thread + [TrackerComment(id: "ic_3", itemID: "it_1", author: .agent, body: "z")])
+        try await waitUntil { vm.comments.count == 3 }
+        XCTAssertEqual(vm.loadedCommentCount, 2)
+        vm.stop()
+    }
+
+    func testClosingTheItemEndsTheNewTries() async throws {
+        let sync = Sync(); let store = Store()
+        sync.failingReads = 100
+        let vm = ItemDetailViewModel(itemID: "it_1", store: store, api: API(), sync: sync)
+        vm.openingReadRetryDelays = Array(repeating: .milliseconds(50), count: 4)
+        vm.start()
+        try await waitUntil { vm.loadedCommentCount != nil }
+        vm.stop()
+        try? await Task.sleep(nanoseconds: 200_000_000)
+        XCTAssertEqual(sync.refetched.count, 1)
     }
 
     /// Bugbot (PR #198, round 4): the comments subscription taken at

@@ -58,6 +58,17 @@ private func itemsWatermarkKey(_ scope: ItemsScope) -> String {
     }
 }
 
+/// `meta` keys for where a full list read stopped before its end: the
+/// journal's cursor for the next, older page. It only means something next
+/// to a watermark: a scope with none starts its list again, so whatever
+/// clears the watermarks (a migration, a wipe) need not know of this key.
+private func itemsListCursorKey(_ scope: ItemsScope) -> String {
+    switch scope {
+    case .all: return "items_list_cursor_all"
+    case .convo(let id): return "items_list_cursor_convo_\(id)"
+    }
+}
+
 public struct ItemRecord: Codable, FetchableRecord, PersistableRecord, Equatable, Sendable {
     public static let databaseTableName = "item"
     public var id: String; public var num: Int; public var kind: String; public var state: String
@@ -522,8 +533,13 @@ extension JournalStore {
     ///
     /// Returns the ids of the items that are new here or newer than the
     /// stored copy: the ones whose threads this device has not read.
+    ///
+    /// `ownerKnown` is for a read whose answer says whose items these are
+    /// (the user's own list, or one item on its own): `sharedByAnother` is
+    /// then the truth. Any other copy can mark an item as another person's,
+    /// but one that says nothing does not clear the mark.
     @discardableResult
-    public func upsertItems(_ items: [TrackerItem]) throws -> Set<String> {
+    public func upsertItems(_ items: [TrackerItem], ownerKnown: Bool = false) throws -> Set<String> {
         guard !items.isEmpty else { return [] }
         return try metrics.measureWrite("upsertItems", on: db) { db in
             var newer: Set<String> = []
@@ -537,15 +553,30 @@ extension JournalStore {
                 // observations and the change feed hear only of real
                 // changes.
                 if let stored = try ItemRecord.fetchOne(db, key: record.id) {
-                    if stored.updatedAt > record.updatedAt { continue }
+                    if stored.updatedAt > record.updatedAt {
+                        try Self.noteOwner(db, of: i, known: ownerKnown)
+                        continue
+                    }
                     if stored.updatedAt < record.updatedAt { newer.insert(record.id) }
                     try record.updateChanges(db, from: stored)
                 } else {
                     newer.insert(record.id)
                     try record.insert(db)
                 }
+                try Self.noteOwner(db, of: i, known: ownerKnown)
             }
             return newer
+        }
+    }
+
+    /// Whose item it is, in the `shared` column: NULL is the user's own, 1
+    /// another person's, 2 not known (see the `item_shared` migration). Kept
+    /// beside `ItemRecord`, since not every copy says.
+    private static func noteOwner(_ db: Database, of i: TrackerItem, known: Bool) throws {
+        if i.sharedByAnother || (!known && i.originConvoID.isEmpty) {
+            try db.execute(sql: "UPDATE item SET shared = 1 WHERE id = ? AND shared IS NOT 1", arguments: [i.id])
+        } else if known {
+            try db.execute(sql: "UPDATE item SET shared = NULL WHERE id = ? AND shared IS NOT NULL", arguments: [i.id])
         }
     }
 
@@ -712,14 +743,18 @@ extension JournalStore {
         return a.id.utf8.lexicographicallyPrecedes(b.id.utf8)
     }
 
-    /// The persisted refresh watermark for this scope, or `nil` if it has
-    /// never completed a full pagination run (⇒ the next refresh is a full
-    /// fetch). See the doc comment on `itemsWatermarkKey` for why this is
+    /// The persisted refresh watermark for this scope, or `nil` when its
+    /// list has never been read (⇒ the next refresh starts it from the
+    /// newest item). Everything that changed since is one `since` read
+    /// away; older items may still be missing while `itemsListCursor` names
+    /// a page. See the doc comment on `itemsWatermarkKey` for why this is
     /// per-scope rather than a single global value.
     public func itemsWatermark(scope: ItemsScope) throws -> Date? {
-        try db.read { db in
-            date(try Int64.fetchOne(db, sql: "SELECT value FROM meta WHERE key = ?", arguments: [itemsWatermarkKey(scope)]))
-        }
+        try db.read { db in try Self.itemsWatermark(db, scope: scope) }
+    }
+
+    private static func itemsWatermark(_ db: Database, scope: ItemsScope) throws -> Date? {
+        date(try Int64.fetchOne(db, sql: "SELECT value FROM meta WHERE key = ?", arguments: [itemsWatermarkKey(scope)]))
     }
 
     /// Where `ItemsSync`'s one-off refetch of recently closed items for
@@ -740,13 +775,68 @@ extension JournalStore {
         }
     }
 
-    public func setItemsWatermark(_ value: Date, scope: ItemsScope) throws {
+    /// With `old`, the watermark a read started from, only while that is
+    /// still the stored one: when the list was started again meanwhile
+    /// (`clearItemsListProgress`), a watermark on its own would skip the
+    /// older items for good. Returns whether it was written.
+    @discardableResult
+    public func setItemsWatermark(_ value: Date, scope: ItemsScope, replacing old: Date? = nil) throws -> Bool {
         try metrics.measureWrite("setItemsWatermark", on: db) { db in
+            if let old, try Self.itemsWatermark(db, scope: scope) != old { return false }
             let msValue: Int64 = ms(value)
             try db.execute(
                 sql: "INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 arguments: [itemsWatermarkKey(scope), msValue])
+            return true
         }
+    }
+
+    /// The cursor of the next older page of a full list read that has not
+    /// reached its end, or `nil` when nothing is left to read.
+    public func itemsListCursor(scope: ItemsScope) throws -> String? {
+        try db.read { db in
+            try String.fetchOne(db, sql: """
+                SELECT value FROM meta WHERE key = ? AND EXISTS (SELECT 1 FROM meta WHERE key = ?)
+                """, arguments: [itemsListCursorKey(scope), itemsWatermarkKey(scope)])
+        }
+    }
+
+    /// Records how far a list read got: every item changed up to `newest`
+    /// is here down to the page before `nextCursor`, which is `nil` when the
+    /// read reached the end of the list. One transaction: a watermark
+    /// without its cursor would skip the older items for good.
+    public func setItemsListProgress(newest: Date, nextCursor: String?, scope: ItemsScope) throws {
+        try metrics.measureWrite("setItemsListProgress", on: db) { db in
+            try Self.setMeta(db, itemsWatermarkKey(scope), String(ms(newest)))
+            try Self.setMeta(db, itemsListCursorKey(scope), nextCursor)
+        }
+    }
+
+    /// The page at `cursor` is stored: the next one is `next`, or there is
+    /// none. Does nothing when the list has been started again meanwhile.
+    public func advanceItemsListCursor(from cursor: String, to next: String?, scope: ItemsScope) throws {
+        try metrics.measureWrite("advanceItemsListCursor", on: db) { db in
+            let stored = try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key = ?", arguments: [itemsListCursorKey(scope)])
+            guard stored == cursor else { return }
+            try Self.setMeta(db, itemsListCursorKey(scope), next)
+        }
+    }
+
+    /// Forgets how far the list was read: the next refresh starts it again.
+    public func clearItemsListProgress(scope: ItemsScope) throws {
+        try metrics.measureWrite("clearItemsListProgress", on: db) { db in
+            try Self.setMeta(db, itemsWatermarkKey(scope), nil)
+            try Self.setMeta(db, itemsListCursorKey(scope), nil)
+        }
+    }
+
+    private static func setMeta(_ db: Database, _ key: String, _ value: String?) throws {
+        guard let value else {
+            try db.execute(sql: "DELETE FROM meta WHERE key = ?", arguments: [key])
+            return
+        }
+        try db.execute(sql: "INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+                       arguments: [key, value])
     }
 
     private static func needsUserCountsQuery(_ db: Database) throws -> [String: Int] {
@@ -978,17 +1068,19 @@ extension JournalStore {
         }
     }
 
-    /// Every cached item's id with its `updated_at`: the candidate set for
-    /// `ItemsSync.reconcile()`, which drops the rows the journal no longer
-    /// serves to this user.
-    public func itemUpdatedAts() throws -> [String: Date] {
+    /// The cached items `ItemsSync.reconcile()` looks after, each with its
+    /// `updated_at`: other people's, and those not known to be the user's.
+    /// The user's own never leave the journal, so they are not checked.
+    public func itemsToReconcile() throws -> (shared: [String: Date], unknown: [String: Date]) {
         try db.read { db in
-            var out: [String: Date] = [:]
-            let rows = try Row.fetchCursor(db, sql: "SELECT id, updated_at FROM item")
+            var out: (shared: [String: Date], unknown: [String: Date]) = ([:], [:])
+            let rows = try Row.fetchCursor(db, sql: "SELECT id, updated_at, shared FROM item WHERE shared IS NOT NULL")
             while let row = try rows.next() {
                 let id: String = row["id"]
                 let stamp: Int64 = row["updated_at"]
-                out[id] = Date(timeIntervalSince1970: Double(stamp) / 1000)
+                let mark: Int = row["shared"]
+                let updated = Date(timeIntervalSince1970: Double(stamp) / 1000)
+                if mark == 1 { out.shared[id] = updated } else { out.unknown[id] = updated }
             }
             return out
         }

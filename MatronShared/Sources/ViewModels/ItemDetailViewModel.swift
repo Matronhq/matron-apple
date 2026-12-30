@@ -1001,7 +1001,7 @@ public final class ItemDetailViewModel {
         refreshTask?.cancel()
         loadedCommentCount = nil
         refreshTask = Task { [weak self] in
-            await self?.sync.refreshItem(id: id)
+            let arrived = await self?.sync.refreshItemSucceeded(id: id) ?? true
             guard let self, !Task.isCancelled else { return }
             // Drop the old subscription first: its `for await` guard sees
             // the cancellation, so a pre-refetch snapshot it still holds
@@ -1011,8 +1011,47 @@ public final class ItemDetailViewModel {
             if let fresh = try? self.store.comments(itemID: id) { self.comments = fresh }
             self.loadedCommentCount = self.comments.count
             self.refreshSpawnConsent()
+            if !arrived { self.retryOpeningRead() }
         }
     }
+
+    /// The read that opening the item makes failed (a dropped request on a
+    /// poor connection), and nothing else asks for the thread until the item
+    /// changes or is opened again: try again, a little later each time.
+    private func retryOpeningRead() {
+        let id = itemID, delays = openingReadRetryDelays
+        isOpeningReadMissing = true
+        tasks.append(Task { [weak self] in
+            for delay in delays {
+                try? await Task.sleep(for: delay)
+                guard !Task.isCancelled, let sync = self?.sync else { return }
+                guard await sync.refreshItemSucceeded(id: id) else { continue }
+                guard let self, !Task.isCancelled else { return }
+                if let fresh = try? self.store.comments(itemID: id) { self.show(fresh) }
+                self.isOpeningReadMissing = false
+                return
+            }
+        })
+    }
+
+    /// The opening read failed and none has worked since: comments that
+    /// arrive now are the thread as it was, not new replies (`show`).
+    private var isOpeningReadMissing = false
+
+    /// Shows `thread`. The first that brings more after a failed opening
+    /// read, whichever read it came from, also counts as loaded, in the same
+    /// update, so the page does not follow it to the bottom as if someone
+    /// had just replied (`shouldFollowTail`).
+    private func show(_ thread: [TrackerComment]) {
+        if isOpeningReadMissing, thread.count > comments.count {
+            loadedCommentCount = thread.count
+            isOpeningReadMissing = false
+        }
+        comments = thread
+    }
+
+    /// How long to wait before each new try of a failed opening read.
+    var openingReadRetryDelays: [Duration] = [.seconds(1), .seconds(3), .seconds(8), .seconds(20)]
 
     /// How often an open item that shows its session working is re-read.
     var workingRecheckInterval: Duration = .seconds(30)
@@ -1059,6 +1098,7 @@ public final class ItemDetailViewModel {
         tasks.forEach { $0.cancel() }; tasks = []
         commentsTask?.cancel(); commentsTask = nil
         refreshTask?.cancel(); refreshTask = nil
+        isOpeningReadMissing = false
         consentTask?.cancel(); consentTask = nil; consentConvoID = nil; consentRows = []
         queuedTask?.cancel(); queuedTask = nil; queuedRows = []; queuedTransient = [:]
         if queuedConvoID != nil { originFollow?.follow(nil) }
@@ -1083,7 +1123,7 @@ public final class ItemDetailViewModel {
             guard let s = self?.store.commentsStream(itemID: id) else { return }
             for await v in s {
                 guard let self, !Task.isCancelled else { return }
-                self.comments = v
+                self.show(v)
                 self.settleEnqueueingCommentActions(with: v)
                 self.settleEnqueueingSelections(thread: v)
                 self.refreshSpawnConsent()

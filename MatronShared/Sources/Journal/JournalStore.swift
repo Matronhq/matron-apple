@@ -1202,6 +1202,20 @@ public final class JournalStore: @unchecked Sendable {
         migrator.registerMigration("media_outbox") { db in
             try Self.createMediaOutbox(db)
         }
+        // Whose item a cached one is (`noteOwner`), so a reconcile checks
+        // only those that can go away. Another person's item names no origin
+        // conversation, or one this device does not have. The latter can
+        // also be the user's own, so it is marked 2, not known, until a read
+        // says. The item watermarks stay: clearing them would download the
+        // whole tracker again.
+        migrator.registerMigration("item_shared") { db in
+            try Self.addColumnIfMissing(db, table: "item", column: "shared", .integer)
+            try db.execute(sql: """
+                UPDATE item SET shared = CASE WHEN origin_convo_id = '' THEN 1 ELSE 2 END
+                WHERE origin_convo_id = '' OR origin_convo_id NOT IN (SELECT id FROM conversation)
+                """)
+            try db.execute(sql: "CREATE INDEX IF NOT EXISTS item_shared ON item(shared) WHERE shared IS NOT NULL")
+        }
         return migrator
     }
 

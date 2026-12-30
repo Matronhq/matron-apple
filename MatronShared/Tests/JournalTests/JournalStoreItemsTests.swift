@@ -168,6 +168,41 @@ final class JournalStoreItemsTests: XCTestCase {
         XCTAssertNil(try store.itemsWatermark(scope: .convo("c1")))
     }
 
+    /// The place of an unfinished list read only counts next to a
+    /// watermark, so whatever clears the watermark starts the list again.
+    func testTheListCursorOnlyCountsNextToAWatermark() throws {
+        let store = try makeStore()
+        try store.setItemsListProgress(newest: Date(timeIntervalSince1970: 100), nextCursor: "k1", scope: .all)
+        XCTAssertEqual(try store.itemsWatermark(scope: .all), Date(timeIntervalSince1970: 100))
+        XCTAssertEqual(try store.itemsListCursor(scope: .all), "k1")
+        XCTAssertNil(try store.itemsListCursor(scope: .convo("c1")))
+
+        // A newer watermark leaves the unread pages where they are.
+        try store.setItemsWatermark(Date(timeIntervalSince1970: 200), scope: .all)
+        XCTAssertEqual(try store.itemsListCursor(scope: .all), "k1")
+
+        // What a migration that adds an item column does.
+        try store.db.write { db in try db.execute(sql: "DELETE FROM meta WHERE key = 'items_watermark_all'") }
+        XCTAssertNil(try store.itemsListCursor(scope: .all))
+        // A fresh read that ends on its first page forgets the old place.
+        try store.setItemsListProgress(newest: Date(timeIntervalSince1970: 300), nextCursor: nil, scope: .all)
+        XCTAssertNil(try store.itemsListCursor(scope: .all))
+    }
+
+    func testTheListCursorOnlyMovesOnFromThePageItNamed() throws {
+        let store = try makeStore()
+        try store.setItemsListProgress(newest: Date(timeIntervalSince1970: 100), nextCursor: "k1", scope: .all)
+        try store.advanceItemsListCursor(from: "k0", to: "k9", scope: .all)
+        XCTAssertEqual(try store.itemsListCursor(scope: .all), "k1", "a page of a read that was replaced meanwhile")
+        try store.advanceItemsListCursor(from: "k1", to: "k2", scope: .all)
+        XCTAssertEqual(try store.itemsListCursor(scope: .all), "k2")
+        try store.advanceItemsListCursor(from: "k2", to: nil, scope: .all)
+        XCTAssertNil(try store.itemsListCursor(scope: .all))
+        XCTAssertNotNil(try store.itemsWatermark(scope: .all))
+        try store.clearItemsListProgress(scope: .all)
+        XCTAssertNil(try store.itemsWatermark(scope: .all))
+    }
+
     /// Controller ruling (fix round 2): `wipe()` is the `snapshot_required`
     /// replay-gap path, NOT the sign-out path — it must clear the tracker
     /// cache (item, item_comment; both are refetched) but must NOT touch

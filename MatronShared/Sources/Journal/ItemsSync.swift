@@ -49,8 +49,16 @@ public enum ItemsRefreshOutcome: Equatable, Sendable {
 public actor ItemsSync {
     private static let logger = Logger(subsystem: "chat.matron", category: "items-sync")
     /// Pagination safety valve (fix round 1, minor #5): a runaway or
-    /// looping server pagination must not spin this actor forever.
+    /// looping server pagination must not spin this actor forever. What is
+    /// left of a longer list goes to `readOlderPages`, which carries on
+    /// where this stopped.
     private static let maxPages = 50
+    /// The size of a page of `readOlderPages`: small, so a thread opened
+    /// while one is arriving soon has the connection to itself.
+    private static let olderPageLimit = 200
+    /// The same safety valve for `readOlderPages`, whose place in the list
+    /// is kept from one run to the next: far more than any real tracker.
+    private static let maxOlderPages = 1_000
     /// How far back the one-off `backfillLastUserInput` reaches: the most
     /// recently updated closed items, which is what the Closed tab shows
     /// first. Older rows keep sorting by their close time.
@@ -117,6 +125,8 @@ public actor ItemsSync {
     /// the link resolver reports honestly as "not on this device yet"
     /// rather than papering over with a second full fetch per tap.
     private var inFlightRefreshes: [ItemsScope: Task<ItemsRefreshOutcome, Never>] = [:]
+    /// The running `readOlderPages` of each scope.
+    private var olderPageReads: [ItemsScope: Task<ItemsRefreshOutcome, Never>] = [:]
     public private(set) var isSupported = true
     private var supportedContinuations: [UUID: AsyncStream<Bool>.Continuation] = [:]
     /// Set by `stop()`, cleared by `start()`. Fix wave, item G: `stop()`
@@ -192,9 +202,9 @@ public actor ItemsSync {
     /// lists may predate it. Generous enough to absorb clock skew between
     /// this device and the journal.
     static let reconcileRecentWindow: TimeInterval = 10 * 60
-    /// The most rows one reconcile checks one by one (`GET /items/:id`) —
-    /// a bound on the requests a single pass can make. Anything beyond it
-    /// waits for the next pass.
+    /// The most rows of each kind (not listed, not placed) one reconcile
+    /// checks one by one (`GET /items/:id`) — a bound on the requests a
+    /// single pass can make. Anything beyond it waits for the next pass.
     static let maxReconcileChecks = 100
 
     /// Items whose markers are waiting for their refetch, oldest first,
@@ -206,6 +216,8 @@ public actor ItemsSync {
     /// Names the drain `markerDrain` holds, so one that `stop()` cancelled
     /// cannot clear the slot of the drain a later `start()` made.
     private var markerDrainGeneration = 0
+    /// A thread read this slow is kept in the diagnostic file.
+    private static let slowThreadRead: Duration = .seconds(2)
     /// How many items' refetches run at once while markers are waiting.
     static let markerFetchWidth = 4
     /// Told how each list refresh went and how long it took. The app's
@@ -289,7 +301,7 @@ public actor ItemsSync {
                     // the real result once it knows it.
                     await self.endCatchUp()
                     await self.drainOutbox()
-                    if self.listPacer.isAppActive, await self.reconcileDue() { await self.reconcile() }
+                    await self.reconcileIfDue()
                 case .connecting, .offline:
                     await self.leaveCatchUp()
                 }
@@ -350,8 +362,10 @@ public actor ItemsSync {
         markerTask = nil; stateTask = nil; retryTask = nil; sharedTask = nil; markerDrain = nil
         pendingMarkerIDs.removeAll()
         mt?.cancel(); st?.cancel(); rt?.cancel(); sh?.cancel(); md?.cancel()
-        let refreshes = Array(inFlightRefreshes.values)
+        let refreshes = Array(inFlightRefreshes.values) + Array(olderPageReads.values)
         for task in refreshes { task.cancel() }
+        // The list readers wait for these (`threadReadsInFlight`).
+        for task in inFlightRefetches.values { task.cancel() }
         let reconciling = inFlightReconcile
         reconciling?.cancel()
         // The next session (a sign-in after this sign-out) reconciles on
@@ -384,8 +398,19 @@ public actor ItemsSync {
     /// Joiners of a coalesced run get the SAME outcome as the owner — the
     /// value comes out of the one shared `Task`, so two taps racing a
     /// single fetch can't disagree about whether it worked.
+    ///
+    /// Returns once the whole list is here: what changed since the last
+    /// read, then whatever older pages an earlier read left unread.
     @discardableResult
     public func refresh(scope: ItemsScope) async -> ItemsRefreshOutcome {
+        let outcome = await refreshNewest(scope: scope)
+        guard outcome == .succeeded else { return outcome }
+        return await readOlderPages(scope: scope)?.value ?? .succeeded
+    }
+
+    /// The part of a refresh worth waiting for: what changed since the last
+    /// read, or the newest page of a list never read before.
+    private func refreshNewest(scope: ItemsScope) async -> ItemsRefreshOutcome {
         if let running = inFlightRefreshes[scope] {
             return await running.value
         }
@@ -448,7 +473,7 @@ public actor ItemsSync {
             for _ in 0..<Self.lastUserInputBackfillPages {
                 let page = try await api.listItems(query)
                 guard !stopped, !Task.isCancelled else { return }
-                try store.upsertItems(page.items)
+                try store.upsertItems(page.items, ownerKnown: true)
                 guard let cursor = page.nextCursor else { break }
                 query.cursor = cursor
             }
@@ -459,18 +484,103 @@ public actor ItemsSync {
         }
     }
 
+    /// Reads the pages of a full list read that are still missing, oldest
+    /// last, from where the last read stopped. The place is saved after
+    /// every page, so a dropped connection, a relaunch or the page cap costs
+    /// one page, not the whole list. It waits before each page while a
+    /// thread is being read, and stops in the background; the next refresh
+    /// carries on. `nil` when nothing is missing.
+    @discardableResult
+    private func readOlderPages(scope: ItemsScope) -> Task<ItemsRefreshOutcome, Never>? {
+        if let running = olderPageReads[scope] { return running }
+        guard !stopped, (try? store.itemsListCursor(scope: scope)) != nil else { return nil }
+        var run: Task<ItemsRefreshOutcome, Never>!
+        run = Task { [self] in
+            let outcome = await readOlderPagesOnce(scope: scope)
+            // Nothing waits for these pages after a catch-up or a return to
+            // the front: the next one asks again, however soon it comes.
+            if scope == .all, case .failed = outcome { listPacer.reset() }
+            if olderPageReads[scope] == run { olderPageReads[scope] = nil }
+            return outcome
+        }
+        olderPageReads[scope] = run
+        return run
+    }
+
+    private func readOlderPagesOnce(scope: ItemsScope) async -> ItemsRefreshOutcome {
+        var query = ItemsListQuery()
+        query.limit = Self.olderPageLimit
+        query.sort = .updated
+        if case .convo(let id) = scope { query.convoID = id }
+        var seenCursors: Set<String> = []
+        do {
+            for _ in 0..<Self.maxOlderPages {
+                await threadReadsInFlight()
+                guard !stopped, !Task.isCancelled else { return .stopped }
+                guard let cursor = try store.itemsListCursor(scope: scope) else { return .succeeded }
+                guard listPacer.isAppActive else { return .failed(Self.incompleteList) }
+                query.cursor = cursor
+                let page = try await api.listItems(query)
+                guard !stopped, !Task.isCancelled else { return .stopped }
+                let newer = try store.upsertItems(page.items, ownerKnown: true)
+                if scope == .all, !newer.isEmpty {
+                    for watcher in deferredWatchers.values { watcher.yield(newer) }
+                }
+                seenCursors.insert(cursor)
+                if let next = page.nextCursor, seenCursors.contains(next) {
+                    Self.logger.error("refresh(\(String(describing: scope), privacy: .public)): nextCursor repeated (\(next, privacy: .public)) — stopping pagination")
+                    try store.clearItemsListProgress(scope: scope)
+                    return .succeeded
+                }
+                try store.advanceItemsListCursor(from: cursor, to: page.nextCursor, scope: scope)
+            }
+            return try store.itemsListCursor(scope: scope) == nil ? .succeeded : .failed(Self.incompleteList)
+        } catch JournalAPIError.http(status: 400, _) {
+            // The journal does not read the saved cursor (any more): start
+            // the list again rather than ask with it for good.
+            Self.logger.error("refresh(\(String(describing: scope), privacy: .public)): saved cursor refused — starting the list again")
+            try? store.clearItemsListProgress(scope: scope)
+            return .failed(Self.incompleteList)
+        } catch {
+            guard !stopped, !Task.isCancelled else { return .stopped }
+            Self.logger.warning("reading older items failed: \(error.localizedDescription, privacy: .public)")
+            return .failed(ItemsRefreshFailure(error))
+        }
+    }
+
+    /// Waits for the threads being read right now: someone may be looking at
+    /// one, and a list page sent alongside would share its connection. Not
+    /// for ones that start meanwhile, so a busy tracker cannot hold the
+    /// list up for good.
+    private func threadReadsInFlight() async {
+        for run in Array(inFlightRefetches.values) { await run.value }
+    }
+
+    /// The items a list read brought a newer copy of, told to the open item
+    /// pages as each page lands: a list read brings item rows, not their
+    /// threads, so an open page refetches its own now, rather than when the
+    /// replay reaches the item's marker. That is how the page on screen gets
+    /// ahead of everything else this device missed.
+    private func nameNewer(_ ids: Set<String>) {
+        guard !ids.isEmpty else { return }
+        for id in ids { namedCopies[id] = (try? store.item(id: id))?.updatedAt }
+        for watcher in deferredWatchers.values { watcher.yield(ids) }
+    }
+
     private func refreshOnce(scope: ItemsScope) async -> ItemsRefreshOutcome {
         var query = ItemsListQuery()
         query.limit = 500
         query.sort = .updated
         if case .convo(let id) = scope { query.convoID = id }
-        if let mark = try? store.itemsWatermark(scope: scope) { query.since = mark.addingTimeInterval(-1) }
+        let watermark = try? store.itemsWatermark(scope: scope)
+        if let watermark { query.since = watermark.addingTimeInterval(-1) }
         // Newest `updated_at` across every page actually fetched this run.
         // Persisted as the new watermark ONLY if the whole loop completes
-        // without throwing AND without truncating (see `truncated` below)
-        // — advancing it on a partial run would let a later refresh
-        // believe it already has data it never actually fetched,
-        // permanently skipping the gap.
+        // without throwing AND without truncating (see `truncated` below),
+        // or together with the cursor of the first page not read
+        // (`handedOn`) — advancing it alone on a partial run would let a
+        // later refresh believe it already has data it never actually
+        // fetched, permanently skipping the gap.
         var newestSeen: Date?
         var seenCursors: Set<String> = []
         var pageCount = 0
@@ -481,11 +591,16 @@ public actor ItemsSync {
         // that follows the loop, silently reopening the DESC-ordered older
         // tail as permanently skipped.
         var truncated = false
+        // The rest of the list is `readOlderPages`' to read: every page
+        // after the first of a list never read before, or what is left at
+        // the page cap.
+        var handedOn = false
+        // The journal refused the cursor of `readOlderPages` meanwhile, so
+        // the list has to be read again from the start.
+        var restarted = false
         // Whether this journal sends `last_user_input_at` at all — the
         // cue for the one-off backfill below.
         var sawLastUserInput = false
-        // The items this read brought a newer copy of.
-        var newer: Set<String> = []
         do {
             repeat {
                 let page = try await api.listItems(query)
@@ -495,13 +610,20 @@ public actor ItemsSync {
                 // task even if a subsequent `start()` resets the shared
                 // `stopped` var before this resumes.
                 guard !stopped, !Task.isCancelled else { return .stopped }
-                newer.formUnion(try store.upsertItems(page.items))
+                let newer = try store.upsertItems(page.items, ownerKnown: true)
+                if scope == .all { nameNewer(newer) }
                 for i in page.items where newestSeen == nil || i.updatedAt > newestSeen! { newestSeen = i.updatedAt }
                 if !sawLastUserInput { sawLastUserInput = page.items.contains { $0.lastUserInputAt != nil } }
                 pageCount += 1
                 if let cursor = page.nextCursor, seenCursors.contains(cursor) {
                     Self.logger.error("refresh(\(String(describing: scope), privacy: .public)): nextCursor repeated (\(cursor, privacy: .public)) — stopping pagination")
                     truncated = true
+                    query.cursor = nil
+                } else if let cursor = page.nextCursor, let newestSeen, watermark == nil || pageCount >= Self.maxPages {
+                    // Replaces the place of an earlier unfinished read: that
+                    // one is further down the list this one now covers.
+                    try store.setItemsListProgress(newest: newestSeen, nextCursor: cursor, scope: scope)
+                    handedOn = true
                     query.cursor = nil
                 } else if pageCount >= Self.maxPages {
                     if page.nextCursor != nil {
@@ -514,9 +636,14 @@ public actor ItemsSync {
                     query.cursor = page.nextCursor
                 }
             } while query.cursor != nil
-            if let newestSeen, !truncated {
+            if let newestSeen, !truncated, !handedOn {
                 do {
-                    try store.setItemsWatermark(newestSeen, scope: scope)
+                    if watermark == nil {
+                        // The list ended on its first page.
+                        try store.setItemsListProgress(newest: newestSeen, nextCursor: nil, scope: scope)
+                    } else {
+                        restarted = try !store.setItemsWatermark(newestSeen, scope: scope, replacing: watermark)
+                    }
                 } catch {
                     Self.logger.error("setItemsWatermark failed for \(String(describing: scope), privacy: .public): \(error.localizedDescription, privacy: .public)")
                 }
@@ -524,15 +651,6 @@ public actor ItemsSync {
             if scope == .all { await backfillLastUserInput(journalSendsIt: sawLastUserInput) }
             guard !stopped, !Task.isCancelled else { return .stopped }
             setSupported(true)
-            // A list read brings item rows, not their threads. An item
-            // page that is open refetches its thread now, rather than when
-            // the replay reaches the item's marker: the read at the start
-            // of a catch-up, or on return to the front, is how the page on
-            // screen gets ahead of everything else this device missed.
-            if scope == .all, !newer.isEmpty {
-                for id in newer { namedCopies[id] = (try? store.item(id: id))?.updatedAt }
-                for watcher in deferredWatchers.values { watcher.yield(newer) }
-            }
             // A successful refresh is also what proves the tracker routes
             // exist, which is what unblocks a `.paused` drain (fix round 3,
             // Bugbot finding on PR #185 ~156): `drainOnce` gates on
@@ -547,7 +665,7 @@ public actor ItemsSync {
             if let pending = try? store.itemOutboxPending(), !pending.isEmpty {
                 await drainOutbox()
             }
-            return .succeeded
+            return restarted ? .failed(Self.incompleteList) : .succeeded
         } catch JournalAPIError.notFound {
             setSupported(false)
             return .unsupported
@@ -560,7 +678,7 @@ public actor ItemsSync {
     /// Whether a reconnect should also reconcile: never with no interval,
     /// always for the first connect of a session, then once per interval.
     func reconcileDue(now: Date = Date()) -> Bool {
-        guard let reconcileInterval, !stopped else { return false }
+        guard let reconcileInterval, !stopped, inFlightReconcile == nil else { return false }
         guard let last = lastReconcileAt else { return true }
         return now.timeIntervalSince(last) >= reconcileInterval
     }
@@ -571,13 +689,15 @@ public actor ItemsSync {
     /// only ever adds and updates rows, so without this they would stay on
     /// the device for good.
     ///
-    /// Reads the complete lists (`GET /items` and `GET /items?scope=shared`,
-    /// every page, no watermark). A cached row in neither list is only a
-    /// CANDIDATE: it is fetched on its own, and removed only when the
-    /// journal answers 404 for it — which keeps a row that merely moved
-    /// between pages while the lists were read (they page by `updated_at`,
-    /// and an item updated mid-pass can slip past the cursor). Nothing is
-    /// removed when either list fails, comes back truncated, or the pass is
+    /// Only other people's items are looked after (the store marks them),
+    /// and the few it cannot place: the user's own never leave the journal.
+    /// The shared list (`GET /items?scope=shared`) is read until every
+    /// marked one has been seen. One it does not hold, or one the store
+    /// could not place, is only a CANDIDATE: it is fetched on its
+    /// own, and removed only when the journal answers 404 for it — which
+    /// keeps a row that merely moved between pages while the list was read
+    /// (it pages by `updated_at`, and an item updated mid-pass can slip past
+    /// the cursor). Nothing is removed when the list fails or the pass is
     /// stopped; a row with an outbox entry, one refreshed during the pass,
     /// and one stamped close to the pass's start are always kept.
     @discardableResult
@@ -586,6 +706,20 @@ public actor ItemsSync {
             reconcileAgain = true
             return await running.value
         }
+        return await startReconcile().value
+    }
+
+    /// Starts the reconcile a reconnect owes, without waiting for it: it may
+    /// have pages to read, and the next connection state must not wait for
+    /// them. Checked and registered in one step, so a `stop()` either
+    /// prevents it or finds it in `inFlightReconcile`.
+    private func reconcileIfDue() {
+        guard !Task.isCancelled, listPacer.isAppActive, reconcileDue() else { return }
+        startReconcile()
+    }
+
+    @discardableResult
+    private func startReconcile() -> Task<ItemsRefreshOutcome, Never> {
         var run: Task<ItemsRefreshOutcome, Never>!
         run = Task { [self] in
             var outcome = await reconcileOnce()
@@ -598,28 +732,30 @@ public actor ItemsSync {
             return outcome
         }
         inFlightReconcile = run
-        return await run.value
+        return run
     }
 
-    /// Every id a complete list holds, or `nil` when the list was cut
-    /// short (a repeated cursor or the page cap): a partial list is never
-    /// grounds to remove anything. Rows of the user's own list are written
-    /// as they arrive, exactly as a refresh writes them; the shared list
-    /// only answers "still readable", since this pass must not add other
-    /// people's items to the tracker.
-    private func completeListIDs(shared: Bool) async throws -> Set<String>? {
+    private static let incompleteList = ItemsRefreshFailure(message: "The item list was incomplete.")
+
+    /// The ids the shared list holds, read until all of `wanted` have been
+    /// seen. The list only answers "still readable": this pass must not add
+    /// other people's items to the tracker. `nil` when a cursor repeated; at
+    /// the page cap, the ids read so far, since a row not among them is
+    /// still asked for on its own before it is removed.
+    private func sharedListIDs(lookingFor wanted: Set<String>) async throws -> Set<String>? {
+        guard !wanted.isEmpty else { return [] }
         var query = ItemsListQuery()
         query.limit = 500
-        query.sort = .updated
-        query.shared = shared
+        query.shared = true
         var ids: Set<String> = []
         var seenCursors: Set<String> = []
         for _ in 0..<Self.maxPages {
+            await threadReadsInFlight()
             let page = try await api.listItems(query)
             try Task.checkCancellation()
             guard !stopped else { throw CancellationError() }
-            if !shared { try store.upsertItems(page.items) }
             ids.formUnion(page.items.map(\.id))
+            if wanted.isSubset(of: ids) { return ids }
             guard let cursor = page.nextCursor else { return ids }
             guard seenCursors.insert(cursor).inserted else {
                 Self.logger.error("reconcile: nextCursor repeated (\(cursor, privacy: .public)) — not removing anything")
@@ -627,8 +763,8 @@ public actor ItemsSync {
             }
             query.cursor = cursor
         }
-        Self.logger.error("reconcile: hit \(Self.maxPages, privacy: .public)-page cap — not removing anything")
-        return nil
+        Self.logger.notice("reconcile: hit \(Self.maxPages, privacy: .public)-page cap")
+        return ids
     }
 
     private func reconcileOnce() async -> ItemsRefreshOutcome {
@@ -637,27 +773,37 @@ public actor ItemsSync {
         let startedAt = Date()
         refreshedSinceReconcileStart.removeAll()
         do {
-            guard let own = try await completeListIDs(shared: false),
-                  let shared = try await completeListIDs(shared: true) else {
-                return .failed(ItemsRefreshFailure(message: "The item list was incomplete."))
+            guard let readable = try await sharedListIDs(lookingFor: Set(try store.itemsToReconcile().shared.keys)) else {
+                // The next reconnect would get the same answer: wait for
+                // the interval.
+                lastReconcileAt = Date()
+                return .failed(Self.incompleteList)
             }
-            let cached = try store.itemUpdatedAts()
+            let cached = try store.itemsToReconcile()
             let pending = try store.itemOutboxItemIDs()
             let recent = startedAt.addingTimeInterval(-Self.reconcileRecentWindow)
-            var candidates = cached
-                .filter { id, stamp in !own.contains(id) && !shared.contains(id) && !pending.contains(id) && stamp < recent }
-                .map(\.key).sorted()
-            if candidates.count > Self.maxReconcileChecks {
-                Self.logger.notice("reconcile: \(candidates.count, privacy: .public) candidates, checking the first \(Self.maxReconcileChecks, privacy: .public)")
-                candidates = Array(candidates.prefix(Self.maxReconcileChecks))
+            /// The items of one kind to ask for in this pass. Past the limit
+            /// any of them, not the first: some may be candidates every
+            /// time, and must not keep the others from their turn.
+            func toCheck(_ items: [String: Date], _ kind: String) -> [String] {
+                let ids = items.filter { id, stamp in !pending.contains(id) && stamp < recent }.map(\.key).sorted()
+                guard ids.count > Self.maxReconcileChecks else { return ids }
+                Self.logger.notice("reconcile: \(ids.count, privacy: .public) \(kind, privacy: .public), checking \(Self.maxReconcileChecks, privacy: .public)")
+                return Array(ids.shuffled().prefix(Self.maxReconcileChecks))
             }
+            // Those not known to be the user's are asked for even when the
+            // list holds them: the answer settles whose each is. The limit
+            // is for each kind, so neither waits for the other.
+            let candidates = toCheck(cached.shared.filter { !readable.contains($0.key) }, "not listed")
+                + toCheck(cached.unknown, "not placed")
             var gone: [String] = []
             var checkFailure: (any Error)?
             for id in candidates {
+                await threadReadsInFlight()
                 do {
                     let r = try await api.item(id: id)
                     guard !stopped, !Task.isCancelled else { return .stopped }
-                    try store.upsertItems([r.item])
+                    try store.upsertItems([r.item], ownerKnown: true)
                     try store.replaceComments(itemID: id, r.comments)
                 } catch JournalAPIError.notFound {
                     gone.append(id)
@@ -715,10 +861,13 @@ public actor ItemsSync {
         catchingUp = false
     }
 
+    /// Brings the list up to date and returns: older pages still missing
+    /// from a long list arrive behind it, and nothing waits for them.
     @discardableResult
     private func refreshList() async -> ItemsRefreshOutcome {
-        let outcome = await refresh(scope: .all)
+        let outcome = await refreshNewest(scope: .all)
         if case .failed = outcome { listPacer.reset() }
+        if outcome == .succeeded { readOlderPages(scope: .all) }
         return outcome
     }
 
@@ -828,7 +977,7 @@ public actor ItemsSync {
         }
         let run = Task { [self] in
             await refreshItemOnce(id: id)
-            while refetchAgain.remove(id) != nil {
+            while refetchAgain.remove(id) != nil, !Task.isCancelled {
                 await refreshItemOnce(id: id)
             }
             // Deregister HERE, with no suspension between the final
@@ -855,10 +1004,12 @@ public actor ItemsSync {
         // Read before the fetch: the mission the cached row names now is
         // the one an item moved OFF.
         let previousMissionID = (try? store.item(id: id))?.missionID
+        let asked = ContinuousClock.now
         do {
             let r = try await api.item(id: id)
-            guard !stopped else { return }
-            try store.upsertItems([r.item])
+            guard !stopped, !Task.isCancelled else { return }
+            noteThreadRead(id, since: asked, failure: nil)
+            try store.upsertItems([r.item], ownerKnown: true)
             try store.replaceComments(itemID: id, r.comments)
             refreshedSinceReconcileStart.insert(id)
             failedRefetches.remove(id)
@@ -870,7 +1021,25 @@ public actor ItemsSync {
             // of the catch-up names the item again.
             namedCopies[id] = nil
             Self.logger.warning("item refetch \(id, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
+            if !stopped, !Task.isCancelled { noteThreadRead(id, since: asked, failure: error) }
         }
+    }
+
+    /// Keeps a slow or failed thread read in the diagnostic file, with what
+    /// else was being read at the time, so "the latest replies took ten
+    /// seconds" can be explained afterwards.
+    private func noteThreadRead(_ id: String, since asked: ContinuousClock.Instant, failure: (any Error)?) {
+        let took = ContinuousClock.now - asked
+        guard failure != nil || took >= Self.slowThreadRead else { return }
+        var alongside: [String] = []
+        if !inFlightRefreshes.isEmpty { alongside.append("list") }
+        if !olderPageReads.isEmpty { alongside.append("older pages") }
+        if inFlightReconcile != nil { alongside.append("reconcile") }
+        let seconds = Double(took.components.seconds) + Double(took.components.attoseconds) * 1e-18
+        MatronFileLog.append(String(format: "item thread %@ in %.3f s", failure == nil ? "ok" : "not ok", seconds)
+            + " (\(id), \(inFlightRefetches.count) at once"
+            + (alongside.isEmpty ? "" : ", alongside: \(alongside.joined(separator: ", "))") + ")"
+            + (failure.map { ": \($0.localizedDescription)" } ?? ""))
     }
 
     /// A tap on a comment's buttons, as its `commented` marker reports it
