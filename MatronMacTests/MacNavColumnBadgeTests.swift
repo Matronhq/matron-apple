@@ -6,8 +6,9 @@ import XCTest
 import MatronDesignSystem
 import MatronModels
 
-/// The nav column's count badges: "99+" stays on one line over every
-/// glyph, and each entry's tooltip says what its counts mean.
+/// The nav column's count badges: a count shows in full up to 999 and
+/// stays on one line over every glyph, and each entry's tooltip says what
+/// its counts mean.
 ///
 /// To write the column to PNGs for a pull request, name a folder:
 ///
@@ -38,12 +39,21 @@ final class MacNavColumnBadgeTests: XCTestCase {
         return rows
     }
 
-    func test_cappedCountStaysOnOneLineOverANarrowGlyph() throws {
+    func test_countShowsInFullUpTo999() {
+        XCTAssertEqual(MacNavColumn.badgeText(7), "7")
+        XCTAssertEqual(MacNavColumn.badgeText(100), "100")
+        XCTAssertEqual(MacNavColumn.badgeText(999), "999")
+        XCTAssertEqual(MacNavColumn.badgeText(1000), "999+")
+    }
+
+    func test_longCountStaysOnOneLineOverANarrowGlyph() throws {
         let oneLine = try badgeRows(9, glyphWidth: 40)
         XCTAssertGreaterThan(oneLine, 0)
         for width: CGFloat in [14, 20, 28, 40] {
-            XCTAssertEqual(try badgeRows(120, glyphWidth: width), oneLine, "glyph \(width) pt wide")
-            XCTAssertEqual(try badgeRows(77, glyphWidth: width), oneLine, "glyph \(width) pt wide")
+            for count in [77, 585, 1200] {
+                XCTAssertEqual(try badgeRows(count, glyphWidth: width), oneLine,
+                               "\(count) over a glyph \(width) pt wide")
+            }
         }
     }
 
@@ -68,8 +78,8 @@ final class MacNavColumnBadgeTests: XCTestCase {
         for (appearance, suffix) in [(NSAppearance.Name.aqua, "light"), (.darkAqua, "dark")] {
             let view = HStack(spacing: 0) {
                 MacNavColumn(selection: .constant(.conversations),
-                             badges: [.missions: 120, .decisions: 120],
-                             needsYou: [.coordinator: 77], onSearch: {})
+                             badges: [.coordinator: 3, .missions: 413, .decisions: 585],
+                             needsYou: [.coordinator: 75], onSearch: {})
                 Divider()
                 List(selection: .constant(String?.none)) {
                     ForEach(groups, id: \.group) { group in

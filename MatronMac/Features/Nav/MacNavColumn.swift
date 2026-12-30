@@ -278,11 +278,15 @@ struct MacNavColumn: View {
         .accessibilityIdentifier("nav.pin.\(pin.convoID)")
     }
 
+    /// A badge's text: the count itself up to 999, as the iPhone tab bar
+    /// shows it, then "999+" so a runaway count cannot fill the column.
+    static func badgeText(_ count: Int) -> String { count > 999 ? "999+" : "\(count)" }
+
     /// A count over an entry's glyph. It is drawn in an overlay, which
     /// offers it only the glyph's width: without a fixed size a narrow
-    /// glyph wraps "99+" onto two lines.
+    /// glyph wraps a long count onto two lines.
     static func countBadge(_ count: Int, color: Color = .red, leading: Bool = false) -> some View {
-        Text(count > 99 ? "99+" : "\(count)")
+        Text(badgeText(count))
             .font(.caption2.weight(.semibold))
             .lineLimit(1)
             .fixedSize()
