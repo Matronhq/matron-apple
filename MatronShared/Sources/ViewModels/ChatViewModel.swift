@@ -453,14 +453,44 @@ public final class ChatViewModel {
     /// pass — filter + bucket + first/last extraction in one walk so
     /// we don't traverse `items` four times.
     /// The quiet view (where the Coordinator starts in the Quiet display
-    /// mode): the user's messages, the replies to them and the cards that
-    /// need them, with every run of other rows folded into one row
+    /// mode): the user's messages, the agent's real answers and the cards
+    /// that need them, with every run of other rows folded into one row
     /// (`QuietTimeline`). The view sets it from
     /// `UserSettingsStore.coordinatorStartsQuiet`; a change rebuilds the rows.
     public var quietView: Bool = false {
         didSet {
             guard quietView != oldValue else { return }
+            watchQuietRooms()
             applyDerivedRecompute()
+        }
+    }
+
+    /// The room list as the quiet view reads it, to tell this chat's helper
+    /// rooms apart (`QuietTimeline.Rooms`). Read only while the quiet view
+    /// is on; without one, only the rooms this chat's session starts opened
+    /// count as helper rooms.
+    @ObservationIgnored public var quietRoomsSource: (@Sendable () -> AsyncStream<QuietTimeline.Rooms>)?
+    @ObservationIgnored private var quietRoomsTask: Task<Void, Never>?
+    public private(set) var quietRooms: QuietTimeline.Rooms? {
+        didSet {
+            guard quietRooms != oldValue, quietView else { return }
+            applyDerivedRecompute()
+        }
+    }
+
+    /// Follows the room list while the quiet view is on, and not otherwise.
+    private func watchQuietRooms() {
+        guard quietView, let source = quietRoomsSource else {
+            quietRoomsTask?.cancel()
+            quietRoomsTask = nil
+            return
+        }
+        guard quietRoomsTask == nil else { return }
+        quietRoomsTask = Task { [weak self] in
+            for await rooms in source() {
+                guard !Task.isCancelled, let self else { return }
+                self.quietRooms = rooms
+            }
         }
     }
 
@@ -513,6 +543,8 @@ public final class ChatViewModel {
         leftQuietForJump = false
         quietJumpRevision = nil
         quietView = startsQuiet
+        // `stop()` ends the watch; the chat coming back starts it again.
+        watchQuietRooms()
     }
 
     private func applyDerivedRecompute() {
@@ -549,7 +581,8 @@ public final class ChatViewModel {
         let quiet = quietView
             ? QuietTimeline.plan(fold.hiddenItemRows.isEmpty && voiceFold.hiddenCopyRows.isEmpty
                 ? items
-                : items.filter { !fold.hiddenItemRows.contains($0.id) && !voiceFold.hiddenCopyRows.contains($0.id) })
+                : items.filter { !fold.hiddenItemRows.contains($0.id) && !voiceFold.hiddenCopyRows.contains($0.id) },
+                                 rooms: quietRooms)
             : nil
         quietHiddenIDs = quiet?.hidden ?? []
         for var item in items {
@@ -2421,6 +2454,8 @@ public final class ChatViewModel {
         flushPendingSnapshot()
         observationTask?.cancel()
         observationTask = nil
+        quietRoomsTask?.cancel()
+        quietRoomsTask = nil
         statusTask?.cancel()
         statusTask = nil
         sessionStateTask?.cancel()

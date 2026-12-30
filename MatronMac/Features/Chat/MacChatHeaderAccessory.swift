@@ -250,8 +250,8 @@ struct MacCoordinatorPageHeaderCluster: View {
 /// Coordinator chat, each with its answers. The capsule also starts the
 /// page's chat where the display mode says
 /// (`UserSettingsStore.coordinatorStartsQuiet`): the quiet view in Quiet,
-/// which shows the user's messages, the replies to them and the cards that
-/// need them and folds the rest (`ChatViewModel.quietView`); everything in
+/// which shows the user's messages, the agent's real answers and the cards
+/// that need them and folds the rest (`ChatViewModel.quietView`); everything in
 /// Standard and Developer.
 struct MacCoordinatorRequestsCapsule: View {
     let chatVM: ChatViewModel

@@ -469,6 +469,29 @@ class JournalStoreTests: XCTestCase {
         XCTAssertEqual(try store.answers(convoID: "c1", toSeq: 8, limit: 20), [])
     }
 
+    /// A relayed answer: a room message started the turn, and the bridge
+    /// names the requests it belongs under in `relayed_for`.
+    func testAnswersPairRelayedRepliesWithTheRequestsTheyAreFor() throws {
+        let store = try makeStore()
+        let room: [[String: Any]] = [["kind": "room_message", "ref": "room:r1@4"]]
+        try store.applyJournal(event(1, sender: "user:alice", payload: ["body": "Why was the backup late?"]))
+        try store.applyJournal(event(2, sender: "user:alice", payload: ["body": "And is the disk full?"]))
+        try store.applyJournal(event(3, payload: ["body": "x", "notice": ["kind": "room", "summary": "s"]]))
+        try store.applyJournal(event(4, payload: ["body": "The desk says the check ran long.",
+                                                  "turn_causes": room, "relayed_for": ["c1:1"]]))
+        try store.applyJournal(event(5, payload: ["body": "Both: late start, disk at 61%.",
+                                                  "turn_causes": room, "relayed_for": ["c1:1", "c1:2"]]))
+        // No field: a room reply stays unpaired.
+        try store.applyJournal(event(6, payload: ["body": "The desk signed off.", "turn_causes": room]))
+        // Another conversation's ref, and junk, pair with nothing here.
+        try store.applyJournal(event(7, payload: ["body": "Not ours.", "turn_causes": room, "relayed_for": ["c2:1"]]))
+        try store.applyJournal(event(8, payload: ["body": "Junk.", "turn_causes": room, "relayed_for": "c1:1"]))
+        try store.applyJournal(event(9, payload: ["body": "Junk too.", "turn_causes": room, "relayed_for": [1, ["c1:1"]]]))
+
+        XCTAssertEqual(try store.answers(convoID: "c1", toSeq: 1, limit: 20).map(\.seq), [4, 5])
+        XCTAssertEqual(try store.answers(convoID: "c1", toSeq: 2, limit: 20).map(\.seq), [5])
+    }
+
     func testAnswersSkipItemMirrorsAndReadPastTheFirstBatch() throws {
         let store = try makeStore()
         try store.applyJournal(event(1, sender: "user:alice", payload: ["body": "Ship it?"]))

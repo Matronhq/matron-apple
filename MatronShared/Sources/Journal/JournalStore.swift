@@ -2639,7 +2639,9 @@ public final class JournalStore: @unchecked Sendable {
     }
 
     /// The agent's replies to the user's message `seq`, oldest first: a
-    /// reply whose `turn_causes` names that message, or an untagged reply
+    /// reply whose `turn_causes` names that message, a reply relayed for it
+    /// (`relayed_for` names it: an answer another session sent back to a
+    /// room, which a room message's turn passed on), or an untagged reply
     /// (from an older bridge) that follows it before any bridge notice or
     /// the user's next message. Looks at the next `answerScanLimit` events.
     public func answers(convoID: String, toSeq seq: Int64, limit: Int) throws -> [AskAnswer] {
@@ -2682,7 +2684,9 @@ public final class JournalStore: @unchecked Sendable {
                           !body.hasPrefix(Self.voiceNoteMirrorPrefix)
                     else { continue }
                     let answers: Bool
-                    if let causes = payload["turn_causes"] as? [[String: Any]], !causes.isEmpty {
+                    if (payload["relayed_for"] as? [Any])?.contains(where: { $0 as? String == ref }) == true {
+                        answers = true
+                    } else if let causes = payload["turn_causes"] as? [[String: Any]], !causes.isEmpty {
                         answers = causes.contains { $0["kind"] as? String == "user_message" && $0["ref"] as? String == ref }
                     } else {
                         answers = contiguous

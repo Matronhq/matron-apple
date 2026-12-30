@@ -27,6 +27,13 @@ public struct TimelineItem: Identifiable, Equatable, Sendable {
     /// Empty on the user's own rows, on notices, and on replies from a
     /// bridge too old to send it.
     public let turnCauses: [TurnCause]
+    /// A briefing the journal wrote into the chat (`payload.briefing_id`).
+    /// It belongs to no turn, so it carries no turn causes.
+    public let isBriefing: Bool
+    /// A reply the bridge passed on as the answer to one of the user's
+    /// messages in this chat (`payload.relayed_for` names it), whatever
+    /// started the turn that passed it on.
+    public let isRelayedAnswer: Bool
     /// Set on the user's own voice notes only (an audio `.file` they
     /// recorded, not an audio file they picked): what the bubble shows
     /// under the player. `nil` on every other row.
@@ -156,6 +163,8 @@ public struct TimelineItem: Identifiable, Equatable, Sendable {
         sendState: SendState = .sent,
         inReplyToEventID: String? = nil,
         turnCauses: [TurnCause] = [],
+        isBriefing: Bool = false,
+        isRelayedAnswer: Bool = false,
         voiceNote: VoiceNoteTranscript? = nil
     ) {
         self.id = id
@@ -166,6 +175,8 @@ public struct TimelineItem: Identifiable, Equatable, Sendable {
         self.sendState = sendState
         self.inReplyToEventID = inReplyToEventID
         self.turnCauses = turnCauses
+        self.isBriefing = isBriefing
+        self.isRelayedAnswer = isRelayedAnswer
         self.voiceNote = voiceNote
     }
 
@@ -173,7 +184,8 @@ public struct TimelineItem: Identifiable, Equatable, Sendable {
     public func withVoiceNote(_ voiceNote: VoiceNoteTranscript?) -> TimelineItem {
         TimelineItem(id: id, sender: sender, timestamp: timestamp, kind: kind, isOwn: isOwn,
                      sendState: sendState, inReplyToEventID: inReplyToEventID,
-                     turnCauses: turnCauses, voiceNote: voiceNote)
+                     turnCauses: turnCauses, isBriefing: isBriefing, isRelayedAnswer: isRelayedAnswer,
+                     voiceNote: voiceNote)
     }
 
     /// The id the words under a voice note's player select and copy by, or

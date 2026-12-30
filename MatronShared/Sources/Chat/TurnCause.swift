@@ -22,6 +22,17 @@ public struct TurnCause: Equatable, Sendable {
     /// or tap on a tracker item).
     public var isFromUser: Bool { Self.userKinds.contains(kind) }
 
+    /// True for a routine firing or an alert: nobody asked for the turn.
+    public var isScheduled: Bool { kind == "routine" || kind == "alert" }
+
+    /// The room a `room_message` cause names (`room:<id>`, `room:<id>@<seq>`,
+    /// `room:<id>@<from>-<to>` or `room:<id>#<key>`).
+    public var roomID: String? {
+        guard kind == "room_message", let ref, ref.hasPrefix("room:") else { return nil }
+        let id = ref.dropFirst(5).prefix { $0 != "@" && $0 != "#" }
+        return id.isEmpty ? nil : String(id)
+    }
+
     /// The seq of the user's message this cause names, when it is a
     /// `user_message` in `convoID`.
     public func userMessageSeq(in convoID: String) -> Int64? {
@@ -31,15 +42,24 @@ public struct TurnCause: Equatable, Sendable {
         return Int64(ref.dropFirst(prefix.count))
     }
 
-    /// The payload's list, or `[]` when it is missing or malformed. Entries
-    /// without a string `kind` are dropped; at most 16 are kept.
+    /// The kind an entry the app cannot read is kept as. It counts as
+    /// background, so a turn it shares with a routine or an alert is not
+    /// taken for one that only they started.
+    public static let malformedKind = "malformed"
+
+    /// The payload's list, or `[]` when it is missing or not a list. An
+    /// entry without a string `kind` is kept as `malformedKind`; at most 16
+    /// are kept.
     public static func parseList(_ value: Any?) -> [TurnCause] {
         guard let list = value as? [Any] else { return [] }
         var out: [TurnCause] = []
         for entry in list.prefix(16) {
             guard let dict = entry as? [String: Any],
                   let kind = dict["kind"] as? String, !kind.isEmpty, kind.count <= 64
-            else { continue }
+            else {
+                out.append(TurnCause(kind: malformedKind))
+                continue
+            }
             let ref = (dict["ref"] as? String).map { String($0.prefix(200)) }
             out.append(TurnCause(kind: kind, ref: ref))
         }
