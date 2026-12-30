@@ -17,6 +17,9 @@ private final class LongListJournal: ItemsProviding, @unchecked Sendable {
     private var _rejectCursors = false
     private var _holdOlderPages = false
     private var _heldPages: [CheckedContinuation<Void, Never>] = []
+    private var _holdChanges = false
+    private var _heldChanges: [CheckedContinuation<Void, Never>] = []
+    private var _stallItems = false
     private var _holdItem = false
     private var _heldItems: [CheckedContinuation<Void, Never>] = []
     let pageSize: Int
@@ -47,6 +50,19 @@ private final class LongListJournal: ItemsProviding, @unchecked Sendable {
         }
         held.forEach { $0.resume() }
     }
+    /// Holds the next request for what changed until released.
+    func holdNextChanges() { lock.withLock { _holdChanges = true } }
+    var isHoldingChanges: Bool { lock.withLock { !_heldChanges.isEmpty } }
+    func releaseChanges() {
+        let held = lock.withLock { () -> [CheckedContinuation<Void, Never>] in
+            defer { _heldChanges = [] }
+            return _heldChanges
+        }
+        held.forEach { $0.resume() }
+    }
+    /// Every read of one item hangs until it is cancelled, as on a
+    /// connection that has gone quiet.
+    func stallItems() { lock.withLock { _stallItems = true } }
     /// Holds the next read of one item until released.
     func holdNextItem() { lock.withLock { _holdItem = true } }
     var isHoldingAnItem: Bool { lock.withLock { !_heldItems.isEmpty } }
@@ -60,12 +76,14 @@ private final class LongListJournal: ItemsProviding, @unchecked Sendable {
 
     func listItems(_ q: ItemsListQuery) async throws -> ItemsPage {
         try Task.checkCancellation()
-        let (fails, rejects, holds) = lock.withLock { () -> (Bool, Bool, Bool) in
+        let (fails, holds, holdsChanges) = lock.withLock { () -> (Bool, Bool, Bool) in
             _queries.append(q)
-            return (_failListCall == _queries.count, _rejectCursors && q.cursor != nil, _holdOlderPages && q.cursor != nil)
+            let changes = _holdChanges && q.since != nil
+            if changes { _holdChanges = false }
+            return (_failListCall == _queries.count, _holdOlderPages && q.cursor != nil, changes)
         }
         if fails { throw JournalAPIError.transport("offline") }
-        if rejects { throw JournalAPIError.http(status: 400, message: "bad_request") }
+        if holdsChanges { await withCheckedContinuation { c in lock.withLock { _heldChanges.append(c) } } }
         if holds {
             await withCheckedContinuation { c in
                 // Released between the check above and here: go on at once.
@@ -76,6 +94,7 @@ private final class LongListJournal: ItemsProviding, @unchecked Sendable {
                 if released { c.resume() }
             }
         }
+        if q.cursor != nil, lock.withLock({ _rejectCursors }) { throw JournalAPIError.http(status: 400, message: "bad_request") }
         return lock.withLock {
             var rows = Array((q.shared ? _shared : _items).values)
             if let convo = q.convoID { rows = rows.filter { $0.originConvoID == convo } }
@@ -98,6 +117,7 @@ private final class LongListJournal: ItemsProviding, @unchecked Sendable {
             defer { _holdItem = false }
             return _holdItem
         }
+        if lock.withLock({ _stallItems }) { try await Task.sleep(for: .seconds(60)) }
         if holds { await withCheckedContinuation { c in lock.withLock { _heldItems.append(c) } } }
         guard let item = lock.withLock({ _items[id] ?? _shared[id] }) else { throw JournalAPIError.notFound }
         return (item, [])
@@ -215,6 +235,30 @@ final class ItemsLongListTests: XCTestCase {
         XCTAssertEqual(try store.items(scope: .all).count, 40)
     }
 
+    /// The cursor is refused while a read of what changed is on its way: that
+    /// read must not leave a watermark behind, which would hide the older
+    /// items for good.
+    func testACursorRefusedDuringAnotherReadStillStartsTheListAgain() async throws {
+        let api = LongListJournal()
+        api.put((1...40).map { item($0) })
+        let (sync, store, _) = try make(api)
+        api.holdOlderPages()
+        let first = Task { await sync.refresh(scope: .all) }
+        try await waitUntil("an older page is asked for") { api.isHoldingAPage }
+        api.holdNextChanges()
+        let second = Task { await sync.refresh(scope: .all) }
+        try await waitUntil("what changed is asked for") { api.isHoldingChanges }
+        api.rejectCursors(true)
+        api.releaseOlderPages()
+        guard case .failed = await first.value else { return XCTFail("the cursor was refused") }
+        api.rejectCursors(false)
+        api.releaseChanges()
+        guard case .failed = await second.value else { return XCTFail("the list is not complete") }
+
+        await sync.refresh(scope: .all)
+        XCTAssertEqual(try store.items(scope: .all).count, 40)
+    }
+
     /// Left for the background partway, the list is not complete and must
     /// not be reported as if it were; the return carries on.
     func testAReadCutShortByTheBackgroundIsNotReportedAsComplete() async throws {
@@ -299,6 +343,23 @@ final class ItemsLongListTests: XCTestCase {
         await thread.value
         _ = await refresh.value
         XCTAssertEqual(try store.items(scope: .all).count, 40)
+    }
+
+    /// Signing out must not wait for a thread that never arrives.
+    func testStoppingDoesNotWaitForAStalledThread() async throws {
+        let api = LongListJournal()
+        api.put((1...40).map { item($0) })
+        let (sync, _, _) = try make(api)
+        api.stallItems()
+        let thread = Task { await sync.refreshItem(id: "it_3") }
+        try await waitUntil("the thread is asked for") { api.itemCalls == ["it_3"] }
+        let refresh = Task { await sync.refresh(scope: .all) }
+        try await waitUntil("the newest page is read") { !api.queries.isEmpty }
+        try await Task.sleep(for: .milliseconds(100))
+        let stopped = expectation(description: "stopped")
+        Task { await sync.stop(); stopped.fulfill() }
+        await fulfillment(of: [stopped], timeout: 5)
+        thread.cancel(); refresh.cancel()
     }
 
     // MARK: Ended shares

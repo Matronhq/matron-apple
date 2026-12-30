@@ -750,9 +750,11 @@ extension JournalStore {
     /// a page. See the doc comment on `itemsWatermarkKey` for why this is
     /// per-scope rather than a single global value.
     public func itemsWatermark(scope: ItemsScope) throws -> Date? {
-        try db.read { db in
-            date(try Int64.fetchOne(db, sql: "SELECT value FROM meta WHERE key = ?", arguments: [itemsWatermarkKey(scope)]))
-        }
+        try db.read { db in try Self.itemsWatermark(db, scope: scope) }
+    }
+
+    private static func itemsWatermark(_ db: Database, scope: ItemsScope) throws -> Date? {
+        date(try Int64.fetchOne(db, sql: "SELECT value FROM meta WHERE key = ?", arguments: [itemsWatermarkKey(scope)]))
     }
 
     /// Where `ItemsSync`'s one-off refetch of recently closed items for
@@ -773,12 +775,19 @@ extension JournalStore {
         }
     }
 
-    public func setItemsWatermark(_ value: Date, scope: ItemsScope) throws {
+    /// With `old`, the watermark a read started from, only while that is
+    /// still the stored one: when the list was started again meanwhile
+    /// (`clearItemsListProgress`), a watermark on its own would skip the
+    /// older items for good. Returns whether it was written.
+    @discardableResult
+    public func setItemsWatermark(_ value: Date, scope: ItemsScope, replacing old: Date? = nil) throws -> Bool {
         try metrics.measureWrite("setItemsWatermark", on: db) { db in
+            if let old, try Self.itemsWatermark(db, scope: scope) != old { return false }
             let msValue: Int64 = ms(value)
             try db.execute(
                 sql: "INSERT INTO meta(key, value) VALUES(?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
                 arguments: [itemsWatermarkKey(scope), msValue])
+            return true
         }
     }
 

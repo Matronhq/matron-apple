@@ -19,7 +19,8 @@ final class ItemDetailViewModelTests: XCTestCase {
         func itemOutboxRows(itemID: String) throws -> [ItemOutboxRecord] { storedOutbox }
         func itemSectionsStream(scope: ItemsScope) -> AsyncStream<ItemsIndexSections> { AsyncStream { _ in } }
         func itemStream(id: String) -> AsyncStream<TrackerItem?> { AsyncStream { self.itemCont = $0 } }
-        func commentsStream(itemID: String) -> AsyncStream<[TrackerComment]> { AsyncStream { self.commentsCont = $0 } }
+        var commentsStreams = 0
+        func commentsStream(itemID: String) -> AsyncStream<[TrackerComment]> { commentsStreams += 1; return AsyncStream { self.commentsCont = $0 } }
         func itemOutboxStream(itemID: String) -> AsyncStream<[ItemOutboxRecord]> { AsyncStream { self.outboxCont = $0; $0.yield([]) } }
         func itemOutboxCreatesStream() -> AsyncStream<[ItemOutboxRecord]> { AsyncStream { _ in } }
     }
@@ -234,11 +235,14 @@ final class ItemDetailViewModelTests: XCTestCase {
     /// try: it counts as loaded, so the page stays where the reader is.
     func testAThreadThatArrivesAfterAFailedOpeningReadCountsAsLoaded() async throws {
         let sync = Sync(); let store = Store()
-        sync.failingReads = 1
         let vm = ItemDetailViewModel(itemID: "it_1", store: store, api: API(), sync: sync)
-        vm.openingReadRetryDelays = [.seconds(60)]
+        // Also when every new try has failed.
+        sync.failingReads = 2
+        vm.openingReadRetryDelays = [.milliseconds(10)]
         vm.start()
-        try await waitUntil { vm.loadedCommentCount == 0 && store.commentsCont != nil }
+        // The failed read took the subscription again.
+        try await waitUntil { sync.refetched.count == 2 && vm.loadedCommentCount == 0 && store.commentsStreams == 2 }
+        try? await Task.sleep(nanoseconds: 50_000_000)
         let thread = [TrackerComment(id: "ic_1", itemID: "it_1", author: .user, body: "x"),
                       TrackerComment(id: "ic_2", itemID: "it_1", author: .agent, body: "y")]
         store.storedComments = thread

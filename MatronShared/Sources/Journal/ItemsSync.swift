@@ -364,6 +364,8 @@ public actor ItemsSync {
         mt?.cancel(); st?.cancel(); rt?.cancel(); sh?.cancel(); md?.cancel()
         let refreshes = Array(inFlightRefreshes.values) + Array(olderPageReads.values)
         for task in refreshes { task.cancel() }
+        // The list readers wait for these (`threadReadsInFlight`).
+        for task in inFlightRefetches.values { task.cancel() }
         let reconciling = inFlightReconcile
         reconciling?.cancel()
         // The next session (a sign-in after this sign-out) reconciles on
@@ -593,6 +595,9 @@ public actor ItemsSync {
         // after the first of a list never read before, or what is left at
         // the page cap.
         var handedOn = false
+        // The journal refused the cursor of `readOlderPages` meanwhile, so
+        // the list has to be read again from the start.
+        var restarted = false
         // Whether this journal sends `last_user_input_at` at all — the
         // cue for the one-off backfill below.
         var sawLastUserInput = false
@@ -637,7 +642,7 @@ public actor ItemsSync {
                         // The list ended on its first page.
                         try store.setItemsListProgress(newest: newestSeen, nextCursor: nil, scope: scope)
                     } else {
-                        try store.setItemsWatermark(newestSeen, scope: scope)
+                        restarted = try !store.setItemsWatermark(newestSeen, scope: scope, replacing: watermark)
                     }
                 } catch {
                     Self.logger.error("setItemsWatermark failed for \(String(describing: scope), privacy: .public): \(error.localizedDescription, privacy: .public)")
@@ -660,7 +665,7 @@ public actor ItemsSync {
             if let pending = try? store.itemOutboxPending(), !pending.isEmpty {
                 await drainOutbox()
             }
-            return .succeeded
+            return restarted ? .failed(Self.incompleteList) : .succeeded
         } catch JournalAPIError.notFound {
             setSupported(false)
             return .unsupported
@@ -972,7 +977,7 @@ public actor ItemsSync {
         }
         let run = Task { [self] in
             await refreshItemOnce(id: id)
-            while refetchAgain.remove(id) != nil {
+            while refetchAgain.remove(id) != nil, !Task.isCancelled {
                 await refreshItemOnce(id: id)
             }
             // Deregister HERE, with no suspension between the final
@@ -1002,7 +1007,7 @@ public actor ItemsSync {
         let asked = ContinuousClock.now
         do {
             let r = try await api.item(id: id)
-            guard !stopped else { return }
+            guard !stopped, !Task.isCancelled else { return }
             noteThreadRead(id, since: asked, failure: nil)
             try store.upsertItems([r.item], ownerKnown: true)
             try store.replaceComments(itemID: id, r.comments)
@@ -1016,7 +1021,7 @@ public actor ItemsSync {
             // of the catch-up names the item again.
             namedCopies[id] = nil
             Self.logger.warning("item refetch \(id, privacy: .public) failed: \(error.localizedDescription, privacy: .public)")
-            if !stopped { noteThreadRead(id, since: asked, failure: error) }
+            if !stopped, !Task.isCancelled { noteThreadRead(id, since: asked, failure: error) }
         }
     }
 

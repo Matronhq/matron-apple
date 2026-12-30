@@ -1028,14 +1028,13 @@ public final class ItemDetailViewModel {
                 guard await sync.refreshItemSucceeded(id: id) else { continue }
                 guard let self, !Task.isCancelled else { return }
                 if let fresh = try? self.store.comments(itemID: id) { self.show(fresh) }
-                break
+                self.isOpeningReadMissing = false
+                return
             }
-            guard !Task.isCancelled else { return }
-            self?.isOpeningReadMissing = false
         })
     }
 
-    /// The opening read failed and is being tried again: comments that
+    /// The opening read failed and none has worked since: comments that
     /// arrive now are the thread as it was, not new replies (`show`).
     private var isOpeningReadMissing = false
 
