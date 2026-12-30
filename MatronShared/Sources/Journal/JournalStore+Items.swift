@@ -554,7 +554,7 @@ extension JournalStore {
                 // changes.
                 //
                 // The lookup is compiled once, not once per item: that was
-                // more than half the time a page of unchanged items took.
+                // about half the time a page of unchanged items took.
                 let row = try Row.fetchOne(db, SQLRequest<Row>(sql: "SELECT * FROM item WHERE id = ?", arguments: [record.id],
                                                                cached: true))
                 if let row {
