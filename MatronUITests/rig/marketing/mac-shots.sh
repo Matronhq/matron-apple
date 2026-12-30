@@ -32,10 +32,11 @@ shot() { # name, env assignments...
   local args=()
   for kv in "$@"; do args+=(--env "$kv"); done
   rm -f "${OUT:?}/${name:?}.png"
+  # Override the saved app lock only in this process's argument domain.
   open -n --env MATRON_APP_SUPPORT_OVERRIDE="$DEMO/mac-home" --env MATRON_DEBUG_SNAPSHOT_AFTER="$AFTER" \
     --env MATRON_DEBUG_EXIT_AFTER_SNAPSHOT=1 \
     --env MATRON_DEBUG_WINDOW_SIZE=1280x800 --env MATRON_DEBUG_SNAPSHOT_PATH="$OUT/$name.png" \
-    "${args[@]}" "$APP" --args -MatronAppearance "$APPEARANCE"
+    "${args[@]}" "$APP" --args -MatronAppearance "$APPEARANCE" -AppLock.enabled NO
   for _ in $(seq 1 $((AFTER * 4 + 60))); do [ -f "$OUT/$name.png" ] && break; sleep 0.5; done
   sleep 2
   if [[ ! -s "$OUT/$name.png" ]]; then

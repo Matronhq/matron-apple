@@ -18,6 +18,8 @@ The capture script opens Coordinator, a chat, Projects, a project, a
 mission, a question, memories and a parent chat with a subagent. Each
 instance exits after its capture; the script does not stop other apps.
 It fails if a capture is missing, is not a PNG, or has the wrong dimensions.
+The launch disables app lock for that capture process without changing the
+saved preference, so a local lock setting cannot cover the demo content.
 
 `RIG_DEMO`, `RIG_PORT`, `RIG_CLOCK` and `RIG_APPEARANCE` work as in the
 App Store rig. Pass the same `RIG_DEMO` to both scripts. `RIG_MAC_APP`
