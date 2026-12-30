@@ -28,20 +28,20 @@ enum DebugSnapshot {
             }
         }
         guard let raw = ProcessInfo.processInfo.environment["MATRON_DEBUG_SNAPSHOT_AFTER"],
-              let delay = Double(raw), delay > 0 else { return }
+              let delay = Double(raw), delay.isFinite, delay > 0 else { return }
         let path = ProcessInfo.processInfo.environment["MATRON_DEBUG_SNAPSHOT_PATH"]
             ?? "/tmp/matron-mac-snapshot.png"
+        var requestedSize: NSSize?
         if let raw = ProcessInfo.processInfo.environment["MATRON_DEBUG_WINDOW_SIZE"] {
             let parts = raw.split(separator: "x").compactMap { Double($0) }
             if parts.count == 2 && parts.allSatisfy({ $0.isFinite && $0 > 0 }) {
-                DispatchQueue.main.asyncAfter(deadline: .now() + min(1.5, delay / 2)) {
-                    resizeFrontWindow(to: NSSize(width: parts[0], height: parts[1]))
-                }
+                requestedSize = NSSize(width: parts[0], height: parts[1])
             }
         }
         DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-            capture(to: path)
-            if env["MATRON_DEBUG_EXIT_AFTER_SNAPSHOT"] == "1" { NSApp.terminate(nil) }
+            prepareCapture(to: path, size: requestedSize, attemptsLeft: 12) {
+                if env["MATRON_DEBUG_EXIT_AFTER_SNAPSHOT"] == "1" { NSApp.terminate(nil) }
+            }
         }
     }
 
@@ -57,10 +57,31 @@ enum DebugSnapshot {
         return front.attachedSheet ?? front
     }
 
-    private static func resizeFrontWindow(to size: NSSize) {
-        guard let window = frontWindow() else {
-            NSLog("DebugSnapshot: no window to resize (%d windows)", NSApp.windows.count); return
+    private static func prepareCapture(to path: String, size: NSSize?, attemptsLeft: Int,
+                                       completion: @escaping () -> Void) {
+        guard attemptsLeft > 0 else {
+            NSLog("DebugSnapshot: no capture window at the requested size")
+            completion()
+            return
         }
+        if let window = frontWindow() {
+            if let size, window.frame.size != size {
+                resize(window, to: size)
+            } else {
+                window.contentView?.layoutSubtreeIfNeeded()
+                capture(window, to: path)
+                completion()
+                return
+            }
+        }
+        // Login and frame restoration may replace or resize the initial window.
+        // Allow layout to settle, then check the actual capture target again.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            prepareCapture(to: path, size: size, attemptsLeft: attemptsLeft - 1, completion: completion)
+        }
+    }
+
+    private static func resize(_ window: NSWindow, to size: NSSize) {
         var frame = window.frame
         frame.origin.y += frame.height - size.height
         frame.size = size
@@ -68,10 +89,7 @@ enum DebugSnapshot {
         window.center()
     }
 
-    private static func capture(to path: String) {
-        guard let window = frontWindow() else {
-            NSLog("DebugSnapshot: no window to capture (%d windows)", NSApp.windows.count); return
-        }
+    private static func capture(_ window: NSWindow, to path: String) {
         // Prefer the window server's own composite of this window: glass
         // chrome, the timeline's layer-backed rows, everything as the user
         // sees it. `cacheDisplay` renders macOS 26 glass as undefined layer
@@ -88,7 +106,7 @@ enum DebugSnapshot {
             png = rep.representation(using: .png, properties: [:])
         }
         guard let png else { NSLog("DebugSnapshot: no png"); return }
-        do { try png.write(to: URL(fileURLWithPath: path)); NSLog("DebugSnapshot: wrote %@", path) }
+        do { try png.write(to: URL(fileURLWithPath: path), options: .atomic); NSLog("DebugSnapshot: wrote %@", path) }
         catch { NSLog("DebugSnapshot: write failed %@", "\(error)") }
     }
 

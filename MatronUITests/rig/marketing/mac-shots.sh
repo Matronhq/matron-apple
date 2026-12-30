@@ -41,6 +41,16 @@ shot() { # name, env assignments...
   if [[ ! -s "$OUT/$name.png" ]]; then
     echo "MISSING $name" >&2; return 1
   fi
+  python3 - "$OUT/$name.png" <<'PY'
+import struct, sys
+with open(sys.argv[1], "rb") as image:
+    header = image.read(24)
+if len(header) != 24 or header[:8] != b"\x89PNG\r\n\x1a\n" or header[12:16] != b"IHDR":
+    sys.exit("Capture is not a PNG: " + sys.argv[1])
+width, height = struct.unpack(">II", header[16:24])
+if (width, height) not in ((1280, 800), (2560, 1600)):
+    sys.exit(f"Wrong capture size {width}x{height}: {sys.argv[1]} (expected 1280x800 or 2560x1600)")
+PY
   echo "shot $name"
 }
 shot 01-coordinator MATRON_DEBUG_OPEN_NAV=coordinator
