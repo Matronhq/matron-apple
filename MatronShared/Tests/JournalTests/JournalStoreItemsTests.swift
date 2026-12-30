@@ -1,6 +1,7 @@
 import XCTest
 import GRDB
 import MatronModels
+import os
 @testable import MatronJournal
 
 final class JournalStoreItemsTests: XCTestCase {
@@ -393,6 +394,48 @@ class ItemUpsertUnchangedPageTests: XCTestCase {
         try store.upsertItems(changed)
         XCTAssertEqual(raw.sets.count, 1)
         XCTAssertEqual(raw.sets.first?.items.upserted.values.map(\.id), ["i4"])
+    }
+
+    /// A list page also says whose each item is. A row that says so already
+    /// is read and left alone: an `UPDATE` that matches nothing changes no
+    /// row, but is still compiled and run for every item of the page.
+    func testARowThatSaysWhoseItIsAlreadyRunsNoUpdate() throws {
+        let store = try makeTestStore(Self.writerKind)
+        let updates = OSAllocatedUnfairLock(initialState: 0)
+        try store.db.writeWithoutTransaction { db in
+            db.trace(options: .statement) { event in
+                guard case let .statement(s) = event, s.sql.hasPrefix("UPDATE item ") else { return }
+                updates.withLock { $0 += 1 }
+            }
+        }
+        func updatesRun(by page: [TrackerItem], ownerKnown: Bool) throws -> Int {
+            updates.withLock { $0 = 0 }
+            try store.upsertItems(page, ownerKnown: ownerKnown)
+            return updates.withLock { $0 }
+        }
+        func owners() throws -> [Int64?] {
+            try store.db.read { db in try (Int64?).fetchAll(db, sql: "SELECT shared FROM item ORDER BY num") }
+        }
+        func item(_ n: Int, convo: String = "c1", theirs: Bool = false) -> TrackerItem {
+            TrackerItem(id: "i\(n)", num: n, kind: .task, title: "Item \(n)", originConvoID: convo,
+                        createdAt: Date(timeIntervalSince1970: 1), updatedAt: Date(timeIntervalSince1970: 1), sharedByAnother: theirs)
+        }
+        let own = (1...20).map { item($0) }
+        let theirs = [item(21, convo: "", theirs: true), item(22, convo: "")]
+
+        XCTAssertEqual(try updatesRun(by: own, ownerKnown: true), 0, "a new row is the user's own as inserted")
+        XCTAssertEqual(try updatesRun(by: own, ownerKnown: true), 0)
+        XCTAssertEqual(try updatesRun(by: theirs, ownerKnown: false), 2, "another person's says so once")
+        XCTAssertEqual(try updatesRun(by: theirs, ownerKnown: false), 0)
+        XCTAssertEqual(try owners(), Array(repeating: nil, count: 20) + [1, 1])
+
+        // Not known before the update, and one that turns out to be the
+        // user's own after all.
+        try store.db.write { db in try db.execute(sql: "UPDATE item SET shared = 2 WHERE num <= 3") }
+        XCTAssertEqual(try updatesRun(by: own, ownerKnown: false), 0, "a copy that does not say changes nothing")
+        XCTAssertEqual(try owners().prefix(4), [2, 2, 2, nil])
+        XCTAssertEqual(try updatesRun(by: own + [item(22, convo: "")], ownerKnown: true), 4)
+        XCTAssertEqual(try owners(), Array(repeating: nil, count: 20) + [1, nil])
     }
 }
 
