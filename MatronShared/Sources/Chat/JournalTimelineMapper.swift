@@ -26,6 +26,7 @@ public enum JournalTimelineMapper {
         var inReplyTo: String?
         var turnCauses: [TurnCause] = []
         var isBriefing = false
+        var isRelayedAnswer = false
         var voiceNote: VoiceNoteTranscript?
 
         switch event.type {
@@ -110,6 +111,10 @@ public enum JournalTimelineMapper {
                 kind = .text(body: payload["body"] as? String ?? "", formattedHTML: nil)
                 turnCauses = TurnCause.parseList(payload["turn_causes"])
                 isBriefing = (payload["briefing_id"] as? String)?.isEmpty == false
+                // `relayed_for` names the user's messages as "<chat>:<seq>".
+                let ownRequest = "\(event.convoID):"
+                isRelayedAnswer = (payload["relayed_for"] as? [Any])?
+                    .contains { ($0 as? String)?.hasPrefix(ownRequest) == true } == true
             }
 
         case JournalEventType.toolOutput:
@@ -258,6 +263,7 @@ public enum JournalTimelineMapper {
             inReplyToEventID: inReplyTo,
             turnCauses: turnCauses,
             isBriefing: isBriefing,
+            isRelayedAnswer: isRelayedAnswer,
             voiceNote: voiceNote
         )
     }

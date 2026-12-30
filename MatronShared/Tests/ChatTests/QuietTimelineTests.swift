@@ -12,9 +12,10 @@ final class QuietTimelineTests: XCTestCase {
                      kind: .text(body: text, formattedHTML: nil), isOwn: true)
     }
 
-    private func reply(_ text: String, causes: [TurnCause] = []) -> TimelineItem {
+    private func reply(_ text: String, causes: [TurnCause] = [], relayed: Bool = false) -> TimelineItem {
         TimelineItem(id: next(), sender: "box-a", timestamp: Date(timeIntervalSince1970: Double(seq * 60)),
-                     kind: .text(body: text, formattedHTML: nil), isOwn: false, turnCauses: causes)
+                     kind: .text(body: text, formattedHTML: nil), isOwn: false, turnCauses: causes,
+                     isRelayedAnswer: relayed)
     }
 
     private func notice(_ kind: String, _ summary: String) -> TimelineItem {
@@ -293,6 +294,19 @@ final class QuietTimelineTests: XCTestCase {
         XCTAssertEqual(QuietTimeline.plural("reply"), "replies")
         XCTAssertEqual(QuietTimeline.plural("alert"), "alerts")
     }
+
+    /// A sign-off relayed for the user's message shows, though the room it
+    /// came through is not a helper room; the same reply without the mark
+    /// folds.
+    func testARelayedAnswerShowsEvenAsASignOff() {
+        func signOff(relayed: Bool) -> TimelineItem {
+            reply("Got it.", causes: [TurnCause(kind: "room_message", ref: "room:room-9@4")], relayed: relayed)
+        }
+        let relayed = signOff(relayed: true)
+        XCTAssertEqual(QuietTimeline.classify(relayed, lastInput: .background), .show(isUserInput: true))
+        XCTAssertEqual(QuietTimeline.classify(relayed, lastInput: .scheduled), .show(isUserInput: true))
+        XCTAssertEqual(QuietTimeline.classify(signOff(relayed: false), lastInput: .background), .hide(input: nil))
+    }
 }
 
 final class TurnCauseTests: XCTestCase {
@@ -330,6 +344,23 @@ final class TurnCauseTests: XCTestCase {
         XCTAssertTrue(try XCTUnwrap(map(["body": "Overnight", "from": "assistant", "briefing_id": "br_1"])).isBriefing)
         XCTAssertFalse(try XCTUnwrap(map(["body": "hi", "from": "assistant"])).isBriefing)
         XCTAssertFalse(try XCTUnwrap(map(["body": "hi", "from": "assistant", "briefing_id": ""])).isBriefing)
+    }
+
+    func testMapperReadsRelayedAnswers() throws {
+        func map(_ payload: [String: Any]) -> TimelineItem? {
+            JournalTimelineMapper.timelineItem(
+                from: JournalEvent(seq: 5, convoID: "c1", ts: Date(timeIntervalSince1970: 1), sender: "agent:box-a",
+                                   type: JournalEventType.text,
+                                   payloadData: try! JSONSerialization.data(withJSONObject: payload)),
+                ownSender: "user:alice", serverURL: URL(string: "https://j")!)
+        }
+        XCTAssertTrue(try XCTUnwrap(map(["body": "Got it.", "relayed_for": ["c1:3"]])).isRelayedAnswer)
+        XCTAssertTrue(try XCTUnwrap(map(["body": "Got it.", "relayed_for": ["c2:9", "c1:3"]])).isRelayedAnswer)
+        // A request in another chat, a prefix of this chat's id, or no list.
+        XCTAssertFalse(try XCTUnwrap(map(["body": "Got it.", "relayed_for": ["c11:3"]])).isRelayedAnswer)
+        XCTAssertFalse(try XCTUnwrap(map(["body": "Got it.", "relayed_for": [String]()])).isRelayedAnswer)
+        XCTAssertFalse(try XCTUnwrap(map(["body": "Got it.", "relayed_for": "c1:3"])).isRelayedAnswer)
+        XCTAssertFalse(try XCTUnwrap(map(["body": "Got it."])).isRelayedAnswer)
     }
 
     func testUserMessageSeq() {

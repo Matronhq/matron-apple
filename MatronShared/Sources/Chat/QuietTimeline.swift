@@ -162,7 +162,7 @@ public enum QuietTimeline {
             let start = turnStart(of: item, lastInput: lastInput, helperRooms: helperRooms)
             // A tagged answer to the user: an untagged reply after it is
             // part of the same answer.
-            let answersUser = start == .user && !item.turnCauses.isEmpty
+            let answersUser = start == .user && (!item.turnCauses.isEmpty || item.isRelayedAnswer)
             guard case .text(let body, _) = item.kind, !item.isBriefing else { return .show(isUserInput: answersUser) }
             // An empty text has nothing in it to lose, whoever it is to.
             if body.allSatisfy(\.isWhitespace) { return .hide(input: answersUser ? .user : nil) }
@@ -187,8 +187,10 @@ public enum QuietTimeline {
 
     /// What started the turn a reply belongs to. Several things can start
     /// one turn: the user's part wins, then anything that is not a routine
-    /// or an alert.
+    /// or an alert. A reply relayed for one of the user's messages is the
+    /// user's whatever started its turn.
     static func turnStart(of item: TimelineItem, lastInput: LastInput, helperRooms: Set<String>) -> LastInput {
+        if item.isRelayedAnswer { return .user }
         let causes = item.turnCauses
         if causes.isEmpty { return lastInput }
         if causes.contains(where: { $0.isFromUser || $0.roomID.map(helperRooms.contains) == true }) { return .user }
