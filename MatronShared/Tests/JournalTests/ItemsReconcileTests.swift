@@ -304,17 +304,36 @@ final class ItemsReconcileTests: XCTestCase {
         XCTAssertTrue(after.unknown.isEmpty, "each is asked for once")
     }
 
-    /// More than one pass can check, and some are candidates every time:
-    /// the others still get their turn.
+    /// More than one pass can check, all but one of them candidates every
+    /// time: served on their own, though the list never names them.
+    private func crowded(_ api: ReconcileFakeItems, _ store: JournalStore) throws {
+        let served = (1...ItemsSync.maxReconcileChecks).map { shared("it_a\($0)", num: $0) }
+        try store.upsertItems(served)
+        api.visible = Dictionary(uniqueKeysWithValues: served.map { ($0.id, $0) })
+    }
+
     func testItemsThatAreCheckedEveryTimeDoNotKeepOthersFromTheirTurn() async throws {
         let api = ReconcileFakeItems()
         let (sync, store) = try make(api)
-        let served = (1...ItemsSync.maxReconcileChecks).map { granted("it_a\($0)", num: $0) }
-        try store.upsertItems(served + [granted("it_z", num: 900)])
-        api.visible = Dictionary(uniqueKeysWithValues: served.map { ($0.id, $0) })
-        for _ in 0..<40 where try store.item(id: "it_z") != nil { await sync.reconcile() }
-        // Left out of one pass with a chance of 1 in 101; never first in
-        // line, it would be left out of all of them.
+        try crowded(api, store)
+        try store.upsertItems([shared("it_z", num: 900)])
+        // Each pass leaves it out with a chance of 1 in 101; taking the
+        // first in line would leave it out of all of them.
+        for _ in 0..<10 where try store.item(id: "it_z") != nil { await sync.reconcile() }
+        XCTAssertNil(try store.item(id: "it_z"))
+        XCTAssertEqual(try store.itemsToReconcile().shared.count, ItemsSync.maxReconcileChecks, "the others stay marked")
+    }
+
+    /// One the store cannot place is in the very next pass, however many
+    /// others there are.
+    func testAnItemNotKnownToBeTheUsersIsCheckedFirst() async throws {
+        let api = ReconcileFakeItems()
+        let (sync, store) = try make(api)
+        try crowded(api, store)
+        try store.upsertItems([own("it_z", num: 900)])
+        try await store.db.write { db in try db.execute(sql: "UPDATE item SET shared = 2 WHERE id = 'it_z'") }
+        await sync.reconcile()
+        XCTAssertEqual(api.itemCalls.first, "it_z")
         XCTAssertNil(try store.item(id: "it_z"))
     }
 

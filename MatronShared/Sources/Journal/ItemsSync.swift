@@ -777,17 +777,20 @@ public actor ItemsSync {
             let cached = try store.itemsToReconcile()
             let pending = try store.itemOutboxItemIDs()
             let recent = startedAt.addingTimeInterval(-Self.reconcileRecentWindow)
+            func checkable(_ items: [String: Date]) -> [String] {
+                items.filter { id, stamp in !pending.contains(id) && stamp < recent }.map(\.key).sorted()
+            }
             // Those not known to be the user's are asked for even when the
-            // list holds them: the answer says whose they are.
-            var candidates = cached.shared.filter { !readable.contains($0.key) }
-                .merging(cached.unknown) { stamp, _ in stamp }
-                .filter { id, stamp in !pending.contains(id) && stamp < recent }
-                .map(\.key).sorted()
+            // list holds them, and first: one answer settles whose each is.
+            let unplaced = checkable(cached.unknown)
+            var unlisted = checkable(cached.shared.filter { !readable.contains($0.key) })
+            var candidates = unplaced + unlisted
             if candidates.count > Self.maxReconcileChecks {
                 Self.logger.notice("reconcile: \(candidates.count, privacy: .public) candidates, checking \(Self.maxReconcileChecks, privacy: .public)")
-                // Any of them, not the first: some may be candidates every
-                // time, and must not keep the others from their turn.
-                candidates = Array(candidates.shuffled().prefix(Self.maxReconcileChecks))
+                // Any of the unlisted, not the first: some may be candidates
+                // every time, and must not keep the others from their turn.
+                unlisted.shuffle()
+                candidates = Array((unplaced + unlisted).prefix(Self.maxReconcileChecks))
             }
             var gone: [String] = []
             var checkFailure: (any Error)?
