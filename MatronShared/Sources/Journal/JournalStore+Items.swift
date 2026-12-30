@@ -552,18 +552,20 @@ extension JournalStore {
                 // writes only its changed columns, so the item
                 // observations and the change feed hear only of real
                 // changes.
-                if let stored = try ItemRecord.fetchOne(db, key: record.id) {
-                    if stored.updatedAt > record.updatedAt {
-                        try Self.noteOwner(db, of: i, known: ownerKnown)
-                        continue
-                    }
+                //
+                // The lookup is compiled once, not once per item: that was
+                // about half the time a page of unchanged items took.
+                let row = try Row.fetchOne(db, SQLRequest<Row>(sql: "SELECT * FROM item WHERE id = ?", arguments: [record.id],
+                                                               cached: true))
+                if let row {
+                    let stored = try ItemRecord(row: row)
                     if stored.updatedAt < record.updatedAt { newer.insert(record.id) }
-                    try record.updateChanges(db, from: stored)
+                    if stored.updatedAt <= record.updatedAt { try record.updateChanges(db, from: stored) }
                 } else {
                     newer.insert(record.id)
                     try record.insert(db)
                 }
-                try Self.noteOwner(db, of: i, known: ownerKnown)
+                try Self.noteOwner(db, of: i, known: ownerKnown, noted: row?["shared"])
             }
             return newer
         }
@@ -571,13 +573,20 @@ extension JournalStore {
 
     /// Whose item it is, in the `shared` column: NULL is the user's own, 1
     /// another person's, 2 not known (see the `item_shared` migration). Kept
-    /// beside `ItemRecord`, since not every copy says.
-    private static func noteOwner(_ db: Database, of i: TrackerItem, known: Bool) throws {
+    /// beside `ItemRecord`, since not every copy says. `noted` is what the
+    /// row says now: nearly every item of a page says the same again, and
+    /// then no statement runs.
+    private static func noteOwner(_ db: Database, of i: TrackerItem, known: Bool, noted: Int64?) throws {
+        let owner: Int64?
         if i.sharedByAnother || (!known && i.originConvoID.isEmpty) {
-            try db.execute(sql: "UPDATE item SET shared = 1 WHERE id = ? AND shared IS NOT 1", arguments: [i.id])
+            owner = 1
         } else if known {
-            try db.execute(sql: "UPDATE item SET shared = NULL WHERE id = ? AND shared IS NOT NULL", arguments: [i.id])
+            owner = nil
+        } else {
+            return
         }
+        guard owner != noted else { return }
+        try db.execute(sql: "UPDATE item SET shared = ? WHERE id = ?", arguments: [owner, i.id])
     }
 
     public func replaceComments(itemID: String, _ comments: [TrackerComment]) throws {
