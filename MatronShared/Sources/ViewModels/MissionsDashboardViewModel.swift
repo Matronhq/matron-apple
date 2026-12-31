@@ -415,12 +415,7 @@ public final class MissionsDashboardViewModel {
         if isStarted { startSummariesIfNeeded() }
         startRosterLoopIfNeeded()
         refreshProjectsInBackground()
-        // Not needed before `start()`: that reads the lists itself while the
-        // page shows.
-        if isStarted {
-            let sync = sync
-            Task { await sync.listAppeared() }
-        }
+        readMissionsIfChanged()
         if hasLoadedMissions { startDetailFanOut() } else { detailFanOutPending = true }
     }
 
@@ -460,6 +455,7 @@ public final class MissionsDashboardViewModel {
         if isStarted { startSummariesIfNeeded() }
         startRosterLoopIfNeeded()
         refreshProjectsInBackground()
+        readMissionsIfChanged()
     }
 
     public func projectPageDidDisappear() {
@@ -486,6 +482,14 @@ public final class MissionsDashboardViewModel {
     private func refreshProjectsInBackground() {
         guard let projects, projectsSupported != false else { return }
         Task { _ = await projects.refresh() }
+    }
+
+    /// The missions list for a screen that has just come up. Not needed
+    /// before `start()`: that reads the lists itself while a page shows.
+    private func readMissionsIfChanged() {
+        guard isStarted else { return }
+        let sync = sync
+        Task { await sync.listAppeared() }
     }
 
     private func updatePageMissionSessions() {

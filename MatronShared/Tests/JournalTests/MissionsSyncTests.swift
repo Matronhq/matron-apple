@@ -289,6 +289,30 @@ final class MissionsSyncTests: XCTestCase {
         XCTAssertTrue(changed, "the list's other counts are read when it is next on screen")
     }
 
+    /// Closed over items still waiting on the user: they stop counting on
+    /// the badge at once, live or from a catch-up, with nothing downloaded.
+    func testACloseReachesTheStoredMissionWithNoListOnScreen() async throws {
+        let api = FakeMissions()
+        let (sync, store, markers, states) = try make(api: api, listScreens: ListScreens(showing: false))
+        try store.upsertMissions([mission("ms_1", num: 61), mission("ms_2", num: 62)])
+        func closed(_ id: String, _ num: Int) -> (convoID: String, marker: MissionMarker) {
+            (convoID: "c1", marker: .mission(MissionMarkerEvent(missionID: id, num: num, action: .closed)))
+        }
+        await sync.start()
+        markers.yield(closed("ms_1", 61))
+        try await waitUntil { try store.mission(id: "ms_1")?.state == .closed }
+        states.yield(.catchingUp)
+        try await waitUntil { await sync.isCatchingUpForTesting }
+        markers.yield(closed("ms_2", 62))
+        try await waitUntil { try store.mission(id: "ms_2")?.state == .closed }
+        states.yield(.running)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(try store.mission(id: "ms_1")?.title, "M61")
+        XCTAssertEqual(api.detailCalls, [])
+        XCTAssertEqual(api.listCalls, 0)
+        await sync.stop()
+    }
+
     func testAnItemChangeReadsTheMissionWhileAListIsOnScreen() async throws {
         let api = FakeMissions()
         let (sync, store, _, _) = try make(api: api)

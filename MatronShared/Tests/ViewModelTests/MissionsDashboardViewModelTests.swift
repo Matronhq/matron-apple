@@ -372,9 +372,9 @@ final class MissionsDashboardViewModelTests: XCTestCase {
         await waitUntil { sync.listAppearances == 1 }
         vm.pageDidDisappear()
         vm.missionPageDidAppear(missionID: "ms_1")
-        vm.pageDidAppear()
+        vm.projectPageDidAppear()
         await waitUntil { sync.listAppearances == 2 }
-        XCTAssertEqual(sync.listAppearances, 2)
+        XCTAssertEqual(sync.listAppearances, 2, "a mission page draws no list; a project page does")
     }
 
     // MARK: Summaries only while the page shows (review I2)

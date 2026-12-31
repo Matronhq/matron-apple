@@ -310,6 +310,14 @@ extension JournalStore {
         try db.read { db in try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM mission)") ?? false }
     }
 
+    /// Marks a stored mission closed; nothing else about it changes.
+    public func markMissionClosed(id: String) throws {
+        try metrics.measureWrite("markMissionClosed", on: db) { db in
+            try self.throwIfSuspended()
+            try db.execute(sql: "UPDATE mission SET state = 'closed' WHERE id = ? AND state <> 'closed'", arguments: [id])
+        }
+    }
+
     /// Sets a mission's needs-you count from the stored items: its open ones
     /// waiting on the user, which is what the journal counts. Writes only
     /// when the count differs.

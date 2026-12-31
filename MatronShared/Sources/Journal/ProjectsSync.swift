@@ -316,6 +316,7 @@ public actor ProjectsSync {
             setSupported(true)
             return .succeeded
         } catch JournalAPIError.notFound {
+            covered = true // there is no list to owe a read of
             setSupported(false)
             return .unsupported
         } catch where error.isDatabaseSuspension {

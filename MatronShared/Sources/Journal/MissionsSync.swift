@@ -40,8 +40,8 @@ public enum MissionsRefreshOutcome: Equatable, Sendable {
 /// a reconnect (full list), and an explicit refresh from a view model. The
 /// first two wait until a screen draws the list (`ListScreens`).
 /// Markers are invalidation signals only — nothing they carry is written to
-/// the store, because a marker written across the privacy boundary has no
-/// title at all.
+/// the store but that a mission closed (`noteClosed`), because a marker
+/// written across the privacy boundary has no title at all.
 ///
 /// There is no outbox: the one write the apps can make (a user close) is an
 /// interactive, foreground action that reports its own failure.
@@ -149,7 +149,7 @@ public actor MissionsSync {
         markerTask = Task { [weak self] in
             for await (_, marker) in markers {
                 guard let self else { return }
-                await self.noteMarker(missionID: marker.missionID)
+                await self.noteMarker(marker)
             }
         }
         let states = connectionStates()
@@ -193,18 +193,35 @@ public actor MissionsSync {
     /// the app in the background, only marks the list as changed: the
     /// catch-up can carry dozens, and the one list re-read that follows
     /// covers them all.
-    private func noteMarker(missionID: String) async {
+    private func noteMarker(_ marker: MissionMarker) async {
         guard !stopped else { return }
-        if catchingUp || !pacer.isAppActive {
+        let missionID = marker.missionID
+        let live = !catchingUp && pacer.isAppActive
+        if live, listScreens.isShowing || !isStored(missionID) {
+            await refreshMission(id: missionID)
+            return
+        }
+        if case .mission(let event) = marker, event.action == .closed { noteClosed(missionID) }
+        guard live else {
             listChanged = true
             deferredMissionIDs.insert(missionID)
             return
         }
-        guard !listScreens.isShowing, isStored(missionID) else {
-            await refreshMission(id: missionID)
-            return
-        }
         noteUnread(missionID)
+    }
+
+    /// The badge counts open missions only, and a mission can close over
+    /// items still waiting on the user, so a close is written to the stored
+    /// row from the marker alone: it is final, and gives nothing away. The
+    /// next read brings the rest of the row.
+    private func noteClosed(_ missionID: String) {
+        do {
+            try store.markMissionClosed(id: missionID)
+        } catch where error.isDatabaseSuspension {
+            missionsDeferredUntilResume.insert(missionID)
+        } catch {
+            Self.logger.warning("mission close not stored: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     /// An item filed on this mission changed, or moved on or off it: the
@@ -299,26 +316,12 @@ public actor MissionsSync {
         guard !stopped, pacer.isAppActive else { return }
         if !listScreens.isShowing, !isStoreEmpty, await settleWithoutList() { return }
         guard !stopped, pacer.take(changed: listChanged) else { return }
-        let changed = listChanged
-        let ids = deferredMissionIDs
-        listChanged = false
-        deferredMissionIDs.removeAll()
         // A read already in flight may have reached the journal before the
-        // deferred changes did: wait it out and read again.
-        if changed, let running = inFlightRefresh { _ = await running.value }
-        switch await refresh() {
-        case .succeeded:
-            guard !ids.isEmpty else { return }
-            for watcher in deferredWatchers.values { watcher.yield(ids) }
-        case .failed:
+        // changes noted since did: wait it out and read again.
+        if listChanged, let running = inFlightRefresh { _ = await running.value }
+        if case .failed = await refresh() {
             pacer.reset()
             listChanged = true
-            deferredMissionIDs.formUnion(ids)
-        case .stopped:
-            listChanged = listChanged || changed
-            deferredMissionIDs.formUnion(ids)
-        case .unsupported:
-            break
         }
     }
 
@@ -384,10 +387,16 @@ public actor MissionsSync {
         // (`ListScreens`), not on every connect.
         let query = MissionsListQuery()
         // This read covers every change noted before it.
-        let changed = listChanged
+        let changed = listChanged, ids = deferredMissionIDs
         listChanged = false
+        deferredMissionIDs.removeAll()
         var covered = false
-        defer { if !covered { listChanged = listChanged || changed } }
+        defer {
+            if !covered {
+                listChanged = listChanged || changed
+                deferredMissionIDs.formUnion(ids)
+            }
+        }
         // Fix round 2, H1: cleared right before the request so anything
         // a detail refresh writes from here on is provably "since this
         // list GET started," and therefore must survive the sweep below
@@ -407,11 +416,13 @@ public actor MissionsSync {
             try store.replaceMissions(decoded.missions, keeping: protectedSinceListStart.union(decoded.droppedIDs))
             covered = true
             hasReadList = true
+            if !ids.isEmpty { for watcher in deferredWatchers.values { watcher.yield(ids) } }
             setSupported(true)
             return .succeeded
         } catch JournalAPIError.notFound {
             // The journal has no /missions routes. Not a transport fault:
             // the server answered, and the tab hides itself.
+            covered = true // there is no list to owe a read of
             setSupported(false)
             return .unsupported
         } catch where error.isDatabaseSuspension {
