@@ -337,6 +337,28 @@ final class MissionsSyncTests: XCTestCase {
         await sync.stop()
     }
 
+    /// The same for a mission this device has never held: the older list
+    /// still brings it, closed.
+    func testAMissionThatClosesBeforeItIsStoredArrivesClosed() async throws {
+        let api = FakeMissions()
+        api.list = [mission("ms_1", num: 61), mission("ms_2", num: 63)]
+        let (sync, store, markers, states) = try make(api: api, listScreens: ListScreens(showing: false))
+        try store.upsertMissions([mission("ms_1", num: 61)])
+        await sync.start()
+        api.blockNextList = true
+        let list = Task { await sync.refresh() }
+        try await waitUntil { api.isListGated }
+        states.yield(.catchingUp)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        markers.yield((convoID: "c1", marker: .mission(MissionMarkerEvent(missionID: "ms_2", num: 63, action: .closed))))
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        api.releaseListGate()
+        _ = await list.value
+        XCTAssertEqual(try store.mission(id: "ms_2")?.state, .closed)
+        XCTAssertEqual(try store.mission(id: "ms_1")?.state, .open)
+        await sync.stop()
+    }
+
     func testAnItemChangeReadsTheMissionWhileAListIsOnScreen() async throws {
         let api = FakeMissions()
         let (sync, store, _, _) = try make(api: api)

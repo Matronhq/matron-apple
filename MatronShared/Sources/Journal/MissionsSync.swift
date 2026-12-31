@@ -74,6 +74,9 @@ public actor MissionsSync {
     /// flight — survives the authoritative sweep instead of being read
     /// as "the list doesn't have it, so it's gone."
     private var protectedSinceListStart: Set<String> = []
+    /// Missions whose close arrived since the current list `GET` started,
+    /// cleared with the set above. The list may still call them open.
+    private var closedSinceListStart: Set<String> = []
     /// Test-only observability seam — see the increment site in
     /// `refreshMission(id:)`.
     private(set) var refetchJoins = 0
@@ -218,8 +221,8 @@ public actor MissionsSync {
         do {
             try store.markMissionClosed(id: missionID)
             // Reads already out may answer from before the close: the list
-            // leaves this row alone, and the mission is read once more.
-            protectedSinceListStart.insert(missionID)
+            // is stored with it applied, and the mission is read once more.
+            closedSinceListStart.insert(missionID)
             if inFlightRefetches[missionID] != nil { refetchAgain.insert(missionID) }
         } catch where error.isDatabaseSuspension {
             missionsDeferredUntilResume.insert(missionID)
@@ -406,6 +409,7 @@ public actor MissionsSync {
         // list GET started," and therefore must survive the sweep below
         // even if this response predates it.
         protectedSinceListStart.removeAll()
+        closedSinceListStart.removeAll()
         do {
             let decoded = try await api.listMissions(query)
             guard !stopped, !Task.isCancelled else { return .stopped }
@@ -417,7 +421,8 @@ public actor MissionsSync {
             // or one this device merely failed to DECODE this time
             // (`droppedIDs` — fix round 2, addendum): a local decode
             // failure is never grounds to treat a mission as gone.
-            try store.replaceMissions(decoded.missions, keeping: protectedSinceListStart.union(decoded.droppedIDs))
+            try store.replaceMissions(decoded.missions, keeping: protectedSinceListStart.union(decoded.droppedIDs),
+                                      closed: closedSinceListStart)
             covered = true
             hasReadList = true
             if !ids.isEmpty { for watcher in deferredWatchers.values { watcher.yield(ids) } }

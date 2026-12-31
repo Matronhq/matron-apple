@@ -276,7 +276,11 @@ extension JournalStore {
     /// upserted via the detail path since this list fetch started, so
     /// they survive the stale-id sweep even though `missions` doesn't
     /// name them.
-    public func replaceMissions(_ missions: [Mission], keeping protectedIDs: Set<String> = []) throws {
+    ///
+    /// `closedIDs` are missions known to have closed since the list was
+    /// asked for. They are stored closed, whatever the list says.
+    public func replaceMissions(_ missions: [Mission], keeping protectedIDs: Set<String> = [],
+                                closed closedIDs: Set<String> = []) throws {
         let records = missions.filter { !protectedIDs.contains($0.id) }.map(MissionRecord.init)
         let changed = try Self.changedKeys(records, in: db, key: \.id)
         try metrics.measureWrite("replaceMissions", on: db) { db in
@@ -290,6 +294,7 @@ extension JournalStore {
             // the newer one.
             try Self.saveChanged(records.filter { changed.contains($0.id) }, db: db, key: \.id,
                                  checkSuspended: self.throwIfSuspended)
+            for id in closedIDs { try Self.markMissionClosed(id: id, db: db) }
             let staleIDs = try String.fetchAll(
                 db, MissionRecord.filter(!ids.contains(Column("id"))).select(Column("id"), as: String.self))
             guard !staleIDs.isEmpty else { return }
@@ -314,8 +319,12 @@ extension JournalStore {
     public func markMissionClosed(id: String) throws {
         try metrics.measureWrite("markMissionClosed", on: db) { db in
             try self.throwIfSuspended()
-            try db.execute(sql: "UPDATE mission SET state = 'closed' WHERE id = ? AND state <> 'closed'", arguments: [id])
+            try Self.markMissionClosed(id: id, db: db)
         }
+    }
+
+    private static func markMissionClosed(id: String, db: Database) throws {
+        try db.execute(sql: "UPDATE mission SET state = 'closed' WHERE id = ? AND state <> 'closed'", arguments: [id])
     }
 
     /// Sets a mission's needs-you count from the stored items: its open ones
