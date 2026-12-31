@@ -458,6 +458,8 @@ public actor JournalAPI {
     /// account is locked (HTTP 423 `account_locked`), with what the answer
     /// says about it.
     private let accountLocks: (@Sendable (AccountLock) -> Void)?
+    /// Keeps slow, large and failed requests in the diagnostic file.
+    private let requestLog: JournalRequestLog
     /// Where the last good answer to a few list requests is kept, for
     /// showing with no connection. nil keeps nothing.
     let lastGoodCache: LastGoodResponseCache?
@@ -471,8 +473,10 @@ public actor JournalAPI {
     public init(serverURL: URL, urlSession: URLSession = .shared, token: String? = nil,
                 authResponses: (@Sendable (Int) -> Void)? = nil,
                 accountLocks: (@Sendable (AccountLock) -> Void)? = nil,
-                lastGood: LastGoodResponseCache? = nil) {
+                lastGood: LastGoodResponseCache? = nil,
+                requestLog: JournalRequestLog = .shared) {
         self.lastGoodCache = lastGood
+        self.requestLog = requestLog
         self.serverURL = serverURL
         self.urlSession = urlSession
         self.token = token
@@ -1280,7 +1284,7 @@ public actor JournalAPI {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         do {
-            let (data, response) = try await urlSession.data(for: request)
+            let (data, response) = try await logged(request, path: path)
             guard let http = response as? HTTPURLResponse else {
                 throw JournalAPIError.transport("non-HTTP response")
             }
@@ -1299,6 +1303,18 @@ public actor JournalAPI {
             throw JournalAPIError.transport(JournalAPIError.cancelledDetail)
         } catch {
             throw JournalAPIError.transport(error.localizedDescription)
+        }
+    }
+
+    private func logged(_ request: URLRequest, path: String) async throws -> (Data, URLResponse) {
+        let sent = requestLog.begin(method: request.httpMethod ?? "GET", path: path)
+        do {
+            let (data, response) = try await urlSession.data(for: request, delegate: sent)
+            requestLog.end(sent, status: (response as? HTTPURLResponse)?.statusCode ?? 0, unpacked: data.count)
+            return (data, response)
+        } catch {
+            requestLog.end(sent, failure: error)
+            throw error
         }
     }
 
