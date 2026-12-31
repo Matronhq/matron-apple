@@ -151,13 +151,15 @@ final class ProjectsSyncTests: XCTestCase {
                 updatedAt: Date(timeIntervalSince1970: 2))
     }
 
-    private func make(api: FakeProjects) throws -> (ProjectsSync, JournalStore,
+    private func make(api: FakeProjects,
+                      listScreens: ListScreens = ListScreens(showing: true)) throws -> (ProjectsSync, JournalStore,
                                                      AsyncStream<(convoID: String, marker: MissionMarker)>.Continuation,
                                                      AsyncStream<SyncConnectionState>.Continuation) {
         let store = try JournalStore(databaseURL: nil, ownSender: "user:alice")
         let (markers, mc) = AsyncStream<(convoID: String, marker: MissionMarker)>.makeStream()
         let (states, sc) = AsyncStream<SyncConnectionState>.makeStream()
-        let sync = ProjectsSync(api: api, store: store, markers: { markers }, connectionStates: { states })
+        let sync = ProjectsSync(api: api, store: store, markers: { markers }, connectionStates: { states },
+                                listScreens: listScreens)
         return (sync, store, mc, sc)
     }
 
@@ -188,6 +190,80 @@ final class ProjectsSyncTests: XCTestCase {
     }
 
     /// Review Focus: an old journal answers 404 — unsupported, not an error.
+    // MARK: No list on screen
+
+    func testWithNoListOnScreenAMissionEventDownloadsNothing() async throws {
+        let api = FakeProjects()
+        let (sync, store, markers, states) = try make(api: api, listScreens: ListScreens(showing: false))
+        try store.upsertProjects([project("pr_1", num: 1)])
+        await sync.start()
+        states.yield(.running)
+        markers.yield((convoID: "c1", marker: marker()))
+        try await waitUntil { await sync.hasDeferredChangesForTesting }
+        states.yield(.catchingUp)
+        states.yield(.running)
+        try await Task.sleep(for: .milliseconds(100))
+        XCTAssertEqual(api.listCalls, 0)
+        await sync.stop()
+    }
+
+    func testAReadCoversTheChangesBeforeIt() async throws {
+        let api = FakeProjects()
+        api.list = [project("pr_1", num: 1)]
+        let screens = ListScreens(showing: false)
+        let (sync, store, markers, states) = try make(api: api, listScreens: screens)
+        try store.upsertProjects([project("pr_1", num: 1)])
+        await sync.start()
+        markers.yield((convoID: "c1", marker: marker()))
+        try await waitUntil { await sync.hasDeferredChangesForTesting }
+        screens.appeared()
+        _ = await sync.refresh()
+        XCTAssertEqual(api.listCalls, 1)
+        let owed = await sync.hasDeferredChangesForTesting
+        XCTAssertFalse(owed)
+        api.listError = URLError(.timedOut)
+        screens.disappeared()
+        markers.yield((convoID: "c1", marker: marker()))
+        try await waitUntil { await sync.hasDeferredChangesForTesting }
+        _ = await sync.refresh()
+        let stillOwed = await sync.hasDeferredChangesForTesting
+        XCTAssertTrue(stillOwed, "a failed read covered nothing")
+        _ = states
+        await sync.stop()
+    }
+
+    func testADeviceWithNoProjectsReadsTheListAtOnce() async throws {
+        let api = FakeProjects()
+        api.list = [project("pr_1", num: 1)]
+        let (sync, _, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        let first = await sync.refreshAtLaunch()
+        XCTAssertEqual(first, .succeeded)
+        let second = await sync.refreshAtLaunch()
+        XCTAssertEqual(second, .stopped)
+        XCTAssertEqual(api.listCalls, 1)
+    }
+
+    /// A chat, or a mission page, names a project made since the list was
+    /// last read: that project alone is fetched, and only once.
+    func testAProjectThisDeviceHasNotHeardOfIsFetchedOnItsOwn() async throws {
+        let api = FakeProjects()
+        api.details["pr_2"] = ProjectDetail(project: project("pr_2", num: 2), missions: [], recentMilestones: [], sessionsByBox: [:])
+        let filed = Mission(id: "ms_1", num: 61, title: "M", originConvoID: "c1", projectID: "pr_2", projectNum: 2)
+        api.links = ["c1": [ConversationMissionLink(mission: filed, isCurrent: true)]]
+        let (sync, store, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        try store.upsertProjects([project("pr_1", num: 1)])
+        await sync.refreshConversationMissions(convoID: "c1")
+        try await waitUntil { try store.project(id: "pr_2") != nil }
+        await sync.refreshConversationMissions(convoID: "c1")
+        await sync.loadProjectIfUnknown(id: "pr_1")
+        await sync.loadProjectIfUnknown(id: "pr_404")
+        await sync.loadProjectIfUnknown(id: "pr_404")
+        XCTAssertEqual(api.detailCalls, ["pr_2", "pr_404"])
+        XCTAssertEqual(api.listCalls, 0)
+    }
+
+    // MARK: Support
+
     func testListNotFoundIsUnsupported() async throws {
         let api = FakeProjects()
         api.listError = JournalAPIError.notFound

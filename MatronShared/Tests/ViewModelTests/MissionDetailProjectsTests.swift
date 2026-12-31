@@ -12,6 +12,22 @@ final class MissionDetailProjectsTests: XCTestCase {
         return (vm, store, projectsStore, projects)
     }
 
+    /// The project list is not downloaded for a mission page, so the page
+    /// has its own project fetched when this device has not heard of it.
+    func testTheMissionsProjectIsAskedForOncePerProject() async {
+        let (vm, store, _, projects) = make()
+        vm.start()
+        let filed = Mission(id: "ms_1", num: 61, title: "M", originConvoID: "c1", projectID: "pj_1")
+        store.mission.send(filed)
+        await waitForProjects { projects.unknownAsked == ["pj_1"] }
+        store.mission.send(Mission(id: "ms_1", num: 61, title: "Renamed", originConvoID: "c1", projectID: "pj_1"))
+        await waitForProjects { vm.mission?.title == "Renamed" }
+        store.mission.send(Mission(id: "ms_1", num: 61, title: "M", originConvoID: "c1", projectID: "pj_2"))
+        await waitForProjects { projects.unknownAsked == ["pj_1", "pj_2"] }
+        XCTAssertEqual(projects.unknownAsked, ["pj_1", "pj_2"])
+        vm.stop()
+    }
+
     func testProjectAndMoveTargetsFollowTheStreams() async {
         let (vm, store, projectsStore, _) = make()
         vm.start()

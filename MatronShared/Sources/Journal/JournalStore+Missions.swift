@@ -305,6 +305,30 @@ extension JournalStore {
         }
     }
 
+    /// Whether this device holds any mission at all.
+    public func hasMissions() throws -> Bool {
+        try db.read { db in try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM mission)") ?? false }
+    }
+
+    /// Sets a mission's needs-you count from the stored items: its open ones
+    /// waiting on the user, which is what the journal counts. Writes only
+    /// when the count differs.
+    public func recountNeedsYou(missionID: String) throws {
+        try throwIfSuspended()
+        let stale = try db.read { db -> Int? in
+            let count = try Int.fetchOne(db, sql: """
+                SELECT COUNT(*) FROM item WHERE mission_id = ? AND state = 'open' AND awaiting = 'user'
+                """, arguments: [missionID]) ?? 0
+            let stored = try Int.fetchOne(db, sql: "SELECT needs_you FROM mission WHERE id = ?", arguments: [missionID])
+            return stored == nil || stored == count ? nil : count
+        }
+        guard let count = stale else { return }
+        try metrics.measureWrite("recountNeedsYou", on: db) { db in
+            try self.throwIfSuspended()
+            try db.execute(sql: "UPDATE mission SET needs_you = ? WHERE id = ?", arguments: [count, missionID])
+        }
+    }
+
     public func missions(state: MissionState?) throws -> [Mission] {
         try db.read { db in try Self.missionsRequest(state).fetchAll(db).map(\.mission) }
     }

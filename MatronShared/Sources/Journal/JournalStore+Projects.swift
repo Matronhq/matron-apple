@@ -180,6 +180,11 @@ extension JournalStore {
         try db.read { db in try ProjectRecord.filter(Column("num") == num).order(Column("id")).fetchOne(db)?.project }
     }
 
+    /// Whether this device holds any project at all.
+    public func hasProjects() throws -> Bool {
+        try db.read { db in try Bool.fetchOne(db, sql: "SELECT EXISTS (SELECT 1 FROM project)") ?? false }
+    }
+
     public func projects() throws -> [Project] {
         try db.read { db in try ProjectRecord.fetchAll(db, sql: "SELECT * FROM project \(Self.projectsOrder)").map(\.project) }
     }

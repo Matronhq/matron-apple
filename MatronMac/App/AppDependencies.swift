@@ -253,10 +253,12 @@ final class AppDependencies {
         // off the sync engine (`nonisolated`, so safe to close over here).
         let items = ItemsSync(api: api, store: store, markers: { engine.itemMarkers() }, connectionStates: { engine.stateStream() },
                               sharedMissions: { engine.sharedMissionUpdates() }, ownDeviceID: Int64(session.deviceID))
+        // Shared, so neither list is downloaded with no screen to draw it.
+        let listScreens = ListScreens()
         let missions = MissionsSync(api: api, store: store, markers: { engine.missionMarkers() },
-                                    connectionStates: { engine.stateStream() })
+                                    connectionStates: { engine.stateStream() }, listScreens: listScreens)
         let projects = ProjectsSync(api: api, store: store, markers: { engine.missionMarkers() },
-                                    connectionStates: { engine.stateStream() })
+                                    connectionStates: { engine.stateStream() }, listScreens: listScreens)
         let coordinator = CoordinatorSync(api: api, setting: CoordinatorSetting(userID: session.userID),
                                           updates: { engine.coordinatorUpdates() })
         let notify = NotifySettingsStore(api: api, updates: { engine.notifyUpdates() },
@@ -281,8 +283,8 @@ final class AppDependencies {
         installApprovals(on: core, session: session, directory: sessionsDirectory)
         core.itemsStartTask = Task {
             // Spec 2026-09-28 dashboard §3.7: an item change on a mission
-            // refetches that mission, so its needs-you count stays current.
-            await items.setMissionRefetcher { missionID in await missions.refreshMission(id: missionID) }
+            // brings that mission's needs-you count up to date.
+            await items.setMissionRefetcher { missionID in await missions.itemsChanged(inMission: missionID) }
             await items.start()
         }
         core.missionsStartTask = Task { await missions.start() }

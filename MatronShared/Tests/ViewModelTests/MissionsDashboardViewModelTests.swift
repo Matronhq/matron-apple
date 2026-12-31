@@ -103,6 +103,11 @@ private final class FakeDashboardSync: MissionsSyncing, @unchecked Sendable {
         waiter?.resume()
     }
 
+    let listScreens = ListScreens()
+    private var _listAppearances = 0
+    var listAppearances: Int { lock.withLock { _listAppearances } }
+    func listAppeared() async { lock.withLock { _listAppearances += 1 } }
+
     func refresh() async -> MissionsRefreshOutcome {
         if holdsRefresh {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
@@ -340,6 +345,36 @@ final class MissionsDashboardViewModelTests: XCTestCase {
         yieldSummaries([summary("c1"), summary("c-loose")])
         await waitUntil { vm.cards.first?.sessions.first?.title == "Chat c1" && !vm.looseSessions.isEmpty }
         XCTAssertEqual(vm.looseSessions.map(\.id), ["c-loose"])
+    }
+
+    // MARK: The lists are downloaded only for a screen that draws them
+
+    func testListScreensFollowsTheProjectsTabAndTheProjectPages() {
+        makeVM()
+        XCTAssertFalse(sync.listScreens.isShowing)
+        vm.missionPageDidAppear(missionID: "ms_1")
+        XCTAssertFalse(sync.listScreens.isShowing, "a mission page draws one mission")
+        vm.pageDidAppear()
+        vm.pageDidAppear()
+        XCTAssertTrue(sync.listScreens.isShowing)
+        vm.projectPageDidAppear()
+        vm.pageDidDisappear()
+        XCTAssertTrue(sync.listScreens.isShowing, "a project page is still up")
+        vm.projectPageDidDisappear()
+        XCTAssertFalse(sync.listScreens.isShowing, "appearing twice counted once")
+        vm.missionPageDidDisappear()
+    }
+
+    func testThePageAsksForTheListEachTimeItAppears() async {
+        makeVM()
+        vm.start()
+        vm.pageDidAppear()
+        await waitUntil { sync.listAppearances == 1 }
+        vm.pageDidDisappear()
+        vm.missionPageDidAppear(missionID: "ms_1")
+        vm.pageDidAppear()
+        await waitUntil { sync.listAppearances == 2 }
+        XCTAssertEqual(sync.listAppearances, 2)
     }
 
     // MARK: Summaries only while the page shows (review I2)

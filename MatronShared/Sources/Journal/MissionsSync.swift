@@ -37,7 +37,8 @@ public enum MissionsRefreshOutcome: Equatable, Sendable {
 
 /// Keeps the local mission cache fresh (spec: Apps → Shared core). Three
 /// triggers refetch: a `mission`/`milestone` marker (refetch THAT mission),
-/// a reconnect (full list), and an explicit refresh from a view model.
+/// a reconnect (full list), and an explicit refresh from a view model. The
+/// first two wait until a screen draws the list (`ListScreens`).
 /// Markers are invalidation signals only — nothing they carry is written to
 /// the store, because a marker written across the privacy boundary has no
 /// title at all.
@@ -84,6 +85,14 @@ public actor MissionsSync {
     private var stopped = false
     /// Paces the list re-read on reconnect and on return to the front.
     private let pacer: RefreshPacer
+    /// Whether anything on screen draws the list. The host's screens report
+    /// to it (`MissionsDashboardViewModel`).
+    public nonisolated let listScreens: ListScreens
+    /// The list was read whole since this sync was made.
+    private var hasReadList = false
+    /// The most missions new to this device a catch-up fetches one by one.
+    /// Past that, the one list read is the cheaper way to learn them.
+    static let maxNewMissionsReadAlone = 50
     private var foregroundTask: Task<Void, Never>?
     /// Whether the socket is replaying what this device missed.
     private var catchingUp = false
@@ -91,8 +100,10 @@ public actor MissionsSync {
     /// the sync on separate tasks.
     var isCatchingUpForTesting: Bool { catchingUp }
     var hasDeferredChangesForTesting: Bool { listChanged }
+    var deferredMissionCountForTesting: Int { deferredMissionIDs.count }
     /// A mission changed while the list was not being kept current one
-    /// mission at a time (during a catch-up, or in the background): the
+    /// mission at a time (during a catch-up, in the background, or with no
+    /// screen drawing the list): the
     /// next re-read of the list goes out whatever the pacer's interval.
     private var listChanged = false
     /// The missions whose markers `listChanged` stands for. The list read
@@ -110,9 +121,10 @@ public actor MissionsSync {
     public init(api: any MissionsProviding, store: JournalStore,
                 markers: @escaping @Sendable () -> AsyncStream<(convoID: String, marker: MissionMarker)>,
                 connectionStates: @escaping @Sendable () -> AsyncStream<SyncConnectionState>,
-                pacer: RefreshPacer = RefreshPacer()) {
+                pacer: RefreshPacer = RefreshPacer(), listScreens: ListScreens = ListScreens(showing: true)) {
         self.api = api; self.store = store; self.markers = markers; self.connectionStates = connectionStates
         self.pacer = pacer
+        self.listScreens = listScreens
     }
 
     public func supportedStream() -> AsyncStream<Bool> {
@@ -176,10 +188,11 @@ public actor MissionsSync {
         for t in refetches { await t.value }
     }
 
-    /// A live mission marker refetches that mission at once. One replayed
-    /// in a catch-up, or one that lands with the app in the background,
-    /// only marks the list as changed: the catch-up can carry dozens, and
-    /// the one list re-read that follows covers them all.
+    /// A live mission marker refetches that mission at once while a screen
+    /// draws the list. One replayed in a catch-up, or one that lands with
+    /// the app in the background, only marks the list as changed: the
+    /// catch-up can carry dozens, and the one list re-read that follows
+    /// covers them all.
     private func noteMarker(missionID: String) async {
         guard !stopped else { return }
         if catchingUp || !pacer.isAppActive {
@@ -187,8 +200,47 @@ public actor MissionsSync {
             deferredMissionIDs.insert(missionID)
             return
         }
-        await refreshMission(id: missionID)
+        guard !listScreens.isShowing, isStored(missionID) else {
+            await refreshMission(id: missionID)
+            return
+        }
+        noteUnread(missionID)
     }
+
+    /// An item filed on this mission changed, or moved on or off it: the
+    /// mission's counts are out of date. With no list on screen, the one
+    /// count something still shows (the badge) comes from the stored items,
+    /// and the rest wait for the next list read.
+    public func itemsChanged(inMission id: String) async {
+        guard !stopped else { return }
+        guard !listScreens.isShowing, isStored(id) else {
+            await refreshMission(id: id)
+            return
+        }
+        do {
+            try store.recountNeedsYou(missionID: id)
+        } catch where error.isDatabaseSuspension {
+            missionsDeferredUntilResume.insert(id)
+        } catch {
+            Self.logger.warning("needs-you recount failed: \(error.localizedDescription, privacy: .public)")
+        }
+        noteUnread(id)
+    }
+
+    /// A stored mission changed and nothing on screen draws the list. The
+    /// next list read brings its row; a page open on it refetches it now.
+    private func noteUnread(_ missionID: String) {
+        listChanged = true
+        for watcher in deferredWatchers.values { watcher.yield([missionID]) }
+    }
+
+    /// A mission the store cannot read counts as stored: the list read that
+    /// follows is what repairs that, not a request for each event.
+    private func isStored(_ missionID: String) -> Bool {
+        do { return try store.mission(id: missionID) != nil } catch { return true }
+    }
+
+    private var isStoreEmpty: Bool { (try? store.hasMissions()) == false }
 
     private func noteState(_ state: SyncConnectionState) async {
         switch state {
@@ -202,9 +254,50 @@ public actor MissionsSync {
         }
     }
 
+    /// The session has started: reads the list only when a screen draws it
+    /// or this device holds no missions at all.
+    public func refreshAtLaunch() async -> MissionsRefreshOutcome {
+        guard listScreens.isShowing || isStoreEmpty else { return .stopped }
+        return await refresh()
+    }
+
+    /// A screen that draws the list came up: reads it, unless it was read
+    /// before and nothing has changed since.
+    public func listAppeared() async {
+        // A read already out may be all this needs.
+        if let running = inFlightRefresh { _ = await running.value }
+        guard !stopped, listChanged || !hasReadList else { return }
+        listChanged = true
+        await refreshListIfDue()
+    }
+
+    /// With no list on screen, what a catch-up brought is settled without
+    /// the list: an open mission page refetches its mission, and missions
+    /// new to this device are fetched on their own, one after another, so
+    /// links to them and their items find them. False when there are too
+    /// many of those and the list should be read after all.
+    private func settleWithoutList() async -> Bool {
+        let ids = deferredMissionIDs
+        let new = ids.filter { !isStored($0) }
+        guard new.count <= Self.maxNewMissionsReadAlone else { return false }
+        deferredMissionIDs.removeAll()
+        if !ids.isEmpty { for watcher in deferredWatchers.values { watcher.yield(ids) } }
+        for id in new.sorted() {
+            guard !stopped, pacer.isAppActive else {
+                deferredMissionIDs.insert(id)
+                continue
+            }
+            if case .failed = await refreshMission(id: id) { deferredMissionIDs.insert(id) }
+        }
+        return true
+    }
+
     /// The list re-read on reconnect and on return to the front: paced,
-    /// unless a mission is known to have changed meanwhile.
+    /// unless a mission is known to have changed meanwhile, and only for a
+    /// screen that draws it.
     private func refreshListIfDue() async {
+        guard !stopped, pacer.isAppActive else { return }
+        if !listScreens.isShowing, !isStoreEmpty, await settleWithoutList() { return }
         guard !stopped, pacer.take(changed: listChanged) else { return }
         let changed = listChanged
         let ids = deferredMissionIDs
@@ -286,10 +379,15 @@ public actor MissionsSync {
         // OTHER tables (item, milestone, mission_conversation), not columns
         // on `mission` itself. A `?since=` filtered on `missions.updated_at`
         // cannot see an item answered or closed, so the tab badge would go
-        // permanently stale. The list is tens of rows, so a full `GET` on
-        // every connect/tab-open/pull is cheap and always right (spec:
-        // Apps → Shared core, "full GET /missions on connect and reconnect").
+        // permanently stale. A full `GET` is always right, but it can be
+        // megabytes, so it goes out for a screen that draws the list
+        // (`ListScreens`), not on every connect.
         let query = MissionsListQuery()
+        // This read covers every change noted before it.
+        let changed = listChanged
+        listChanged = false
+        var covered = false
+        defer { if !covered { listChanged = listChanged || changed } }
         // Fix round 2, H1: cleared right before the request so anything
         // a detail refresh writes from here on is provably "since this
         // list GET started," and therefore must survive the sweep below
@@ -307,6 +405,8 @@ public actor MissionsSync {
             // (`droppedIDs` — fix round 2, addendum): a local decode
             // failure is never grounds to treat a mission as gone.
             try store.replaceMissions(decoded.missions, keeping: protectedSinceListStart.union(decoded.droppedIDs))
+            covered = true
+            hasReadList = true
             setSupported(true)
             return .succeeded
         } catch JournalAPIError.notFound {
