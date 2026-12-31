@@ -1,7 +1,8 @@
 import os
 
 /// Whether a screen that draws the whole mission or project list is up:
-/// the Projects tab and the project pages.
+/// a project page, or the missions dashboard that Projects is on a journal
+/// without the timeline. (The timeline draws lists of its own.)
 ///
 /// Those two lists hold every mission and project the account ever had, so
 /// each read is a download of megabytes. `MissionsSync` and `ProjectsSync`

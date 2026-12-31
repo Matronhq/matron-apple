@@ -257,12 +257,15 @@ public actor ProjectsSync {
 
     /// Fetches one project this device has not heard of, for a page that
     /// names it: the list that would bring it is read only for the screens
-    /// that draw it. Asked once, whatever the answer.
+    /// that draw it. Asked until the journal answers, then not again.
     public func loadProjectIfUnknown(id: String) async {
         guard !stopped, isSupported, !unknownAsked.contains(id) else { return }
         do { guard try store.project(id: id) == nil else { return } } catch { return }
         unknownAsked.insert(id)
-        if case .failed = await refreshProject(id: id) { unknownAsked.remove(id) }
+        switch await refreshProject(id: id) {
+        case .loaded, .notFound: break
+        case .failed, .stopped: unknownAsked.remove(id)
+        }
     }
 
     /// The list re-read on reconnect and on return to the front: paced,

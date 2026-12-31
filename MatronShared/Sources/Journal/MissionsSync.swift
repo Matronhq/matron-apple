@@ -74,9 +74,15 @@ public actor MissionsSync {
     /// flight — survives the authoritative sweep instead of being read
     /// as "the list doesn't have it, so it's gone."
     private var protectedSinceListStart: Set<String> = []
-    /// Missions whose close arrived since the current list `GET` started,
-    /// cleared with the set above. The list may still call them open.
-    private var closedSinceListStart: Set<String> = []
+    /// Missions this session has seen close. A close is final, so a read
+    /// that answers from before one is stored with it applied.
+    private var knownClosed: Set<String> = []
+    /// When each mission's needs-you count was last taken from the stored
+    /// items, in recounts so far. A read that went out before that may bring
+    /// an older number, so the count is taken again as it is stored.
+    private var recountedAt: [String: Int] = [:]
+    private var recounts = 0
+    private func recounted(since start: Int) -> Set<String> { Set(recountedAt.filter { $0.value > start }.keys) }
     /// Test-only observability seam — see the increment site in
     /// `refreshMission(id:)`.
     private(set) var refetchJoins = 0
@@ -201,7 +207,7 @@ public actor MissionsSync {
         let missionID = marker.missionID
         let live = !catchingUp && pacer.isAppActive
         if live, listScreens.isShowing || !isStored(missionID) {
-            await refreshMission(id: missionID)
+            await fetchChanged(missionID)
             return
         }
         if case .mission(let event) = marker, event.action == .closed { noteClosed(missionID) }
@@ -213,17 +219,22 @@ public actor MissionsSync {
         noteUnread(missionID)
     }
 
+    /// Fetches a mission that changed, and keeps the change for the next
+    /// reconnect or list read when that fails.
+    private func fetchChanged(_ missionID: String) async {
+        guard case .failed = await refreshMission(id: missionID) else { return }
+        listChanged = true
+        deferredMissionIDs.insert(missionID)
+    }
+
     /// The badge counts open missions only, and a mission can close over
     /// items still waiting on the user, so a close is written to the stored
     /// row from the marker alone: it is final, and gives nothing away. The
     /// next read brings the rest of the row.
     private func noteClosed(_ missionID: String) {
+        knownClosed.insert(missionID)
         do {
             try store.markMissionClosed(id: missionID)
-            // Reads already out may answer from before the close: the list
-            // is stored with it applied, and the mission is read once more.
-            closedSinceListStart.insert(missionID)
-            if inFlightRefetches[missionID] != nil { refetchAgain.insert(missionID) }
         } catch where error.isDatabaseSuspension {
             missionsDeferredUntilResume.insert(missionID)
         } catch {
@@ -238,9 +249,11 @@ public actor MissionsSync {
     public func itemsChanged(inMission id: String) async {
         guard !stopped else { return }
         guard !listScreens.isShowing, isStored(id) else {
-            await refreshMission(id: id)
+            await fetchChanged(id)
             return
         }
+        recounts += 1
+        recountedAt[id] = recounts
         do {
             try store.recountNeedsYou(missionID: id)
         } catch where error.isDatabaseSuspension {
@@ -409,7 +422,7 @@ public actor MissionsSync {
         // list GET started," and therefore must survive the sweep below
         // even if this response predates it.
         protectedSinceListStart.removeAll()
-        closedSinceListStart.removeAll()
+        let start = recounts
         do {
             let decoded = try await api.listMissions(query)
             guard !stopped, !Task.isCancelled else { return .stopped }
@@ -422,7 +435,7 @@ public actor MissionsSync {
             // (`droppedIDs` — fix round 2, addendum): a local decode
             // failure is never grounds to treat a mission as gone.
             try store.replaceMissions(decoded.missions, keeping: protectedSinceListStart.union(decoded.droppedIDs),
-                                      closed: closedSinceListStart)
+                                      closed: knownClosed, recounting: recounted(since: start))
             covered = true
             hasReadList = true
             if !ids.isEmpty { for watcher in deferredWatchers.values { watcher.yield(ids) } }
@@ -478,16 +491,20 @@ public actor MissionsSync {
     }
 
     private func refreshMissionOnce(id: String) async -> MissionsRefreshOutcome {
+        let start = recounts
         do {
             let detail = try await api.mission(id: id)
             guard !stopped else { return .stopped }
-            try store.upsertMissions([detail.mission])
-            try store.replaceMilestones(missionID: detail.mission.id, detail.milestones)
-            try store.replaceMissionConversations(missionID: detail.mission.id, detail.conversations)
             // The detail's items are ordinary tracker rows carrying
             // `mission_id`; upserting them keeps the tracker cache and the
             // mission page in agreement without a second /items fetch.
+            // Before the mission, whose needs-you count may be taken from them.
             if !detail.items.isEmpty { try store.upsertItems(detail.items) }
+            let stored: Set<String> = [detail.mission.id]
+            try store.upsertMissions([detail.mission], closed: knownClosed.intersection(stored),
+                                     recounting: recounted(since: start).intersection(stored))
+            try store.replaceMilestones(missionID: detail.mission.id, detail.milestones)
+            try store.replaceMissionConversations(missionID: detail.mission.id, detail.conversations)
             // Fix round 2, H1: protects this id from a concurrent,
             // now-stale list refresh's sweep — see `protectedSinceListStart`.
             protectedSinceListStart.insert(detail.mission.id)
@@ -531,6 +548,7 @@ public actor MissionsSync {
         // would overwrite the just-closed row. No suspension between the
         // upsert above and this insert.
         protectedSinceListStart.insert(mission.id)
+        knownClosed.insert(mission.id)
         return mission
     }
 }

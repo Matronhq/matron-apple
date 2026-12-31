@@ -755,6 +755,24 @@ final class ProjectsSyncSuspensionTests: XCTestCase {
         XCTAssertEqual(api.detailCalls.count, 2, "deferred work runs once, not on every resume")
     }
 
+    /// The answer was never stored, so the project is still unknown and may
+    /// be asked for again.
+    func testAnUnknownProjectWhoseWriteWasRefusedCanBeAskedForAgain() async throws {
+        let api = FakeProjects()
+        let (sync, store) = try make(api: api)
+        api.details["pj_1"] = ProjectDetail(project: project("pj_1", num: 1), missions: [], recentMilestones: [], sessionsByBox: [:])
+        api.blockNextDetail = true
+        let pending = Task { await sync.loadProjectIfUnknown(id: "pj_1") }
+        try await waitUntil { api.isDetailGated }
+        controller.setInBackground(true)
+        api.releaseDetailGate()
+        await pending.value
+        controller.setInBackground(false)
+        XCTAssertNil(try store.project(id: "pj_1"))
+        await sync.loadProjectIfUnknown(id: "pj_1")
+        XCTAssertNotNil(try store.project(id: "pj_1"))
+    }
+
     func testListWriteRefusedBySuspensionIsDeferredAndRefetchedOnResume() async throws {
         let api = FakeProjects()
         api.list = [project("pj_1", num: 1)]

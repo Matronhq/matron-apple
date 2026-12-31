@@ -209,10 +209,21 @@ extension JournalStore {
         }
     }
 
-    public func upsertMissions(_ missions: [Mission]) throws {
+    /// `closed` and `recounting` name missions this device knows better
+    /// than an answer that left the journal earlier: the first are stored
+    /// closed, the second with needs-you counted from the stored items.
+    public func upsertMissions(_ missions: [Mission], closed: Set<String> = [], recounting: Set<String> = []) throws {
         guard !missions.isEmpty else { return }
         try metrics.measureWrite("upsertMissions", on: db) { db in
             try Self.saveChanged(missions.map(MissionRecord.init), db: db, key: \.id, checkSuspended: self.throwIfSuspended)
+            try Self.applyKnown(closed: closed, recounting: recounting, db: db)
+        }
+    }
+
+    private static func applyKnown(closed: Set<String>, recounting: Set<String>, db: Database) throws {
+        for id in closed { try markMissionClosed(id: id, db: db) }
+        for id in recounting {
+            if let count = try staleNeedsYou(missionID: id, db: db) { try setNeedsYou(count, missionID: id, db: db) }
         }
     }
 
@@ -277,10 +288,9 @@ extension JournalStore {
     /// they survive the stale-id sweep even though `missions` doesn't
     /// name them.
     ///
-    /// `closedIDs` are missions known to have closed since the list was
-    /// asked for. They are stored closed, whatever the list says.
+    /// `closed` and `recounting`: as `upsertMissions`.
     public func replaceMissions(_ missions: [Mission], keeping protectedIDs: Set<String> = [],
-                                closed closedIDs: Set<String> = []) throws {
+                                closed: Set<String> = [], recounting: Set<String> = []) throws {
         let records = missions.filter { !protectedIDs.contains($0.id) }.map(MissionRecord.init)
         let changed = try Self.changedKeys(records, in: db, key: \.id)
         try metrics.measureWrite("replaceMissions", on: db) { db in
@@ -294,7 +304,7 @@ extension JournalStore {
             // the newer one.
             try Self.saveChanged(records.filter { changed.contains($0.id) }, db: db, key: \.id,
                                  checkSuspended: self.throwIfSuspended)
-            for id in closedIDs { try Self.markMissionClosed(id: id, db: db) }
+            try Self.applyKnown(closed: closed, recounting: recounting, db: db)
             let staleIDs = try String.fetchAll(
                 db, MissionRecord.filter(!ids.contains(Column("id"))).select(Column("id"), as: String.self))
             guard !staleIDs.isEmpty else { return }
@@ -332,18 +342,24 @@ extension JournalStore {
     /// when the count differs.
     public func recountNeedsYou(missionID: String) throws {
         try throwIfSuspended()
-        let stale = try db.read { db -> Int? in
-            let count = try Int.fetchOne(db, sql: """
-                SELECT COUNT(*) FROM item WHERE mission_id = ? AND state = 'open' AND awaiting = 'user'
-                """, arguments: [missionID]) ?? 0
-            let stored = try Int.fetchOne(db, sql: "SELECT needs_you FROM mission WHERE id = ?", arguments: [missionID])
-            return stored == nil || stored == count ? nil : count
-        }
-        guard let count = stale else { return }
+        guard let count = try db.read({ db in try Self.staleNeedsYou(missionID: missionID, db: db) }) else { return }
         try metrics.measureWrite("recountNeedsYou", on: db) { db in
             try self.throwIfSuspended()
-            try db.execute(sql: "UPDATE mission SET needs_you = ? WHERE id = ?", arguments: [count, missionID])
+            try Self.setNeedsYou(count, missionID: missionID, db: db)
         }
+    }
+
+    /// The count from the stored items, when the stored mission has another.
+    private static func staleNeedsYou(missionID: String, db: Database) throws -> Int? {
+        let count = try Int.fetchOne(db, sql: """
+            SELECT COUNT(*) FROM item WHERE mission_id = ? AND state = 'open' AND awaiting = 'user'
+            """, arguments: [missionID]) ?? 0
+        let stored = try Int.fetchOne(db, sql: "SELECT needs_you FROM mission WHERE id = ?", arguments: [missionID])
+        return stored == nil || stored == count ? nil : count
+    }
+
+    private static func setNeedsYou(_ count: Int, missionID: String, db: Database) throws {
+        try db.execute(sql: "UPDATE mission SET needs_you = ? WHERE id = ?", arguments: [count, missionID])
     }
 
     public func missions(state: MissionState?) throws -> [Mission] {

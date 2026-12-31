@@ -10,6 +10,7 @@ private final class FakeMissions: MissionsProviding, @unchecked Sendable {
     private var _listCalls = 0
     private var _listError: Error?
     private var _details: [String: MissionDetail] = [:]
+    private var _detailError: Error?
     private var _detailCalls: [String] = []
     private var _closed: [(String, String)] = []
     /// Holds the NEXT `mission(id:)` open so a test can prove a second,
@@ -30,6 +31,7 @@ private final class FakeMissions: MissionsProviding, @unchecked Sendable {
     var listCalls: Int { lock.withLock { _listCalls } }
     var listError: Error? { get { lock.withLock { _listError } } set { lock.withLock { _listError = newValue } } }
     var details: [String: MissionDetail] { get { lock.withLock { _details } } set { lock.withLock { _details = newValue } } }
+    var detailError: Error? { get { lock.withLock { _detailError } } set { lock.withLock { _detailError = newValue } } }
     var detailCalls: [String] { lock.withLock { _detailCalls } }
     var closed: [(String, String)] { lock.withLock { _closed } }
     var blockNextDetail: Bool { get { lock.withLock { _blockNextDetail } } set { lock.withLock { _blockNextDetail = newValue } } }
@@ -61,6 +63,7 @@ private final class FakeMissions: MissionsProviding, @unchecked Sendable {
             blockNextDetail = false
             await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in lock.withLock { _detailGate = c } }
         }
+        if let e = detailError { throw e }
         guard let d = details[id] else { throw JournalAPIError.notFound }
         return d
     }
@@ -333,7 +336,7 @@ final class MissionsSyncTests: XCTestCase {
         XCTAssertEqual(try store.mission(id: "ms_1")?.state, .closed, "the older list leaves it closed")
         api.releaseDetailGate()
         _ = await detail.value
-        XCTAssertEqual(api.detailCalls, ["ms_1", "ms_1"], "the mission is read again after the close")
+        XCTAssertEqual(try store.mission(id: "ms_1")?.state, .closed, "and so does the older mission")
         await sync.stop()
     }
 
@@ -356,6 +359,50 @@ final class MissionsSyncTests: XCTestCase {
         _ = await list.value
         XCTAssertEqual(try store.mission(id: "ms_2")?.state, .closed)
         XCTAssertEqual(try store.mission(id: "ms_1")?.state, .open)
+        await sync.stop()
+    }
+
+    /// A count the journal took before an item changed must not replace the
+    /// one taken from the stored items after it.
+    func testARecountOutlastsTheReadsAlreadyOut() async throws {
+        let api = FakeMissions()
+        let older = Mission(id: "ms_1", num: 61, title: "M61", originConvoID: "c1", needsYou: 1)
+        api.list = [older]
+        api.details["ms_1"] = MissionDetail(mission: older, milestones: [], items: [], conversations: [])
+        let (sync, store, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        try store.upsertMissions([older])
+        api.blockNextList = true
+        api.blockNextDetail = true
+        let list = Task { await sync.refresh() }
+        let detail = Task { await sync.refreshMission(id: "ms_1") }
+        try await waitUntil { api.isListGated && api.isDetailGated }
+        await sync.itemsChanged(inMission: "ms_1")
+        XCTAssertEqual(try store.mission(id: "ms_1")?.needsYou, 0)
+        api.releaseListGate()
+        _ = await list.value
+        XCTAssertEqual(try store.mission(id: "ms_1")?.needsYou, 0, "after the older list")
+        api.releaseDetailGate()
+        _ = await detail.value
+        XCTAssertEqual(try store.mission(id: "ms_1")?.needsYou, 0, "after the older mission")
+        await sync.refresh()
+        XCTAssertEqual(try store.mission(id: "ms_1")?.needsYou, 1, "a read that went out since is believed")
+    }
+
+    func testANewMissionThatFailedToLoadIsTriedAgainOnTheNextConnect() async throws {
+        let api = FakeMissions()
+        api.details["ms_2"] = MissionDetail(mission: mission("ms_2", num: 63), milestones: [], items: [], conversations: [])
+        api.detailError = URLError(.timedOut)
+        let (sync, store, markers, states) = try make(api: api, listScreens: ListScreens(showing: false))
+        try store.upsertMissions([mission("ms_1", num: 61)])
+        await sync.start()
+        markers.yield((convoID: "c1", marker: .mission(MissionMarkerEvent(missionID: "ms_2", num: 63, action: .created))))
+        try await waitUntil { await sync.hasDeferredChangesForTesting }
+        XCTAssertEqual(api.detailCalls, ["ms_2"])
+        api.detailError = nil
+        states.yield(.running)
+        try await waitUntil { try store.mission(id: "ms_2") != nil }
+        XCTAssertEqual(api.detailCalls, ["ms_2", "ms_2"])
+        XCTAssertEqual(api.listCalls, 0)
         await sync.stop()
     }
 
