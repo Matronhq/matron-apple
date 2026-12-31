@@ -304,7 +304,8 @@ extension JournalStore {
             // the newer one.
             try Self.saveChanged(records.filter { changed.contains($0.id) }, db: db, key: \.id,
                                  checkSuspended: self.throwIfSuspended)
-            try Self.applyKnown(closed: closed, recounting: recounting, db: db)
+            // A protected row is newer than the recount as well as the list.
+            try Self.applyKnown(closed: closed, recounting: recounting.subtracting(protectedIDs), db: db)
             let staleIDs = try String.fetchAll(
                 db, MissionRecord.filter(!ids.contains(Column("id"))).select(Column("id"), as: String.self))
             guard !staleIDs.isEmpty else { return }

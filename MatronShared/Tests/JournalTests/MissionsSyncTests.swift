@@ -388,6 +388,28 @@ final class MissionsSyncTests: XCTestCase {
         XCTAssertEqual(try store.mission(id: "ms_1")?.needsYou, 1, "a read that went out since is believed")
     }
 
+    /// A mission read again after the recount is newer than both the recount
+    /// and the list that is still out.
+    func testAnOlderListLeavesTheCountOfAMissionReadSinceTheRecount() async throws {
+        let api = FakeMissions()
+        func counted(_ needsYou: Int) -> Mission {
+            Mission(id: "ms_1", num: 61, title: "M61", originConvoID: "c1", needsYou: needsYou)
+        }
+        api.list = [counted(1)]
+        api.details["ms_1"] = MissionDetail(mission: counted(2), milestones: [], items: [], conversations: [])
+        let (sync, store, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        try store.upsertMissions([counted(1)])
+        api.blockNextList = true
+        let list = Task { await sync.refresh() }
+        try await waitUntil { api.isListGated }
+        await sync.itemsChanged(inMission: "ms_1")
+        await sync.refreshMission(id: "ms_1")
+        XCTAssertEqual(try store.mission(id: "ms_1")?.needsYou, 2)
+        api.releaseListGate()
+        _ = await list.value
+        XCTAssertEqual(try store.mission(id: "ms_1")?.needsYou, 2)
+    }
+
     func testANewMissionThatFailedToLoadIsTriedAgainOnTheNextConnect() async throws {
         let api = FakeMissions()
         api.details["ms_2"] = MissionDetail(mission: mission("ms_2", num: 63), milestones: [], items: [], conversations: [])
