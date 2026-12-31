@@ -91,13 +91,8 @@ public final class JournalRequestLog: @unchecked Sendable {
 
     func end(_ sent: Sent, status: Int, unpacked: Int) {
         finish(sent, unpacked: unpacked) { took in
-            guard took >= Self.slow || unpacked >= Self.large else { return nil }
-            var notes: [String] = []
-            let measured = sent.measured
-            if let firstByte = measured?.firstByte { notes.append(String(format: "first byte %.2f s", firstByte)) }
-            if let received = measured?.received { notes.append(Self.kilobytes(received)) }
-            notes.append("\(Self.kilobytes(unpacked)) unpacked")
-            if let connection = measured?.connection { notes.append(connection) }
+            guard took >= Self.slow || unpacked >= Self.large || status >= 500 else { return nil }
+            let notes = Self.notes(sent.measured, unpacked: unpacked)
             return "\(status) in \(Self.seconds(took)) (\(notes.joined(separator: ", ")))"
         }
     }
@@ -107,8 +102,18 @@ public final class JournalRequestLog: @unchecked Sendable {
             if failure is CancellationError || (failure as? URLError)?.code == .cancelled { return nil }
             // The code, not the description: that one can name the address.
             let error = failure as NSError
-            return "failed in \(Self.seconds(took)) (\(error.domain) \(error.code))"
+            let notes = ["\(error.domain) \(error.code)"] + Self.notes(sent.measured, unpacked: nil)
+            return "failed in \(Self.seconds(took)) (\(notes.joined(separator: ", ")))"
         }
+    }
+
+    private static func notes(_ measured: Measured?, unpacked: Int?) -> [String] {
+        var notes: [String] = []
+        if let firstByte = measured?.firstByte { notes.append(String(format: "first byte %.2f s", firstByte)) }
+        if let received = measured?.received { notes.append(kilobytes(received)) }
+        if let unpacked { notes.append("\(kilobytes(unpacked)) unpacked") }
+        if let connection = measured?.connection { notes.append(connection) }
+        return notes
     }
 
     private func finish(_ sent: Sent, unpacked: Int, outcome: (Duration) -> String?) {
@@ -149,13 +154,14 @@ public final class JournalRequestLog: @unchecked Sendable {
     }
 
     /// The route, with what it names taken out: an id says nothing about
-    /// the wait, and some of them are the user's own words (a memory's
-    /// name). A later part of the path is kept only when it is one of the
-    /// journal's own words.
+    /// the wait. A later part of the path is kept only when it is one of the
+    /// journal's own words, and never under a memory: the user names those,
+    /// and can pick any word.
     static func label(method: String, path: String) -> String {
         let parts = path.split(separator: "/")
+        let userNamed = parts.first == "memories"
         let shown = parts.enumerated().map { index, part in
-            index == 0 || routeWords.contains(String(part)) ? String(part) : ":id"
+            index == 0 || (!userNamed && routeWords.contains(String(part))) ? String(part) : ":id"
         }
         return "\(method) /\(shown.joined(separator: "/"))"
     }

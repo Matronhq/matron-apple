@@ -22,6 +22,7 @@ final class JournalRequestLogTests: XCTestCase {
         XCTAssertEqual(label("/items/it_abc123"), "GET /items/:id")
         XCTAssertEqual(label("/items/%2312/comments"), "GET /items/:id/comments")
         XCTAssertEqual(label("/memories/a-private-rule"), "GET /memories/:id")
+        XCTAssertEqual(label("/memories/history"), "GET /memories/:id", "the user can name one after a route")
         XCTAssertEqual(label("/timeline/weeks/2026-W52/projects"), "GET /timeline/weeks/:id/projects")
         XCTAssertEqual(label("/convo/3f2a-11/messages"), "GET /convo/:id/messages")
     }
@@ -101,6 +102,22 @@ final class JournalRequestLogTests: XCTestCase {
         bench.wait(.seconds(5))
         log.end(cancelled, failure: URLError(.cancelled))
         XCTAssertEqual(bench.lines, ["request GET /items/:id: failed in 1.00 s (NSURLErrorDomain -1005)"])
+    }
+
+    func testFailurePartWayKeepsWhatWasMeasured() {
+        let bench = Bench(), log = bench.makeLog()
+        let sent = log.begin(method: "GET", path: "/projects")
+        sent.measured = .init(firstByte: 0.5, received: 700_400, connection: "h2")
+        bench.wait(.seconds(20))
+        log.end(sent, failure: URLError(.timedOut))
+        XCTAssertEqual(bench.lines, ["request GET /projects: failed in 20.00 s (NSURLErrorDomain -1001, first byte 0.50 s, 700 KB, h2)"])
+    }
+
+    func testAServerErrorIsWrittenHoweverQuickAndARefusalIsNot() {
+        let bench = Bench(), log = bench.makeLog()
+        log.end(log.begin(method: "GET", path: "/projects"), status: 503, unpacked: 20)
+        log.end(log.begin(method: "GET", path: "/projects"), status: 404, unpacked: 20)
+        XCTAssertEqual(bench.lines, ["request GET /projects: 503 in 0.00 s (1 KB unpacked)"])
     }
 
     /// A finished request is remembered only while one it overlapped is
