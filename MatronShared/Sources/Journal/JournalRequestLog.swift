@@ -117,7 +117,7 @@ public final class JournalRequestLog: @unchecked Sendable {
             guard running.removeValue(forKey: ObjectIdentifier(sent)) != nil else { return nil }
             let line = outcome(ended - sent.began).map { outcome in
                 let others = alongside(sent)
-                return "request \(sent.label) \(outcome)" + (others.isEmpty ? "" : ", alongside: \(others)")
+                return "request \(sent.label): \(outcome)" + (others.isEmpty ? "" : ", alongside: \(others)")
             }
             finished.append(Finished(label: sent.label, ended: ended,
                                      received: sent.measured?.received, unpacked: unpacked))
@@ -141,9 +141,10 @@ public final class JournalRequestLog: @unchecked Sendable {
             let received = done.compactMap(\.received)
             let measured = !done.isEmpty && received.count == done.count
             let bytes = measured ? received.reduce(0, +) : done.reduce(0) { $0 + $1.unpacked }
-            if bytes >= Self.worthASize { text += " \(Self.kilobytes(bytes))" + (measured ? "" : " unpacked") }
-            if out > 0 { text += done.isEmpty ? " unfinished" : ", \(out) unfinished" }
-            return text
+            var notes: [String] = []
+            if bytes >= Self.worthASize { notes.append(Self.kilobytes(bytes) + (measured ? "" : " unpacked")) }
+            if out > 0 { notes.append(done.isEmpty ? "unfinished" : "\(out) unfinished") }
+            return text + (notes.isEmpty ? "" : " (\(notes.joined(separator: ", ")))")
         }.joined(separator: ", ")
     }
 

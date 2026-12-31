@@ -54,14 +54,15 @@ final class JournalRequestLogTests: XCTestCase {
 
         XCTAssertEqual(bench.lines.count, 2)
         XCTAssertEqual(bench.lines.last,
-                       "request GET /items/:id 200 in 9.00 s (2 KB unpacked), alongside: "
-                       + "GET /items/:id, GET /missions 10000 KB unpacked, GET /projects unfinished")
+                       "request GET /items/:id: 200 in 9.00 s (2 KB unpacked), alongside: "
+                       + "GET /items/:id, GET /missions (10000 KB unpacked), GET /projects (unfinished)")
         log.end(projects, status: 200, unpacked: 1)
     }
 
     func testRequestsOfOneKindAlongsideAreCountedTogether() {
         let bench = Bench(), log = bench.makeLog()
         let thread = log.begin(method: "GET", path: "/items/it_1")
+        let last = log.begin(method: "GET", path: "/projects")
         for _ in 0..<3 {
             let projects = log.begin(method: "GET", path: "/projects")
             bench.wait(.seconds(1))
@@ -69,7 +70,8 @@ final class JournalRequestLogTests: XCTestCase {
         }
         log.end(thread, status: 200, unpacked: 2_200)
         XCTAssertEqual(bench.lines,
-                       ["request GET /items/:id 200 in 3.00 s (2 KB unpacked), alongside: GET /projects ×3 1200 KB unpacked"])
+                       ["request GET /items/:id: 200 in 3.00 s (2 KB unpacked), alongside: GET /projects ×4 (1200 KB unpacked, 1 unfinished)"])
+        log.end(last, status: 200, unpacked: 1)
     }
 
     func testLargeRequestIsWrittenHoweverQuick() {
@@ -77,7 +79,7 @@ final class JournalRequestLogTests: XCTestCase {
         let sent = log.begin(method: "GET", path: "/projects")
         bench.wait(.milliseconds(400))
         log.end(sent, status: 200, unpacked: 3_210_000)
-        XCTAssertEqual(bench.lines, ["request GET /projects 200 in 0.40 s (3210 KB unpacked)"])
+        XCTAssertEqual(bench.lines, ["request GET /projects: 200 in 0.40 s (3210 KB unpacked)"])
     }
 
     func testMeasuredSizesAndTimesAreWritten() {
@@ -86,7 +88,7 @@ final class JournalRequestLogTests: XCTestCase {
         sent.measured = .init(firstByte: 0.812, received: 700_400, connection: "h2, new connection, cellular")
         bench.wait(.milliseconds(6250))
         log.end(sent, status: 200, unpacked: 3_210_000)
-        XCTAssertEqual(bench.lines, ["request GET /projects 200 in 6.25 s (first byte 0.81 s, 700 KB, 3210 KB unpacked, "
+        XCTAssertEqual(bench.lines, ["request GET /projects: 200 in 6.25 s (first byte 0.81 s, 700 KB, 3210 KB unpacked, "
                                      + "h2, new connection, cellular)"])
     }
 
@@ -98,7 +100,7 @@ final class JournalRequestLogTests: XCTestCase {
         let cancelled = log.begin(method: "GET", path: "/items/it_1")
         bench.wait(.seconds(5))
         log.end(cancelled, failure: URLError(.cancelled))
-        XCTAssertEqual(bench.lines, ["request GET /items/:id failed in 1.00 s (NSURLErrorDomain -1005)"])
+        XCTAssertEqual(bench.lines, ["request GET /items/:id: failed in 1.00 s (NSURLErrorDomain -1005)"])
     }
 
     /// A finished request is remembered only while one it overlapped is
@@ -128,7 +130,7 @@ final class JournalRequestLogTests: XCTestCase {
         _ = try await makeAPI(bench.makeLog()).request(path: "/items", query: [URLQueryItem(name: "q", value: "private words")])
         let line = try XCTUnwrap(bench.lines.first)
         XCTAssertEqual(bench.lines.count, 1)
-        XCTAssertTrue(line.hasPrefix("request GET /items 200 in "), line)
+        XCTAssertTrue(line.hasPrefix("request GET /items: 200 in "), line)
         XCTAssertTrue(line.contains("600 KB unpacked"), line)
         XCTAssertFalse(line.contains("sesame") || line.contains("private"), line)
     }
