@@ -258,7 +258,7 @@ public final class MissionsDashboardViewModel {
                 }
             }
         })
-        listRefreshTask = Task { [weak self] in await self?.refreshList() }
+        listRefreshTask = Task { [weak self] in await self?.loadListsAtLaunch() }
         // The shell's `.task { vm.start() }` runs on a later main-actor
         // turn than a child page's `onAppear`, so the dashboard can already
         // be on screen (`pageVisible == true`) the moment a fresh session
@@ -410,15 +410,18 @@ public final class MissionsDashboardViewModel {
     /// Idempotent: a second `onAppear` never starts a second poll loop.
     public func pageDidAppear() {
         pageVisible = true
+        reportListScreens()
         rebuildIfDirty()
         if isStarted { startSummariesIfNeeded() }
         startRosterLoopIfNeeded()
         refreshProjectsInBackground()
+        readMissionsIfChanged()
         if hasLoadedMissions { startDetailFanOut() } else { detailFanOutPending = true }
     }
 
     public func pageDidDisappear() {
         pageVisible = false
+        reportListScreens()
         detailFanOutPending = false
         queuedCatchUp = nil
         stopLiveFeedsIfUnwatched()
@@ -447,15 +450,29 @@ public final class MissionsDashboardViewModel {
     /// Counted: pair every call with one `projectPageDidDisappear()`.
     public func projectPageDidAppear() {
         projectPagesShown += 1
+        reportListScreens()
         rebuildIfDirty()
         if isStarted { startSummariesIfNeeded() }
         startRosterLoopIfNeeded()
         refreshProjectsInBackground()
+        readMissionsIfChanged()
     }
 
     public func projectPageDidDisappear() {
         projectPagesShown = max(0, projectPagesShown - 1)
+        reportListScreens()
         stopLiveFeedsIfUnwatched()
+    }
+
+    /// What `sync.listScreens` has been told: each change is counted once.
+    @ObservationIgnored private var reportedListScreens = false
+
+    /// Tells the syncs whether to keep the whole lists fresh.
+    private func reportListScreens() {
+        let showing = pageVisible || projectPageVisible
+        guard showing != reportedListScreens else { return }
+        reportedListScreens = showing
+        if showing { sync.listScreens.appeared() } else { sync.listScreens.disappeared() }
     }
 
     /// Preflight R4: project create, PATCH, status and close emit no
@@ -465,6 +482,14 @@ public final class MissionsDashboardViewModel {
     private func refreshProjectsInBackground() {
         guard let projects, projectsSupported != false else { return }
         Task { _ = await projects.refresh() }
+    }
+
+    /// The missions list for a screen that has just come up. Not needed
+    /// before `start()`: that reads the lists itself while a page shows.
+    private func readMissionsIfChanged() {
+        guard isStarted else { return }
+        let sync = sync
+        Task { await sync.listAppeared() }
     }
 
     private func updatePageMissionSessions() {
@@ -641,14 +666,27 @@ public final class MissionsDashboardViewModel {
     }
 
     private func refreshList() async {
-        switch await sync.refresh() {
+        noteListOutcome(await sync.refresh())
+        if let projects { noteListOutcome(await projects.refresh()) }
+    }
+
+    /// The badge and the open pages read the stored lists, so a launch
+    /// downloads them only when a screen draws them or there are none.
+    private func loadListsAtLaunch() async {
+        noteListOutcome(await sync.refreshAtLaunch())
+        if let projects { noteListOutcome(await projects.refreshAtLaunch()) }
+    }
+
+    private func noteListOutcome(_ outcome: MissionsRefreshOutcome) {
+        switch outcome {
         case .succeeded: error = nil
         case .failed(let failure): error = failure.message
         case .unsupported, .stopped: break
         }
-        if let projects, case .failed(let failure) = await projects.refresh(), error == nil {
-            error = failure.message
-        }
+    }
+
+    private func noteListOutcome(_ outcome: ProjectsRefreshOutcome) {
+        if case .failed(let failure) = outcome, error == nil { error = failure.message }
     }
 
     private func refreshProjectsIfVisible() async {

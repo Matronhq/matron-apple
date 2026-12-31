@@ -10,6 +10,7 @@ private final class FakeMissions: MissionsProviding, @unchecked Sendable {
     private var _listCalls = 0
     private var _listError: Error?
     private var _details: [String: MissionDetail] = [:]
+    private var _detailError: Error?
     private var _detailCalls: [String] = []
     private var _closed: [(String, String)] = []
     /// Holds the NEXT `mission(id:)` open so a test can prove a second,
@@ -30,6 +31,7 @@ private final class FakeMissions: MissionsProviding, @unchecked Sendable {
     var listCalls: Int { lock.withLock { _listCalls } }
     var listError: Error? { get { lock.withLock { _listError } } set { lock.withLock { _listError = newValue } } }
     var details: [String: MissionDetail] { get { lock.withLock { _details } } set { lock.withLock { _details = newValue } } }
+    var detailError: Error? { get { lock.withLock { _detailError } } set { lock.withLock { _detailError = newValue } } }
     var detailCalls: [String] { lock.withLock { _detailCalls } }
     var closed: [(String, String)] { lock.withLock { _closed } }
     var blockNextDetail: Bool { get { lock.withLock { _blockNextDetail } } set { lock.withLock { _blockNextDetail = newValue } } }
@@ -61,6 +63,7 @@ private final class FakeMissions: MissionsProviding, @unchecked Sendable {
             blockNextDetail = false
             await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in lock.withLock { _detailGate = c } }
         }
+        if let e = detailError { throw e }
         guard let d = details[id] else { throw JournalAPIError.notFound }
         return d
     }
@@ -85,13 +88,15 @@ final class MissionsSyncTests: XCTestCase {
     }
 
     private func make(api: FakeMissions,
-                      pacer: RefreshPacer = RefreshPacer(interval: .zero, activity: AppActivity())) throws -> (MissionsSync, JournalStore,
+                      pacer: RefreshPacer = RefreshPacer(interval: .zero, activity: AppActivity()),
+                      listScreens: ListScreens = ListScreens(showing: true)) throws -> (MissionsSync, JournalStore,
                                                     AsyncStream<(convoID: String, marker: MissionMarker)>.Continuation,
                                                     AsyncStream<SyncConnectionState>.Continuation) {
         let store = try JournalStore(databaseURL: nil, ownSender: "user:alice")
         let (markers, mc) = AsyncStream<(convoID: String, marker: MissionMarker)>.makeStream()
         let (states, sc) = AsyncStream<SyncConnectionState>.makeStream()
-        let sync = MissionsSync(api: api, store: store, markers: { markers }, connectionStates: { states }, pacer: pacer)
+        let sync = MissionsSync(api: api, store: store, markers: { markers }, connectionStates: { states }, pacer: pacer,
+                                listScreens: listScreens)
         return (sync, store, mc, sc)
     }
 
@@ -137,6 +142,301 @@ final class MissionsSyncTests: XCTestCase {
         XCTAssertEqual(ids, ["ms_1"])
         await sync.stop()
     }
+
+    // MARK: No list on screen
+
+    /// The list can be megabytes: with no screen drawing it, neither a
+    /// reconnect nor a live event downloads it, or the mission.
+    func testWithNoListOnScreenAKnownMissionsChangeDownloadsNothing() async throws {
+        let api = FakeMissions()
+        let (sync, store, markers, states) = try make(api: api, listScreens: ListScreens(showing: false))
+        try store.upsertMissions([mission("ms_1", num: 61)])
+        await sync.start()
+        states.yield(.running)
+        markers.yield(milestoneMarker())
+        try await waitUntil { await sync.hasDeferredChangesForTesting }
+        states.yield(.catchingUp)
+        states.yield(.running)
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(api.listCalls, 0)
+        XCTAssertEqual(api.detailCalls, [])
+        await sync.stop()
+    }
+
+    func testAListComingOnScreenReadsWhatChangedAndThenNothingMore() async throws {
+        let api = FakeMissions()
+        api.list = [mission("ms_1", num: 61)]
+        let screens = ListScreens(showing: false)
+        let (sync, store, markers, _) = try make(api: api, listScreens: screens)
+        try store.upsertMissions([mission("ms_1", num: 61)])
+        await sync.start()
+        screens.appeared()
+        await sync.listAppeared()
+        XCTAssertEqual(api.listCalls, 1, "never read since the launch")
+        await sync.listAppeared()
+        XCTAssertEqual(api.listCalls, 1, "nothing has changed since")
+
+        screens.disappeared()
+        markers.yield(milestoneMarker())
+        try await waitUntil { await sync.hasDeferredChangesForTesting }
+        screens.appeared()
+        await sync.listAppeared()
+        XCTAssertEqual(api.listCalls, 2)
+        await sync.stop()
+    }
+
+    func testAListComingOnScreenDuringAReadWaitsForItInsteadOfReadingAgain() async throws {
+        let api = FakeMissions()
+        api.list = [mission("ms_1", num: 61)]
+        api.blockNextList = true
+        let screens = ListScreens(showing: false)
+        let (sync, _, _, _) = try make(api: api, listScreens: screens)
+        let launch = Task { await sync.refreshAtLaunch() }
+        try await waitUntil { api.isListGated }
+        screens.appeared()
+        let appeared = Task { await sync.listAppeared() }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        api.releaseListGate()
+        _ = await launch.value
+        await appeared.value
+        XCTAssertEqual(api.listCalls, 1)
+    }
+
+    func testAFailedReadIsTriedAgainWhenTheListComesBackOnScreen() async throws {
+        let api = FakeMissions()
+        api.listError = URLError(.timedOut)
+        let screens = ListScreens(showing: true)
+        let (sync, store, _, _) = try make(api: api, listScreens: screens)
+        try store.upsertMissions([mission("ms_1", num: 61)])
+        await sync.listAppeared()
+        XCTAssertEqual(api.listCalls, 1)
+        api.listError = nil
+        await sync.listAppeared()
+        XCTAssertEqual(api.listCalls, 2)
+    }
+
+    /// A mission page is open on its own, with no list: it still hears of
+    /// its mission's changes, live and from a catch-up.
+    func testAnOpenMissionPageIsToldWithNoListOnScreen() async throws {
+        let api = FakeMissions()
+        let (sync, store, markers, states) = try make(api: api, listScreens: ListScreens(showing: false))
+        try store.upsertMissions([mission("ms_1", num: 61)])
+        await sync.start()
+        let first = await sync.deferredMissionsRead()
+        markers.yield(milestoneMarker())
+        let live = await firstValue(of: first)
+        XCTAssertEqual(live, ["ms_1"])
+        let second = await sync.deferredMissionsRead()
+
+        states.yield(.catchingUp)
+        try await waitUntil { await sync.isCatchingUpForTesting }
+        markers.yield(milestoneMarker())
+        try await waitUntil { await sync.deferredMissionCountForTesting == 1 }
+        states.yield(.running)
+        let caughtUp = await firstValue(of: second)
+        XCTAssertEqual(caughtUp, ["ms_1"])
+        XCTAssertEqual(api.listCalls, 0)
+        await sync.stop()
+    }
+
+    /// A mission this device has never held is fetched on its own, so a
+    /// link to it, or an item on it, finds it.
+    func testANewMissionIsFetchedOnItsOwnWithNoListOnScreen() async throws {
+        let api = FakeMissions()
+        api.details["ms_1"] = MissionDetail(mission: mission("ms_1", num: 61), milestones: [], items: [], conversations: [])
+        let (sync, store, markers, states) = try make(api: api, listScreens: ListScreens(showing: false))
+        try store.upsertMissions([mission("ms_0", num: 60)])
+        await sync.start()
+        states.yield(.catchingUp)
+        try await waitUntil { await sync.isCatchingUpForTesting }
+        markers.yield(milestoneMarker())
+        try await waitUntil { await sync.hasDeferredChangesForTesting }
+        XCTAssertEqual(api.detailCalls, [])
+        states.yield(.running)
+        try await waitUntil { (try? store.mission(id: "ms_1")) != nil }
+        markers.yield(milestoneMarker())
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(api.detailCalls, ["ms_1"], "known by now, so the second change downloads nothing")
+        XCTAssertEqual(api.listCalls, 0)
+        await sync.stop()
+    }
+
+    func testADeviceWithNoMissionsReadsTheListAtOnce() async throws {
+        let api = FakeMissions()
+        api.list = [mission("ms_1", num: 61)]
+        let (sync, _, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        let first = await sync.refreshAtLaunch()
+        XCTAssertEqual(first, .succeeded)
+        let second = await sync.refreshAtLaunch()
+        XCTAssertEqual(second, .stopped)
+        XCTAssertEqual(api.listCalls, 1)
+    }
+
+    /// The badge adds up each mission's needs-you count, so an answered
+    /// item must lower it without the mission being downloaded.
+    func testAnItemChangeRecountsNeedsYouFromTheStoredItems() async throws {
+        let api = FakeMissions()
+        let (sync, store, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        let known = mission("ms_1", num: 61)
+        try store.upsertMissions([Mission(id: known.id, num: known.num, title: known.title, originConvoID: known.originConvoID,
+                                          createdAt: known.createdAt, updatedAt: known.updatedAt, needsYou: 3)])
+        func item(_ id: String, _ num: Int, _ awaiting: ItemAwaiting?, _ state: ItemState = .open) -> TrackerItem {
+            TrackerItem(id: id, num: num, kind: .question, state: state, awaiting: awaiting, title: id,
+                        originConvoID: "c1", missionID: "ms_1", missionNum: 61)
+        }
+        try store.upsertItems([item("it_1", 1, .user), item("it_2", 2, .agent), item("it_3", 3, .user, .closed)])
+        await sync.itemsChanged(inMission: "ms_1")
+        XCTAssertEqual(try store.mission(id: "ms_1")?.needsYou, 1)
+        XCTAssertEqual(api.detailCalls, [])
+        let changed = await sync.hasDeferredChangesForTesting
+        XCTAssertTrue(changed, "the list's other counts are read when it is next on screen")
+    }
+
+    /// Closed over items still waiting on the user: they stop counting on
+    /// the badge at once, live or from a catch-up, with nothing downloaded.
+    func testACloseReachesTheStoredMissionWithNoListOnScreen() async throws {
+        let api = FakeMissions()
+        let (sync, store, markers, states) = try make(api: api, listScreens: ListScreens(showing: false))
+        try store.upsertMissions([mission("ms_1", num: 61), mission("ms_2", num: 62)])
+        func closed(_ id: String, _ num: Int) -> (convoID: String, marker: MissionMarker) {
+            (convoID: "c1", marker: .mission(MissionMarkerEvent(missionID: id, num: num, action: .closed)))
+        }
+        await sync.start()
+        markers.yield(closed("ms_1", 61))
+        try await waitUntil { try store.mission(id: "ms_1")?.state == .closed }
+        states.yield(.catchingUp)
+        try await waitUntil { await sync.isCatchingUpForTesting }
+        markers.yield(closed("ms_2", 62))
+        try await waitUntil { try store.mission(id: "ms_2")?.state == .closed }
+        states.yield(.running)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        XCTAssertEqual(try store.mission(id: "ms_1")?.title, "M61")
+        XCTAssertEqual(api.detailCalls, [])
+        XCTAssertEqual(api.listCalls, 0)
+        await sync.stop()
+    }
+
+    /// An answer the journal gave before the close must not open it again.
+    func testACloseOutlastsTheReadsAlreadyOut() async throws {
+        let api = FakeMissions()
+        api.list = [mission("ms_1", num: 61)]
+        api.details["ms_1"] = MissionDetail(mission: mission("ms_1", num: 61), milestones: [], items: [], conversations: [])
+        let (sync, store, markers, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        try store.upsertMissions([mission("ms_1", num: 61)])
+        await sync.start()
+        api.blockNextList = true
+        api.blockNextDetail = true
+        let list = Task { await sync.refresh() }
+        let detail = Task { await sync.refreshMission(id: "ms_1") }
+        try await waitUntil { api.isListGated && api.isDetailGated }
+        markers.yield((convoID: "c1", marker: .mission(MissionMarkerEvent(missionID: "ms_1", num: 61, action: .closed))))
+        try await waitUntil { try store.mission(id: "ms_1")?.state == .closed }
+        api.releaseListGate()
+        _ = await list.value
+        XCTAssertEqual(try store.mission(id: "ms_1")?.state, .closed, "the older list leaves it closed")
+        api.releaseDetailGate()
+        _ = await detail.value
+        XCTAssertEqual(try store.mission(id: "ms_1")?.state, .closed, "and so does the older mission")
+        await sync.stop()
+    }
+
+    /// The same for a mission this device has never held: the older list
+    /// still brings it, closed.
+    func testAMissionThatClosesBeforeItIsStoredArrivesClosed() async throws {
+        let api = FakeMissions()
+        api.list = [mission("ms_1", num: 61), mission("ms_2", num: 63)]
+        let (sync, store, markers, states) = try make(api: api, listScreens: ListScreens(showing: false))
+        try store.upsertMissions([mission("ms_1", num: 61)])
+        await sync.start()
+        api.blockNextList = true
+        let list = Task { await sync.refresh() }
+        try await waitUntil { api.isListGated }
+        states.yield(.catchingUp)
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        markers.yield((convoID: "c1", marker: .mission(MissionMarkerEvent(missionID: "ms_2", num: 63, action: .closed))))
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        api.releaseListGate()
+        _ = await list.value
+        XCTAssertEqual(try store.mission(id: "ms_2")?.state, .closed)
+        XCTAssertEqual(try store.mission(id: "ms_1")?.state, .open)
+        await sync.stop()
+    }
+
+    /// A count the journal took before an item changed must not replace the
+    /// one taken from the stored items after it.
+    func testARecountOutlastsTheReadsAlreadyOut() async throws {
+        let api = FakeMissions()
+        let older = Mission(id: "ms_1", num: 61, title: "M61", originConvoID: "c1", needsYou: 1)
+        api.list = [older]
+        api.details["ms_1"] = MissionDetail(mission: older, milestones: [], items: [], conversations: [])
+        let (sync, store, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        try store.upsertMissions([older])
+        api.blockNextList = true
+        api.blockNextDetail = true
+        let list = Task { await sync.refresh() }
+        let detail = Task { await sync.refreshMission(id: "ms_1") }
+        try await waitUntil { api.isListGated && api.isDetailGated }
+        await sync.itemsChanged(inMission: "ms_1")
+        XCTAssertEqual(try store.mission(id: "ms_1")?.needsYou, 0)
+        api.releaseListGate()
+        _ = await list.value
+        XCTAssertEqual(try store.mission(id: "ms_1")?.needsYou, 0, "after the older list")
+        api.releaseDetailGate()
+        _ = await detail.value
+        XCTAssertEqual(try store.mission(id: "ms_1")?.needsYou, 0, "after the older mission")
+        await sync.refresh()
+        XCTAssertEqual(try store.mission(id: "ms_1")?.needsYou, 1, "a read that went out since is believed")
+    }
+
+    /// A mission read again after the recount is newer than both the recount
+    /// and the list that is still out.
+    func testAnOlderListLeavesTheCountOfAMissionReadSinceTheRecount() async throws {
+        let api = FakeMissions()
+        func counted(_ needsYou: Int) -> Mission {
+            Mission(id: "ms_1", num: 61, title: "M61", originConvoID: "c1", needsYou: needsYou)
+        }
+        api.list = [counted(1)]
+        api.details["ms_1"] = MissionDetail(mission: counted(2), milestones: [], items: [], conversations: [])
+        let (sync, store, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        try store.upsertMissions([counted(1)])
+        api.blockNextList = true
+        let list = Task { await sync.refresh() }
+        try await waitUntil { api.isListGated }
+        await sync.itemsChanged(inMission: "ms_1")
+        await sync.refreshMission(id: "ms_1")
+        XCTAssertEqual(try store.mission(id: "ms_1")?.needsYou, 2)
+        api.releaseListGate()
+        _ = await list.value
+        XCTAssertEqual(try store.mission(id: "ms_1")?.needsYou, 2)
+    }
+
+    func testANewMissionThatFailedToLoadIsTriedAgainOnTheNextConnect() async throws {
+        let api = FakeMissions()
+        api.details["ms_2"] = MissionDetail(mission: mission("ms_2", num: 63), milestones: [], items: [], conversations: [])
+        api.detailError = URLError(.timedOut)
+        let (sync, store, markers, states) = try make(api: api, listScreens: ListScreens(showing: false))
+        try store.upsertMissions([mission("ms_1", num: 61)])
+        await sync.start()
+        markers.yield((convoID: "c1", marker: .mission(MissionMarkerEvent(missionID: "ms_2", num: 63, action: .created))))
+        try await waitUntil { await sync.hasDeferredChangesForTesting }
+        XCTAssertEqual(api.detailCalls, ["ms_2"])
+        api.detailError = nil
+        states.yield(.running)
+        try await waitUntil { try store.mission(id: "ms_2") != nil }
+        XCTAssertEqual(api.detailCalls, ["ms_2", "ms_2"])
+        XCTAssertEqual(api.listCalls, 0)
+        await sync.stop()
+    }
+
+    func testAnItemChangeReadsTheMissionWhileAListIsOnScreen() async throws {
+        let api = FakeMissions()
+        let (sync, store, _, _) = try make(api: api)
+        try store.upsertMissions([mission("ms_1", num: 61)])
+        await sync.itemsChanged(inMission: "ms_1")
+        XCTAssertEqual(api.detailCalls, ["ms_1"])
+    }
+
+    // MARK: Pacing
 
     func testAQuietReconnectInsideTheIntervalReadsNothing() async throws {
         let api = FakeMissions()

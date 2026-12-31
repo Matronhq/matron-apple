@@ -73,12 +73,18 @@ public actor ProjectsSync {
     private var projectsDeferredUntilResume: Set<String> = []
     /// Paces the list re-read on reconnect and on return to the front.
     private let pacer: RefreshPacer
+    /// Whether anything on screen draws the list (as in `MissionsSync`).
+    private let listScreens: ListScreens
+    /// Projects asked for on their own because the store did not hold them.
+    private var unknownAsked: Set<String> = []
+    var hasDeferredChangesForTesting: Bool { listChanged }
     private var foregroundTask: Task<Void, Never>?
     /// Whether the socket is replaying what this device missed.
     private var catchingUp = false
     /// A mission event landed while the list was not being kept current
-    /// event by event (during a catch-up, or in the background): the next
-    /// re-read goes out whatever the pacer's interval.
+    /// event by event (during a catch-up, in the background, or with no
+    /// screen drawing the list): the next re-read goes out whatever the
+    /// pacer's interval.
     private var listChanged = false
     private var linksDeferredUntilResume: Set<String> = []
     /// Mission rows the journal returned from `setMissionProject` whose
@@ -90,9 +96,10 @@ public actor ProjectsSync {
     public init(api: any ProjectsProviding, store: JournalStore,
                 markers: @escaping @Sendable () -> AsyncStream<(convoID: String, marker: MissionMarker)>,
                 connectionStates: @escaping @Sendable () -> AsyncStream<SyncConnectionState>,
-                pacer: RefreshPacer = RefreshPacer()) {
+                pacer: RefreshPacer = RefreshPacer(), listScreens: ListScreens = ListScreens(showing: true)) {
         self.api = api; self.store = store; self.markers = markers; self.connectionStates = connectionStates
         self.pacer = pacer
+        self.listScreens = listScreens
     }
 
     // MARK: Support
@@ -216,9 +223,10 @@ public actor ProjectsSync {
         if watched[convoID, default: 0] > 0 {
             Task { await self.refreshConversationMissions(convoID: convoID) }
         }
-        // Replayed in a catch-up, or landed in the background: the one
-        // list re-read after it covers every such event.
-        if catchingUp || !pacer.isAppActive {
+        // Replayed in a catch-up, landed in the background, or nothing on
+        // screen draws the list: the one list re-read after it covers every
+        // such event.
+        if catchingUp || !pacer.isAppActive || !listScreens.isShowing {
             listChanged = true
             return
         }
@@ -237,10 +245,34 @@ public actor ProjectsSync {
         }
     }
 
+    private var isStoreEmpty: Bool { (try? store.hasProjects()) == false }
+
+    /// The session has started: reads the list only when a screen draws it
+    /// or this device holds no projects at all. A screen that comes up
+    /// later reads it itself (`refresh()`).
+    public func refreshAtLaunch() async -> ProjectsRefreshOutcome {
+        guard listScreens.isShowing || isStoreEmpty else { return .stopped }
+        return await refresh()
+    }
+
+    /// Fetches one project this device has not heard of, for a page that
+    /// names it: the list that would bring it is read only for the screens
+    /// that draw it. Asked until the journal answers, then not again.
+    public func loadProjectIfUnknown(id: String) async {
+        guard !stopped, isSupported, !unknownAsked.contains(id) else { return }
+        do { guard try store.project(id: id) == nil else { return } } catch { return }
+        unknownAsked.insert(id)
+        switch await refreshProject(id: id) {
+        case .loaded, .notFound: break
+        case .failed, .stopped: unknownAsked.remove(id)
+        }
+    }
+
     /// The list re-read on reconnect and on return to the front: paced,
-    /// unless a mission event landed meanwhile.
+    /// unless a mission event landed meanwhile, and only for a screen that
+    /// draws it.
     private func refreshListIfDue() async {
-        guard !stopped, pacer.take(changed: listChanged) else { return }
+        guard !stopped, listScreens.isShowing || isStoreEmpty, pacer.take(changed: listChanged) else { return }
         listChanged = false
         if case .failed = await refresh() {
             pacer.reset()
@@ -273,14 +305,21 @@ public actor ProjectsSync {
 
     private func refreshOnce() async -> ProjectsRefreshOutcome {
         protectedSinceListStart.removeAll()
+        // This read covers every change noted before it.
+        let changed = listChanged
+        listChanged = false
+        var covered = false
+        defer { if !covered { listChanged = listChanged || changed } }
         do {
             let decoded = try await api.listProjects()
             guard !stopped, !Task.isCancelled else { return .stopped }
             try store.replaceProjects(decoded.projects,
                                       keeping: protectedSinceListStart.union(decoded.droppedIDs))
+            covered = true
             setSupported(true)
             return .succeeded
         } catch JournalAPIError.notFound {
+            covered = true // there is no list to owe a read of
             setSupported(false)
             return .unsupported
         } catch where error.isDatabaseSuspension {
@@ -410,6 +449,9 @@ public actor ProjectsSync {
             let links = try await api.conversationMissions(convoID: convoID)
             guard !stopped, !Task.isCancelled else { return }
             try store.replaceConversationMissionLinks(convoID: convoID, links)
+            for id in Set(links.compactMap(\.mission.projectID)).sorted() {
+                Task { await self.loadProjectIfUnknown(id: id) }
+            }
         } catch JournalAPIError.notFound {
             // An old journal, or a conversation it doesn't know: the local
             // derivation in `missionsStream(convoID:)` stands.

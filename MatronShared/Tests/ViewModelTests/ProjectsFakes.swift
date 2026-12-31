@@ -101,6 +101,9 @@ final class FakeProjectsSync: ProjectsSyncing, @unchecked Sendable {
 
     init() { supported.send(true) }
     func refresh() async -> ProjectsRefreshOutcome { lock.withLock { _refreshCalls += 1 }; return .succeeded }
+    private var _unknownAsked: [String] = []
+    var unknownAsked: [String] { lock.withLock { _unknownAsked } }
+    func loadProjectIfUnknown(id: String) async { lock.withLock { _unknownAsked.append(id) } }
     func refreshProject(id: String) async -> ProjectRefreshOutcome {
         lock.withLock { _refreshedProjects.append(id) }
         return projectOutcomes[id] ?? .loaded(projectID: id)

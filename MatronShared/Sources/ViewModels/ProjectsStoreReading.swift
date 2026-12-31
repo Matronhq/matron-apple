@@ -22,6 +22,12 @@ extension JournalStore: ProjectsStoreReading {}
 /// The refresh/write surface, mirroring `MissionsSyncing`.
 public protocol ProjectsSyncing: Sendable {
     @discardableResult func refresh() async -> ProjectsRefreshOutcome
+    /// `refresh()`, only if the list is needed now: a screen draws it
+    /// (`ListScreens`), or this device holds no projects.
+    func refreshAtLaunch() async -> ProjectsRefreshOutcome
+    /// Fetches the one project a page names when this device has not heard
+    /// of it.
+    func loadProjectIfUnknown(id: String) async
     @discardableResult func refreshProject(id: String) async -> ProjectRefreshOutcome
     func beginWatching(convoID: String) async
     func endWatching(convoID: String) async
@@ -31,6 +37,12 @@ public protocol ProjectsSyncing: Sendable {
     @discardableResult func setMissionProject(missionID: String, project: String?) async throws -> Mission
     func supportedStream() async -> AsyncStream<Bool>
     func projectFeed(id: String, kind: ProjectFeedKind, before: String?, limit: Int?) async throws -> ProjectFeedSlice
+}
+
+public extension ProjectsSyncing {
+    /// Test doubles.
+    func refreshAtLaunch() async -> ProjectsRefreshOutcome { await refresh() }
+    func loadProjectIfUnknown(id: String) async {}
 }
 
 extension ProjectsSync: ProjectsSyncing {}

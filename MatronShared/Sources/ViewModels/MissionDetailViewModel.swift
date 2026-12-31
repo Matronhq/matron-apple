@@ -151,6 +151,11 @@ public final class MissionDetailViewModel {
             guard let s = self?.store.missionStream(id: id) else { return }
             for await v in s {
                 guard let self, !Task.isCancelled else { return }
+                // A project made since the list was last read is fetched on
+                // its own, so the page can name it.
+                if let projects = self.projects, let projectID = v?.projectID, projectID != self.mission?.projectID {
+                    Task { await projects.loadProjectIfUnknown(id: projectID) }
+                }
                 self.mission = v
                 self.refreshDerived()
             }

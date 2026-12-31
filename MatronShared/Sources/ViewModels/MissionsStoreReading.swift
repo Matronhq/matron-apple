@@ -172,9 +172,22 @@ public protocol MissionsSyncing: Sendable {
     /// The ids of missions whose changes reached this device only through a
     /// list read (`MissionsSync.deferredMissionsRead()`).
     func deferredMissionsRead() async -> AsyncStream<Set<String>>
+    /// Told when a screen that draws the whole list comes and goes: the
+    /// list is downloaded for those, not on every change.
+    var listScreens: ListScreens { get }
+    /// `refresh()`, only if the list is needed now: a screen draws it, or
+    /// this device holds no missions.
+    func refreshAtLaunch() async -> MissionsRefreshOutcome
+    /// Reads the list for a screen that has just come up, unless nothing
+    /// has changed since the last read.
+    func listAppeared() async
 }
 public extension MissionsSyncing {
     /// Nothing is ever deferred — test doubles.
     func deferredMissionsRead() async -> AsyncStream<Set<String>> { AsyncStream { $0.finish() } }
+    /// Nothing here downloads a list, so nobody asks — test doubles.
+    var listScreens: ListScreens { ListScreens() }
+    func refreshAtLaunch() async -> MissionsRefreshOutcome { await refresh() }
+    func listAppeared() async {}
 }
 extension MissionsSync: MissionsSyncing {}
