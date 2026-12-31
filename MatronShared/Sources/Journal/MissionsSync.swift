@@ -217,6 +217,10 @@ public actor MissionsSync {
     private func noteClosed(_ missionID: String) {
         do {
             try store.markMissionClosed(id: missionID)
+            // Reads already out may answer from before the close: the list
+            // leaves this row alone, and the mission is read once more.
+            protectedSinceListStart.insert(missionID)
+            if inFlightRefetches[missionID] != nil { refetchAgain.insert(missionID) }
         } catch where error.isDatabaseSuspension {
             missionsDeferredUntilResume.insert(missionID)
         } catch {

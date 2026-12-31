@@ -313,6 +313,30 @@ final class MissionsSyncTests: XCTestCase {
         await sync.stop()
     }
 
+    /// An answer the journal gave before the close must not open it again.
+    func testACloseOutlastsTheReadsAlreadyOut() async throws {
+        let api = FakeMissions()
+        api.list = [mission("ms_1", num: 61)]
+        api.details["ms_1"] = MissionDetail(mission: mission("ms_1", num: 61), milestones: [], items: [], conversations: [])
+        let (sync, store, markers, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        try store.upsertMissions([mission("ms_1", num: 61)])
+        await sync.start()
+        api.blockNextList = true
+        api.blockNextDetail = true
+        let list = Task { await sync.refresh() }
+        let detail = Task { await sync.refreshMission(id: "ms_1") }
+        try await waitUntil { api.isListGated && api.isDetailGated }
+        markers.yield((convoID: "c1", marker: .mission(MissionMarkerEvent(missionID: "ms_1", num: 61, action: .closed))))
+        try await waitUntil { try store.mission(id: "ms_1")?.state == .closed }
+        api.releaseListGate()
+        _ = await list.value
+        XCTAssertEqual(try store.mission(id: "ms_1")?.state, .closed, "the older list leaves it closed")
+        api.releaseDetailGate()
+        _ = await detail.value
+        XCTAssertEqual(api.detailCalls, ["ms_1", "ms_1"], "the mission is read again after the close")
+        await sync.stop()
+    }
+
     func testAnItemChangeReadsTheMissionWhileAListIsOnScreen() async throws {
         let api = FakeMissions()
         let (sync, store, _, _) = try make(api: api)
