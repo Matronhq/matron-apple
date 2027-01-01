@@ -137,7 +137,9 @@ extension JournalStore {
     /// `replaceMissions` (see `changedKeys`): reading every stored project
     /// on a cold page cache once held the writer for about 20 s. The write
     /// re-reads only the changed ones.
-    public func replaceProjects(_ projects: [Project], keeping protectedIDs: Set<String> = []) throws {
+    /// `watermark`: see `ListWatermark`; nil leaves the stored one.
+    public func replaceProjects(_ projects: [Project], keeping protectedIDs: Set<String> = [],
+                                watermark: Date? = nil) throws {
         let listed = projects.filter { !protectedIDs.contains($0.id) }
         let changed: Set<String> = try db.read { db in
             let stored = try ProjectRecord.fetchAll(db, keys: listed.map(\.id))
@@ -145,12 +147,28 @@ extension JournalStore {
             return Set(listed.filter { Self.record($0, over: byID[$0.id]) != byID[$0.id] }.map(\.id))
         }
         try metrics.measureWrite("replaceProjects", on: db) { db in
+            try ListWatermark.projects.move(to: watermark, db)
             for p in listed where changed.contains(p.id) {
                 try self.throwIfSuspended()
                 try Self.save(p, db)
             }
             let ids = Array(Set(projects.map(\.id)).union(protectedIDs))
             try ProjectRecord.filter(!ids.contains(Column("id"))).deleteAll(db)
+        }
+    }
+
+    /// As `mergeMissionChanges`, for projects.
+    public func mergeProjectChanges(_ projects: [Project], since: Date, keeping protectedIDs: Set<String> = [],
+                                    watermark: Date? = nil) throws -> Bool {
+        try metrics.measureWrite("mergeProjectChanges", on: db) { db in
+            try self.throwIfSuspended()
+            guard try ListWatermark.projects.value(db) == since else { return false }
+            for p in projects where !protectedIDs.contains(p.id) {
+                try self.throwIfSuspended()
+                try Self.save(p, db)
+            }
+            try ListWatermark.projects.move(to: watermark, db)
+            return true
         }
     }
 

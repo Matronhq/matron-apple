@@ -164,6 +164,10 @@ extension JournalStore: MissionsStoreReading {
 public protocol MissionsSyncing: Sendable {
     @discardableResult
     func refresh() async -> MissionsRefreshOutcome
+    /// Only the missions that changed since the last read of the list: for
+    /// a screen that names missions but draws no list of them.
+    @discardableResult
+    func refreshChanges() async -> MissionsRefreshOutcome
     @discardableResult
     func refreshMission(id: String) async -> MissionsRefreshOutcome
     @discardableResult
@@ -188,6 +192,7 @@ public extension MissionsSyncing {
     /// Nothing here downloads a list, so nobody asks — test doubles.
     var listScreens: ListScreens { ListScreens() }
     func refreshAtLaunch() async -> MissionsRefreshOutcome { await refresh() }
+    func refreshChanges() async -> MissionsRefreshOutcome { await refresh() }
     func listAppeared() async {}
 }
 extension MissionsSync: MissionsSyncing {}

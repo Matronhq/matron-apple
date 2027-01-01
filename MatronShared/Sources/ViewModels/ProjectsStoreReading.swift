@@ -22,6 +22,11 @@ extension JournalStore: ProjectsStoreReading {}
 /// The refresh/write surface, mirroring `MissionsSyncing`.
 public protocol ProjectsSyncing: Sendable {
     @discardableResult func refresh() async -> ProjectsRefreshOutcome
+    /// Only the projects that changed since the last read of the list: for
+    /// a screen that names projects but draws none of their counts.
+    @discardableResult func refreshChanges() async -> ProjectsRefreshOutcome
+    /// `refreshChanges()` for a menu, which is not worth the whole list.
+    func refreshForMenu() async
     /// `refresh()`, only if the list is needed now: a screen draws it
     /// (`ListScreens`), or this device holds no projects.
     func refreshAtLaunch() async -> ProjectsRefreshOutcome
@@ -43,6 +48,8 @@ public extension ProjectsSyncing {
     /// Test doubles.
     func refreshAtLaunch() async -> ProjectsRefreshOutcome { await refresh() }
     func loadProjectIfUnknown(id: String) async {}
+    func refreshChanges() async -> ProjectsRefreshOutcome { await refresh() }
+    func refreshForMenu() async {}
 }
 
 extension ProjectsSync: ProjectsSyncing {}

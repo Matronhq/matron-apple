@@ -447,20 +447,21 @@ public final class MissionsDashboardViewModel {
     }
 
     /// The project page shows session chips per mission: summaries + roster.
+    /// It reads its own project and missions. Of the others it only names
+    /// some in its menus, so it has what changed read, not the whole lists.
     /// Counted: pair every call with one `projectPageDidDisappear()`.
     public func projectPageDidAppear() {
         projectPagesShown += 1
-        reportListScreens()
         rebuildIfDirty()
         if isStarted { startSummariesIfNeeded() }
         startRosterLoopIfNeeded()
-        refreshProjectsInBackground()
-        readMissionsIfChanged()
+        let sync = sync, projects = projectsSupported == false ? nil : projects
+        Task { await sync.refreshChanges() }
+        Task { _ = await projects?.refreshChanges() }
     }
 
     public func projectPageDidDisappear() {
         projectPagesShown = max(0, projectPagesShown - 1)
-        reportListScreens()
         stopLiveFeedsIfUnwatched()
     }
 
@@ -469,10 +470,9 @@ public final class MissionsDashboardViewModel {
 
     /// Tells the syncs whether to keep the whole lists fresh.
     private func reportListScreens() {
-        let showing = pageVisible || projectPageVisible
-        guard showing != reportedListScreens else { return }
-        reportedListScreens = showing
-        if showing { sync.listScreens.appeared() } else { sync.listScreens.disappeared() }
+        guard pageVisible != reportedListScreens else { return }
+        reportedListScreens = pageVisible
+        if pageVisible { sync.listScreens.appeared() } else { sync.listScreens.disappeared() }
     }
 
     /// Preflight R4: project create, PATCH, status and close emit no
@@ -690,8 +690,12 @@ public final class MissionsDashboardViewModel {
     }
 
     private func refreshProjectsIfVisible() async {
-        guard pageVisible || projectPageVisible, projectsSupported != false, let projects, !Task.isCancelled else { return }
-        _ = await projects.refresh()
+        guard projectsSupported != false, let projects, !Task.isCancelled else { return }
+        if pageVisible {
+            _ = await projects.refresh()
+        } else if projectPageVisible {
+            _ = await projects.refreshChanges()
+        }
     }
 
     /// Spec §3.7: a failed fetch keeps the last good map and is not shown.

@@ -101,6 +101,13 @@ final class FakeProjectsSync: ProjectsSyncing, @unchecked Sendable {
 
     init() { supported.send(true) }
     func refresh() async -> ProjectsRefreshOutcome { lock.withLock { _refreshCalls += 1 }; return .succeeded }
+    private var _changeReads = 0
+    private var _menuReads = 0
+    /// Reads of only what changed, as against `refreshCalls`.
+    var changeReads: Int { lock.withLock { _changeReads } }
+    var menuReads: Int { lock.withLock { _menuReads } }
+    func refreshChanges() async -> ProjectsRefreshOutcome { lock.withLock { _changeReads += 1 }; return .succeeded }
+    func refreshForMenu() async { lock.withLock { _menuReads += 1 } }
     private var _unknownAsked: [String] = []
     var unknownAsked: [String] { lock.withLock { _unknownAsked } }
     func loadProjectIfUnknown(id: String) async { lock.withLock { _unknownAsked.append(id) } }
@@ -146,8 +153,16 @@ final class FakeProjectsSync: ProjectsSyncing, @unchecked Sendable {
 final class FakeMissionsSyncForProjects: MissionsSyncing, @unchecked Sendable {
     private let lock = NSLock()
     private var _refreshedMissions: [String] = []
+    private var _refreshes = 0
+    private var _changeReads = 0
+    /// The missions that changed elsewhere (`deferredMissionsRead()`).
+    let changed = Feed<Set<String>>()
     var refreshedMissions: [String] { lock.withLock { _refreshedMissions } }
-    func refresh() async -> MissionsRefreshOutcome { .succeeded }
+    var refreshes: Int { lock.withLock { _refreshes } }
+    var changeReads: Int { lock.withLock { _changeReads } }
+    func deferredMissionsRead() async -> AsyncStream<Set<String>> { changed.stream() }
+    func refresh() async -> MissionsRefreshOutcome { lock.withLock { _refreshes += 1 }; return .succeeded }
+    func refreshChanges() async -> MissionsRefreshOutcome { lock.withLock { _changeReads += 1 }; return .succeeded }
     func refreshMission(id: String) async -> MissionsRefreshOutcome {
         lock.withLock { _refreshedMissions.append(id) }; return .succeeded
     }

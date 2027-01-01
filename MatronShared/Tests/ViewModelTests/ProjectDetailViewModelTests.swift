@@ -43,6 +43,28 @@ final class ProjectDetailViewModelTests: XCTestCase {
         vm.stop()
     }
 
+    /// A change to one of its missions shows at once, not at the next
+    /// minute's read: the page fetches that mission, and no other project's.
+    func testAMissionOfThisProjectThatChangedElsewhereIsReadAgain() async {
+        let (vm, store, _, missions) = make()
+        vm.start()
+        store.project("pj_1").send(Project(id: "pj_1", num: 1, title: "Docs"))
+        store.missions("pj_1").send([
+            Mission(id: "ms_1", num: 10, title: "Open", originConvoID: "c1", projectID: "pj_1"),
+            Mission(id: "ms_2", num: 11, state: .closed, title: "Done", originConvoID: "c1", projectID: "pj_1"),
+        ])
+        await waitForProjects { vm.page?.missions.count == 1 && missions.changed.subscribers == 1 && !missions.refreshedMissions.isEmpty }
+        let before = missions.refreshedMissions.count
+        missions.changed.send(["ms_7", "ms_2"])
+        await waitForProjects { missions.refreshedMissions.count > before }
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(Array(missions.refreshedMissions.dropFirst(before)), ["ms_2"])
+        vm.stop()
+        missions.changed.send(["ms_1"])
+        try? await Task.sleep(for: .milliseconds(50))
+        XCTAssertEqual(missions.refreshedMissions.count, before + 1, "not once the page has gone")
+    }
+
     /// Preflight R5: a closed project offers no merge targets and no missions
     /// to add, but its missions can still move out into an open project.
     func testAClosedProjectOffersNoWrites() async {

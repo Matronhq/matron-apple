@@ -35,9 +35,15 @@ public actor ProjectsSync {
     private var markerTask: Task<Void, Never>?
     private var stateTask: Task<Void, Never>?
     private var inFlightRefresh: Task<ProjectsRefreshOutcome, Never>?
-    /// Set when a refresh is requested while one runs: the running pass
-    /// repeats ONCE, however many requests arrived (the marker flood rule).
-    private var refreshAgain = false
+    enum ListRead { case changes, whole }
+    /// The read asked for while one runs: the running pass repeats ONCE,
+    /// however many requests arrived (the marker flood rule). The whole
+    /// list covers the changes, so it wins.
+    private var nextRead: ListRead?
+    var queuedReadForTesting: ListRead? { nextRead }
+    /// Whether the journal sends only what changed when asked for that: an
+    /// older one sends every project. Nil until it has answered.
+    private var sendsChanges: Bool?
     /// Ids a detail fetch wrote since the current list GET
     /// started — kept by `replaceProjects` (same race as `MissionsSync` H1).
     private var protectedSinceListStart: Set<String> = []
@@ -196,7 +202,7 @@ public actor ProjectsSync {
                 Self.logger.warning("deferred mission rows failed: \(error.localizedDescription, privacy: .public)")
             }
         }
-        if list { _ = await refresh() }
+        if list { await refreshForScreens() }
         for id in ids.sorted() { _ = await refreshProject(id: id) }
         for convoID in convos.sorted() { await refreshConversationMissions(convoID: convoID) }
     }
@@ -230,7 +236,7 @@ public actor ProjectsSync {
             listChanged = true
             return
         }
-        if inFlightRefresh != nil { refreshAgain = true } else { Task { await self.refresh() } }
+        if inFlightRefresh != nil { nextRead = .whole } else { Task { await self.refresh() } }
     }
 
     private func noteState(_ state: SyncConnectionState) async {
@@ -282,19 +288,43 @@ public actor ProjectsSync {
 
     // MARK: List
 
+    /// Reads every project, for a screen that draws them all with their
+    /// counts.
     @discardableResult
-    public func refresh() async -> ProjectsRefreshOutcome {
+    public func refresh() async -> ProjectsRefreshOutcome { await read(.whole) }
+
+    /// Reads the projects changed since the last read of the list, or every
+    /// project the first time. It leaves the other projects' counts as they
+    /// were (a count moves with items and sessions, which change no
+    /// project), so it does for a screen that only names projects.
+    @discardableResult
+    public func refreshChanges() async -> ProjectsRefreshOutcome { await read(.changes) }
+
+    /// `refreshChanges()` for a page that only offers projects in a menu:
+    /// not when that would download every project.
+    public func refreshForMenu() async {
+        guard isSupported, sendsChanges != false, (try? store.listWatermark(.projects)) ?? nil != nil else { return }
+        await refreshChanges()
+    }
+
+    /// The whole list for a screen that draws the counts, else what changed:
+    /// after a write made here, or one the suspended databases refused.
+    private func refreshForScreens() async {
+        _ = await read(listScreens.isShowing ? .whole : .changes)
+    }
+
+    private func read(_ kind: ListRead) async -> ProjectsRefreshOutcome {
         guard !stopped else { return .stopped }
         if let running = inFlightRefresh {
-            refreshAgain = true
+            if nextRead != .whole { nextRead = kind }
             return await running.value
         }
         var run: Task<ProjectsRefreshOutcome, Never>!
         run = Task { [self] in
-            var outcome = await refreshOnce()
-            while refreshAgain, !stopped {
-                refreshAgain = false
-                outcome = await refreshOnce()
+            var outcome = await readOnce(kind)
+            while let next = nextRead, !stopped {
+                nextRead = nil
+                outcome = await readOnce(next)
             }
             if inFlightRefresh == run { inFlightRefresh = nil }
             return outcome
@@ -303,19 +333,37 @@ public actor ProjectsSync {
         return await run.value
     }
 
-    private func refreshOnce() async -> ProjectsRefreshOutcome {
+    private func readOnce(_ kind: ListRead) async -> ProjectsRefreshOutcome {
+        guard kind == .changes else { return await readOnce(since: nil) }
+        do {
+            return await readOnce(since: try store.listWatermark(.projects))
+        } catch {
+            return .failed(MissionsRefreshFailure(error))
+        }
+    }
+
+    /// `since` nil: the whole list.
+    private func readOnce(since: Date?) async -> ProjectsRefreshOutcome {
         protectedSinceListStart.removeAll()
-        // This read covers every change noted before it.
+        // Only the whole list covers every change noted before it.
         let changed = listChanged
-        listChanged = false
-        var covered = false
+        if since == nil { listChanged = false }
+        var covered = since != nil
         defer { if !covered { listChanged = listChanged || changed } }
         do {
-            let decoded = try await api.listProjects()
+            // A second of overlap, as for the items.
+            let decoded = try await api.listProjects(since: since?.addingTimeInterval(-1))
             guard !stopped, !Task.isCancelled else { return .stopped }
-            try store.replaceProjects(decoded.projects,
-                                      keeping: protectedSinceListStart.union(decoded.droppedIDs))
-            covered = true
+            let keeping = protectedSinceListStart.union(decoded.droppedIDs)
+            let watermark = ListWatermark.reached(by: decoded.projects.map(\.updatedAt), dropped: decoded.droppedIDs)
+            if since != nil { sendsChanges = decoded.isPartial }
+            if let since, decoded.isPartial {
+                guard try store.mergeProjectChanges(decoded.projects, since: since, keeping: keeping, watermark: watermark)
+                else { return await readOnce(since: nil) }
+            } else {
+                try store.replaceProjects(decoded.projects, keeping: keeping, watermark: watermark)
+                covered = true
+            }
             setSupported(true)
             return .succeeded
         } catch JournalAPIError.notFound {
@@ -467,7 +515,7 @@ public actor ProjectsSync {
     public func mergeProject(id: String, into: String) async throws {
         try await api.mergeProject(id: id, into: into)
         guard !stopped else { return }
-        _ = await refresh()
+        await refreshForScreens()
         _ = await refreshProject(id: into)
     }
 
@@ -476,7 +524,7 @@ public actor ProjectsSync {
     public func renameProject(id: String, title: String) async throws {
         try await api.renameProject(id: id, title: title)
         guard !stopped else { return }
-        _ = await refresh()
+        await refreshForScreens()
         _ = await refreshProject(id: id)
     }
 
@@ -490,7 +538,7 @@ public actor ProjectsSync {
             // Nothing to write; fall through to the reads.
         }
         guard !stopped else { return }
-        _ = await refresh()
+        await refreshForScreens()
         _ = await refreshProject(id: id)
     }
 
@@ -503,7 +551,7 @@ public actor ProjectsSync {
             missionRowsDeferredUntilResume[mission.id] = mission
             listDeferredUntilResume = true
         }) else { return mission }
-        Task { await self.refresh() }
+        Task { await self.refreshForScreens() }
         return mission
     }
 }

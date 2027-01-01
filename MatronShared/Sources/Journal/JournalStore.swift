@@ -1073,9 +1073,9 @@ public final class JournalStore: @unchecked Sendable {
         // Mission-named conversations (journal PR 136): a mission's
         // optional short `name` and a mission conversation row's
         // `auto_title`, the bridge's own title. Additive and nullable, no
-        // backfill and no watermark to clear: `GET /missions` is a full
-        // refresh on every connect and a mission page's detail GET refills
-        // its rows. Named, not numbered, like `event_convo_type`.
+        // backfill and no watermark to clear: the mission list had none yet
+        // (`ListWatermark`), and a mission page's detail GET refills its
+        // rows. Named, not numbered, like `event_convo_type`.
         migrator.registerMigration("mission_names") { db in
             try Self.addColumnIfMissing(db, table: "mission", column: "name", .text)
             try Self.addColumnIfMissing(db, table: "mission_conversation", column: "auto_title", .text)

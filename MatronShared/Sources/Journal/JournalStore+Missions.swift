@@ -289,11 +289,14 @@ extension JournalStore {
     /// name them.
     ///
     /// `closed` and `recounting`: as `upsertMissions`.
+    /// `watermark`: see `ListWatermark`; nil leaves the stored one.
     public func replaceMissions(_ missions: [Mission], keeping protectedIDs: Set<String> = [],
-                                closed: Set<String> = [], recounting: Set<String> = []) throws {
+                                closed: Set<String> = [], recounting: Set<String> = [],
+                                watermark: Date? = nil) throws {
         let records = missions.filter { !protectedIDs.contains($0.id) }.map(MissionRecord.init)
         let changed = try Self.changedKeys(records, in: db, key: \.id)
         try metrics.measureWrite("replaceMissions", on: db) { db in
+            try ListWatermark.missions.move(to: watermark, db)
             let ids = Set(missions.map(\.id)).union(protectedIDs)
             // Fix round 3, N3: `protectedIDs` keeps a protected id from
             // being DELETED, but a stale list row for it was still
@@ -319,6 +322,29 @@ extension JournalStore {
             try ItemRecord.filter(staleIDs.contains(Column("mission_id")))
                 .updateAll(db, Column("mission_id").set(to: nil as String?), Column("mission_num").set(to: nil as Int?))
         }
+    }
+
+    /// Stores the missions that changed since `since`, which is the stored
+    /// watermark they were asked with. They complete a list that was whole
+    /// then, so they land only while it is still the watermark: after a
+    /// wipe, on their own, they would pass for every mission there is.
+    /// Returns whether they did. The rest: as `replaceMissions`.
+    public func mergeMissionChanges(_ missions: [Mission], since: Date, keeping protectedIDs: Set<String> = [],
+                                    closed: Set<String> = [], recounting: Set<String> = [],
+                                    watermark: Date? = nil) throws -> Bool {
+        let records = missions.filter { !protectedIDs.contains($0.id) }.map(MissionRecord.init)
+        return try metrics.measureWrite("mergeMissionChanges", on: db) { db in
+            try self.throwIfSuspended()
+            guard try ListWatermark.missions.value(db) == since else { return false }
+            try Self.saveChanged(records, db: db, key: \.id, checkSuspended: self.throwIfSuspended)
+            try Self.applyKnown(closed: closed, recounting: recounting.subtracting(protectedIDs), db: db)
+            try ListWatermark.missions.move(to: watermark, db)
+            return true
+        }
+    }
+
+    public func listWatermark(_ list: ListWatermark) throws -> Date? {
+        try db.read { try list.value($0) }
     }
 
     /// Whether this device holds any mission at all.
@@ -695,5 +721,39 @@ extension JournalStore {
     /// needs an instance hop mid-transaction.
     static func wipeMissionTables(_ db: Database) throws {
         try db.execute(sql: "DELETE FROM mission; DELETE FROM milestone; DELETE FROM mission_conversation; DELETE FROM project;")
+        for list in ListWatermark.allCases { try list.clear(db) }
+    }
+}
+
+/// How far the whole mission and project lists have been read: the newest
+/// `updated_at` such a read brought, or a read of the changes since. What
+/// changed after it is all the next read has to ask for. Rows a detail fetch
+/// stored don't count, as they say nothing about the others.
+///
+/// Kept in `meta`, so a wipe clears it. A migration that adds a column the
+/// stored rows need filled must clear it too, as for the item watermarks:
+/// unchanged rows are never sent again.
+public enum ListWatermark: String, CaseIterable, Sendable {
+    case missions = "missions_watermark"
+    case projects = "projects_watermark"
+
+    /// The watermark an answer reaches: nil when this build could not read
+    /// some row of it, which would otherwise never be sent again.
+    static func reached(by updated: [Date], dropped: [String]) -> Date? { dropped.isEmpty ? updated.max() : nil }
+
+    func value(_ db: Database) throws -> Date? {
+        try Int64.fetchOne(db, sql: "SELECT value FROM meta WHERE key = ?", arguments: [rawValue])
+            .map { Date(timeIntervalSince1970: Double($0) / 1000) }
+    }
+
+    /// Back as well as on: a journal restored from an earlier copy of itself
+    /// changes rows at times already read past.
+    func move(to date: Date?, _ db: Database) throws {
+        guard let date else { return }
+        try JournalStore.setMeta(db, key: rawValue, value: String(Int64((date.timeIntervalSince1970 * 1000).rounded())))
+    }
+
+    func clear(_ db: Database) throws {
+        try db.execute(sql: "DELETE FROM meta WHERE key = ?", arguments: [rawValue])
     }
 }

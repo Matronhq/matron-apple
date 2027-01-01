@@ -224,6 +224,9 @@ public final class MissionDetailViewModel {
             })
         }
         if let projects {
+            // For "Move to project…": nothing else brings a project made on
+            // another device.
+            tasks.append(Task { await projects.refreshForMenu() })
             tasks.append(Task { [weak self] in
                 let stream = await projects.supportedStream()
                 for await supported in stream {

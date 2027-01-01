@@ -41,7 +41,9 @@ final class MissionsDashboardProjectsTests: XCTestCase {
         await waitForProjects { projects.refreshCalls >= 1 }
         let before = projects.refreshCalls
         vm.projectPageDidAppear()
-        await waitForProjects { projects.refreshCalls > before }
+        await waitForProjects { projects.changeReads == 1 }
+        XCTAssertEqual(projects.changeReads, 1, "a project page needs only what changed")
+        XCTAssertEqual(projects.refreshCalls, before)
         vm.projectPageDidDisappear()
         vm.pageDidDisappear()
     }
@@ -56,9 +58,9 @@ final class MissionsDashboardProjectsTests: XCTestCase {
         XCTAssertEqual(projects.refreshCalls, 1)
         vm.pageDidDisappear()
         vm.projectPageDidAppear()
-        await waitForProjects { projects.refreshCalls >= 2 }
+        await waitForProjects { projects.changeReads >= 1 }
         try? await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(projects.refreshCalls, 2)
+        XCTAssertEqual([projects.refreshCalls, projects.changeReads], [1, 1])
         vm.projectPageDidDisappear()
     }
 
@@ -75,6 +77,7 @@ final class MissionsDashboardProjectsTests: XCTestCase {
         vm.projectPageDidAppear()
         try? await Task.sleep(for: .milliseconds(100))
         XCTAssertEqual(projects.refreshCalls, settled)
+        XCTAssertEqual(projects.changeReads, 0)
         vm.projectPageDidDisappear()
         vm.pageDidDisappear()
         vm.stop()
@@ -91,12 +94,16 @@ final class MissionsDashboardProjectsTests: XCTestCase {
             roster: { RosterSnapshot() }, send: { _, _ in }, rosterInterval: .milliseconds(20),
             projects: projects)
         vm.projectPageDidAppear()
+        await waitForProjects { projects.changeReads >= 4 }
+        XCTAssertEqual(projects.refreshCalls, 0, "a project page's ticks read only what changed")
+        vm.pageDidAppear()
         await waitForProjects { projects.refreshCalls >= 4 }
+        vm.pageDidDisappear()
         vm.projectPageDidDisappear()
         try? await Task.sleep(for: .milliseconds(60))
-        let settled = projects.refreshCalls
+        let settled = [projects.refreshCalls, projects.changeReads]
         try? await Task.sleep(for: .milliseconds(100))
-        XCTAssertEqual(projects.refreshCalls, settled, "no tick once the page is gone")
+        XCTAssertEqual([projects.refreshCalls, projects.changeReads], settled, "no tick once the page is gone")
     }
 
     /// A mission page keeps the roster loop alive but shows no project, so

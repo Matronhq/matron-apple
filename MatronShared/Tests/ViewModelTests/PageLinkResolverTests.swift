@@ -93,4 +93,59 @@ final class PageLinkResolverTests: XCTestCase {
     func test_anOpenResolutionHasNothingToSay() {
         XCTAssertNil(PageLinkResolver.Resolution.open(.mission(id: "ms_1")).alertMessage(for: .mission(61)))
     }
+
+    /// The real wiring: a link to a page made on another device reads what
+    /// changed since the last list, not every mission or project there is.
+    func test_miss_readsOnlyWhatChanged() async throws {
+        let store = try JournalStore(databaseURL: nil, ownSender: "user:alice")
+        let api = ListsAPI()
+        let missions = MissionsSync(api: api, store: store, markers: { AsyncStream { $0.finish() } },
+                                    connectionStates: { AsyncStream { $0.finish() } }, listScreens: ListScreens())
+        let projects = ProjectsSync(api: api, store: store, markers: { AsyncStream { $0.finish() } },
+                                    connectionStates: { AsyncStream { $0.finish() } }, listScreens: ListScreens())
+        api.missions = [Mission(id: "ms_1", num: 61, title: "M", originConvoID: "c1", updatedAt: Date(timeIntervalSince1970: 100))]
+        api.projects = [Project(id: "pj_1", num: 12, title: "P", updatedAt: Date(timeIntervalSince1970: 100))]
+        await missions.refresh()
+        await projects.refresh()
+        api.missions.append(Mission(id: "ms_2", num: 62, title: "M", originConvoID: "c1", updatedAt: Date(timeIntervalSince1970: 200)))
+        api.projects.append(Project(id: "pj_2", num: 13, title: "P", updatedAt: Date(timeIntervalSince1970: 200)))
+
+        let resolver = PageLinkResolver(store: store, missions: missions, projects: projects)
+        guard case .open(.mission(id: "ms_2")) = await resolver.resolve(.mission(62)),
+              case .open(.project(id: "pj_2")) = await resolver.resolve(.project(13))
+        else { return XCTFail("expected both to open") }
+        XCTAssertEqual(api.asked, ["missions", "projects", "missions since 99", "projects since 99"])
+    }
+}
+
+/// A journal's two lists, and what they were asked for.
+private final class ListsAPI: MissionsProviding, ProjectsProviding, @unchecked Sendable {
+    var missions: [Mission] = []
+    var projects: [Project] = []
+    private(set) var asked: [String] = []
+
+    private func note(_ list: String, _ since: Date?) {
+        asked.append(since.map { "\(list) since \(Int($0.timeIntervalSince1970))" } ?? list)
+    }
+    func listMissions(_ query: MissionsListQuery) async throws -> MissionsListDecode {
+        note("missions", query.since)
+        return MissionsListDecode(missions: missions.filter { $0.updatedAt >= query.since ?? .distantPast }, droppedIDs: [])
+    }
+    func listProjects(since: Date?) async throws -> ProjectsListDecode {
+        note("projects", since)
+        return ProjectsListDecode(projects: projects.filter { $0.updatedAt >= since ?? .distantPast }, droppedIDs: [],
+                                  isPartial: since != nil)
+    }
+    func mission(id: String) async throws -> MissionDetail { throw JournalAPIError.notFound }
+    func milestones(convoID: String) async throws -> [Milestone] { [] }
+    func closeMission(id: String, summary: String) async throws -> Mission { throw JournalAPIError.notFound }
+    func project(id: String) async throws -> ProjectDetail { throw JournalAPIError.notFound }
+    func mergeProject(id: String, into: String) async throws {}
+    func renameProject(id: String, title: String) async throws {}
+    func closeProject(id: String, summary: String) async throws {}
+    func setMissionProject(missionID: String, project: String?) async throws -> Mission { throw JournalAPIError.notFound }
+    func conversationMissions(convoID: String) async throws -> [ConversationMissionLink] { [] }
+    func projectFeed(id: String, kind: ProjectFeedKind, before: String?, limit: Int?) async throws -> ProjectFeedSlice {
+        throw JournalAPIError.notFound
+    }
 }

@@ -28,6 +28,16 @@ final class MissionDetailProjectsTests: XCTestCase {
         vm.stop()
     }
 
+    /// "Move to project…" offers a project made on another device.
+    func testOpeningAMissionReadsTheProjectsThatChangedForItsMenu() async {
+        let (vm, _, _, projects) = make()
+        vm.start()
+        await waitForProjects { projects.menuReads == 1 }
+        XCTAssertEqual(projects.menuReads, 1)
+        XCTAssertEqual([projects.refreshCalls, projects.changeReads], [0, 0])
+        vm.stop()
+    }
+
     func testProjectAndMoveTargetsFollowTheStreams() async {
         let (vm, store, projectsStore, _) = make()
         vm.start()
