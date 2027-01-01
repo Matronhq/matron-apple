@@ -2216,18 +2216,22 @@ public actor JournalSyncEngine {
     /// conversations that changed since the list stored here, or all of them
     /// when there is none or the journal can't tell.
     ///
-    /// Two can run at once. Changes land only on the list they were asked
-    /// for, so the one that lands second asks again from the list the first
-    /// stored.
+    /// Two can run at once, and which answer is newer can't be told from
+    /// them. So the one that comes back second is dropped, and asks again
+    /// from the list the first stored.
     public func refreshSummaries() async {
         var tries = 0
         while tries < 3, await !fetchSummaries() { tries += 1 }
     }
 
-    /// One fetch for `refreshSummaries`. False when its changes were to a
-    /// list that is no longer the stored one.
+    /// How many lists `refreshSummaries` has stored.
+    private var summariesStored = 0
+
+    /// One fetch for `refreshSummaries`. False when another one's list was
+    /// stored while this one was out.
     private func fetchSummaries() async -> Bool {
         let epoch = storeEpoch
+        let storedBefore = summariesStored
         let invalidations = summaryInvalidations
         let since = store.listVersion ?? ""
         guard let snapshot = try? await api.snapshot(since: since) else { return true }
@@ -2236,12 +2240,17 @@ public actor JournalSyncEngine {
         // fetch started after it may already have written newer ones: this
         // answer is dropped, and the list's next appearance fetches again.
         guard invalidations == summaryInvalidations else { return true }
+        // (A journal that gives no version would only send it all again.)
+        if snapshot.listVersion != nil, storedBefore != summariesStored { return false }
         let stored = try? store.refreshSummaries(snapshot.conversations, adoptUnread: syncScope == .forYou,
                                                  listVersion: snapshot.listVersion,
                                                  changesSince: snapshot.isPartial ? since : nil)
         // A write that failed (the databases are suspended) leaves the list
         // due, so its next appearance asks again.
-        if stored == true { lastSummaryRefresh = .now }
+        if stored == true {
+            lastSummaryRefresh = .now
+            summariesStored += 1
+        }
         try? store.replaceAgents(snapshot.agents)
         return stored != false
     }

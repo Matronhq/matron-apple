@@ -180,29 +180,33 @@ final class ChatListChangesTests: XCTestCase {
         XCTAssertEqual(store.listVersion, "Cd01.1")
     }
 
-    /// Two refreshes ask from the same list. The older answer lands first,
-    /// so the newer one no longer fits the stored list and is asked for
-    /// again from there.
+    /// Two refreshes ask from the same list. The one that comes back second
+    /// may be the older or the newer, and may be a whole list (the journal
+    /// restarted in between), so it is asked for again from the stored one.
     func testARefreshOvertakenByAnotherAsksAgain() async throws {
-        HeldURLProtocol.reset()
-        let store = try seededStore()
-        let engine = makeEngine(store, HeldURLProtocol.self)
-        func answer(_ i: Int, _ title: String, _ version: String) async throws {
-            try await HeldURLProtocol.waitFor(i + 1)
-            HeldURLProtocol.answer(i, #"{"conversations":[{"id":"c2","title":"\#(title)","last_seq":4,"unread_count":0}],"agents":[],"seq":4,"list_version":"\#(version)","partial":true}"#)
+        for (version, partial) in [("L.3", true), ("M.1", false)] {
+            HeldURLProtocol.reset()
+            let store = try seededStore()
+            let engine = makeEngine(store, HeldURLProtocol.self)
+            func answer(_ i: Int, _ title: String, _ version: String, partial: Bool) {
+                HeldURLProtocol.answer(i, #"{"conversations":[{"id":"c2","title":"\#(title)","last_seq":4,"unread_count":0}],"agents":[],"seq":4,"list_version":"\#(version)","partial":\#(partial)}"#)
+            }
+            let first = Task { await engine.refreshSummaries() }
+            try await HeldURLProtocol.waitFor(1)
+            let second = Task { await engine.refreshSummaries() }
+            try await HeldURLProtocol.waitFor(2)
+            answer(0, "first", "L.2", partial: true)
+            await first.value
+            answer(1, "second", version, partial: partial)
+            try await HeldURLProtocol.waitFor(3)
+            XCTAssertEqual(try store.conversation(id: "c2")?.title, "first")
+            XCTAssertEqual(store.listVersion, "L.2")
+            answer(2, "latest", "L.4", partial: true)
+            await second.value
+            XCTAssertEqual(HeldURLProtocol.queries, ["since=L.1", "since=L.1", "since=L.2"])
+            XCTAssertEqual(try store.conversation(id: "c2")?.title, "latest")
+            XCTAssertEqual(store.listVersion, "L.4")
         }
-        let first = Task { await engine.refreshSummaries() }
-        try await HeldURLProtocol.waitFor(1)
-        let second = Task { await engine.refreshSummaries() }
-        try await HeldURLProtocol.waitFor(2)
-        try await answer(0, "older", "L.2")
-        await first.value
-        try await answer(1, "newer", "L.3")
-        try await answer(2, "newer", "L.3")
-        await second.value
-        XCTAssertEqual(HeldURLProtocol.queries, ["since=L.1", "since=L.1", "since=L.2"])
-        XCTAssertEqual(try store.conversation(id: "c2")?.title, "newer")
-        XCTAssertEqual(store.listVersion, "L.3")
     }
 
     /// A journal that predates `since` ignores it and gives no version.
