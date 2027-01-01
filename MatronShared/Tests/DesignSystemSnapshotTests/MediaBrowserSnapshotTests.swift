@@ -7,7 +7,9 @@ import SwiftUI
 /// nil (placeholder rendering) so the grid is deterministic — image bytes
 /// never enter a snapshot.
 final class MediaBrowserSnapshotTests: XCTestCase {
-    private let date = Date(timeIntervalSince1970: 1_755_000_000)
+    /// One year before today: the links tab shows it as "last year", so a
+    /// fixed date changes the picture each New Year.
+    private let date = Calendar.current.date(byAdding: .year, value: -1, to: Date())!
 
     private var mediaCells: [MediaBrowserView.MediaCell] {
         [
