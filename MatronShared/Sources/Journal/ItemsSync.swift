@@ -1027,9 +1027,12 @@ public actor ItemsSync {
     /// heard of, or a read of it failed: for a background wake, which then
     /// fetches the threads of the items that changed. Reads the list only if
     /// something changed that no read has covered. That is the end of the
-    /// catch-up's job, but it may not have got to it yet, and a socket that
-    /// stayed up has no catch-up to end.
-    public func readChangesHeard() async {
+    /// catch-up's job, but it may not have got to it yet.
+    ///
+    /// `askAnyway` reads it once whatever was heard: on a socket that stayed
+    /// up no catch-up says when everything has arrived, so the change a push
+    /// was about may still be on its way here.
+    public func readChangesHeard(askAnyway: Bool = false) async {
         while !stopped, !Task.isCancelled {
             if let running = inFlightRefreshes[.all] {
                 _ = await running.value
@@ -1037,7 +1040,7 @@ public actor ItemsSync {
                 // About to start its list read.
                 await Task.yield()
             } else {
-                if listChanged { await readDeferredChanges() }
+                if askAnyway || listChanged { await readDeferredChanges() }
                 return
             }
         }

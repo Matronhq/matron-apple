@@ -106,9 +106,11 @@ enum BackgroundCatchUp {
         }
         // While the databases are still open: once the wake is reported
         // done they are suspended, and a reply fetched then is lost. Not
-        // after a catch-up that did not finish: the list is as it was.
+        // after a catch-up that did not finish: the list is as it was. A
+        // socket that stayed up had no catch-up to wait for, so the change
+        // behind this wake may not be here yet: ask for the list.
         if await engine.isConnectedAndCaughtUp {
-            await dependencies.loadForYouThreads(for: restored, atMost: threadCap)
+            await dependencies.loadForYouThreads(for: restored, askAnyway: alreadyCaughtUp, atMost: threadCap)
         }
         var queuedAfter = await queued.snapshot()
         while queuedAfter.pending, !Task.isCancelled, ContinuousClock.now - settleStarted < (drainWait ?? settle) {
