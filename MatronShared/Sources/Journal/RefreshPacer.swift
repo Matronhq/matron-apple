@@ -50,10 +50,10 @@ public final class AppActivity: @unchecked Sendable {
 /// When a store re-reads a list from the journal that it otherwise keeps
 /// current from live events: on each reconnect and each return to the
 /// front, but at most once per `interval`, and never while the app is in
-/// the background (a silent push's wake catches up the journal, nothing
-/// more). A phone reconnects every time it is opened or woken, so without
-/// this every store sends its request a hundred times a day for answers
-/// that rarely change.
+/// the background (a silent push's wake catches up the journal and the
+/// For you threads that changed, nothing more). A phone reconnects every
+/// time it is opened or woken, so without this every store sends its
+/// request a hundred times a day for answers that rarely change.
 ///
 /// `@unchecked`: the state sits behind the lock.
 public final class RefreshPacer: @unchecked Sendable {

@@ -993,11 +993,29 @@ public actor ItemsSync {
     }
 
     /// `refreshItem`, then whether the item and its thread are now stored
-    /// from the journal: false when the fetch failed. The background
-    /// preview prefetch uses it to try an item again later.
+    /// from the journal: false when the fetch failed.
     public func refreshItemSucceeded(id: String) async -> Bool {
         await refreshItem(id: id)
         return !failedRefetches.contains(id)
+    }
+
+    /// Brings an item's thread here before it is opened
+    /// (`ItemPreviewPrefetcher`); false when the fetch failed, to be tried
+    /// again later. A read of it already running is enough: its marker, or
+    /// the page that opened it, asked for the same replies.
+    public func loadThread(id: String) async -> Bool {
+        if let running = inFlightRefetches[id] {
+            await running.value
+        } else {
+            await refreshItem(id: id)
+        }
+        return !failedRefetches.contains(id)
+    }
+
+    /// Returns once a list read in progress has landed; at once when there
+    /// is none.
+    public func listReadInFlight() async {
+        if let running = inFlightRefreshes[.all] { _ = await running.value }
     }
 
     private func refreshItemOnce(id: String) async {

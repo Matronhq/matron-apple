@@ -937,6 +937,51 @@ class ItemsSyncTests: XCTestCase {
         XCTAssertEqual(try store.comments(itemID: "it_1").map(\.id), ["ic_1"])
     }
 
+    /// Loading a thread ahead of time joins a read of it that is already
+    /// running, and does not ask for it twice.
+    func testLoadThreadJoinsARunningReadAndSaysWhetherItArrived() async throws {
+        let api = FakeItems()
+        api.detail["it_1"] = (item("it_1", num: 1, updated: 5), [TrackerComment(id: "ic_1", itemID: "it_1", author: .user, body: "x")])
+        let (sync, store, _, _) = try make(api: api)
+        await sync.start()
+        api.blockNextItem = true
+        let first = Task { await sync.refreshItem(id: "it_1") }
+        try await waitUntil { api.isItemGated }
+        let returned = Atomic(false)
+        let ahead = Task { let arrived = await sync.loadThread(id: "it_1"); returned.set(true); return arrived }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(returned.get(), "it waits for the read that is running")
+        api.releaseItemGate()
+        await first.value
+        let arrived = await ahead.value
+        XCTAssertTrue(arrived)
+        XCTAssertEqual(api.itemCalls, 1)
+        XCTAssertEqual(try store.comments(itemID: "it_1").map(\.id), ["ic_1"])
+
+        let missing = await sync.loadThread(id: "it_gone")
+        XCTAssertFalse(missing)
+        XCTAssertEqual(api.itemCalls, 2, "with none running it sends its own")
+    }
+
+    func testListReadInFlightReturnsOnceTheListHasLanded() async throws {
+        let api = FakeItems()
+        api.listResponses = [ItemsPage(items: [item("it_1", num: 1, updated: 5)], nextCursor: nil)]
+        let (sync, store, _, _) = try make(api: api)
+        await sync.listReadInFlight()
+        XCTAssertEqual(api.listQueries.count, 0, "nothing to wait for, and nothing asked")
+        api.blockNextList = true
+        let read = Task { await sync.refreshOnReturn() }
+        try await waitUntil { api.listQueries.count == 1 }
+        let returned = Atomic(false)
+        let wait = Task { await sync.listReadInFlight(); returned.set(true) }
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertFalse(returned.get())
+        api.releaseListGate()
+        await wait.value
+        XCTAssertNotNil(try store.item(id: "it_1"))
+        await read.value
+    }
+
     func testOutboxDrainsOnRunningAndDeletesOnSuccess() async throws {
         let api = FakeItems(); api.failComments = true
         let (sync, store, _, states) = try make(api: api)
