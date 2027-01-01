@@ -2241,7 +2241,11 @@ public actor JournalSyncEngine {
         // answer is dropped, and the list's next appearance fetches again.
         guard invalidations == summaryInvalidations else { return true }
         // (A journal that gives no version would only send it all again.)
-        if snapshot.listVersion != nil, storedBefore != summariesStored { return false }
+        if snapshot.listVersion != nil, storedBefore != summariesStored {
+            // Due until the next answer is stored, in case asking again fails.
+            lastSummaryRefresh = nil
+            return false
+        }
         let stored = try? store.refreshSummaries(snapshot.conversations, adoptUnread: syncScope == .forYou,
                                                  listVersion: snapshot.listVersion,
                                                  changesSince: snapshot.isPartial ? since : nil)

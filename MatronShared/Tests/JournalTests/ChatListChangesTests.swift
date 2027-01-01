@@ -209,6 +209,33 @@ final class ChatListChangesTests: XCTestCase {
         }
     }
 
+    /// The dropped answer may have been the newer one, so when asking again
+    /// fails the list is still due: its next appearance fetches at once.
+    func testAListIsStillDueWhenAskingAgainFails() async throws {
+        HeldURLProtocol.reset()
+        let store = try seededStore()
+        let engine = makeEngine(store, HeldURLProtocol.self)
+        func answer(_ i: Int, _ version: String) {
+            HeldURLProtocol.answer(i, #"{"conversations":[],"agents":[],"seq":4,"list_version":"\#(version)","partial":true}"#)
+        }
+        let first = Task { await engine.refreshSummaries() }
+        try await HeldURLProtocol.waitFor(1)
+        let second = Task { await engine.refreshSummaries() }
+        try await HeldURLProtocol.waitFor(2)
+        answer(0, "L.2")
+        await first.value
+        answer(1, "L.3")
+        try await HeldURLProtocol.waitFor(3)
+        HeldURLProtocol.fail(2)
+        await second.value
+
+        let appeared = Task { await engine.refreshSummariesForList() }
+        try await HeldURLProtocol.waitFor(4)
+        answer(3, "L.4")
+        await appeared.value
+        XCTAssertEqual(store.listVersion, "L.4")
+    }
+
     /// A journal that predates `since` ignores it and gives no version.
     func testAnOlderJournalIsAskedForTheWholeListEachTime() async throws {
         let store = try makeTestStore(.queue)
@@ -243,6 +270,11 @@ private final class HeldURLProtocol: URLProtocol {
         one.client?.urlProtocol(one, didReceive: response, cacheStoragePolicy: .notAllowed)
         one.client?.urlProtocol(one, didLoad: Data(body.utf8))
         one.client?.urlProtocolDidFinishLoading(one)
+    }
+
+    static func fail(_ index: Int) {
+        let one = held.withLockUnchecked { $0[index] }
+        one.client?.urlProtocol(one, didFailWithError: URLError(.networkConnectionLost))
     }
 
     override class func canInit(with request: URLRequest) -> Bool { true }
