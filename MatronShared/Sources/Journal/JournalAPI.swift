@@ -40,6 +40,12 @@ public struct SnapshotResponse: Equatable, Sendable {
     public let seq: Int64
     /// The user's Coordinator conversation, when the server names one.
     public var coordinatorConvoID: String?
+    /// What to ask with next time (`JournalAPI.snapshot(since:)`), or nil
+    /// when the journal gave none: it can't say what changed.
+    public var listVersion: String? = nil
+    /// Whether `conversations` is only what changed since the version asked
+    /// with. A conversation that is not in it is unchanged, not gone.
+    public var isPartial = false
 }
 
 public enum JournalAPIError: Error, Equatable, Sendable {
@@ -579,8 +585,13 @@ public actor JournalAPI {
         return login
     }
 
-    public func snapshot() async throws -> SnapshotResponse {
-        let obj = try await request(path: "/snapshot")
+    /// The chat list. `since` asks for only what changed: the `listVersion`
+    /// the stored list came with, or "" for the whole list and its version.
+    /// Nil asks for neither. The answer may be the whole list whatever was
+    /// asked (`SnapshotResponse.isPartial`), and always is from a journal
+    /// that predates this.
+    public func snapshot(since: String? = nil) async throws -> SnapshotResponse {
+        let obj = try await request(path: "/snapshot", query: since.map { [URLQueryItem(name: "since", value: $0)] } ?? [])
         let conversations = (obj["conversations"] as? [[String: Any]] ?? []).compactMap { c -> ConvoSummaryDTO? in
             guard let id = c["id"] as? String else { return nil }
             return ConvoSummaryDTO(
@@ -629,7 +640,9 @@ public actor JournalAPI {
         }
         return SnapshotResponse(conversations: conversations, agents: agents,
                                 seq: (obj["seq"] as? NSNumber)?.int64Value ?? 0,
-                                coordinatorConvoID: obj["coordinator_convo_id"] as? String)
+                                coordinatorConvoID: obj["coordinator_convo_id"] as? String,
+                                listVersion: obj["list_version"] as? String,
+                                isPartial: obj["partial"] as? Bool ?? false)
     }
 
     public func messages(convoID: String, beforeSeq: Int64?, limit: Int) async throws -> [JournalEvent] {
