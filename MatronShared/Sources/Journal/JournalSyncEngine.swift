@@ -1712,7 +1712,7 @@ public actor JournalSyncEngine {
         if scopeWidened {
             Self.logger.info("sync scope back to everything — rebuilding the local mirror")
         }
-        let snapshot = try await api.snapshot()
+        let snapshot = try await api.snapshot(since: "")
         // `endSync()` (or a restart) landed during the fetch: a stopped
         // loop must not write, least of all after a sign-out.
         guard !Task.isCancelled, isCurrent(generation) else { return }
@@ -1722,7 +1722,7 @@ public actor JournalSyncEngine {
         // Frames from before must never land on the new mirror.
         dropLiveBuffer()
         let replacedCursor = store.cursor
-        try store.replaceMirror(with: snapshot.conversations, headSeq: snapshot.seq)
+        try store.replaceMirror(with: snapshot.conversations, headSeq: snapshot.seq, listVersion: snapshot.listVersion)
         mirrorRebuildOwed = false
         storeEpoch += 1
         // The status replay cache mirrors journal state; the new mirror
@@ -2189,9 +2189,10 @@ public actor JournalSyncEngine {
     }
 
     /// Whether a new socket fetches `/snapshot` as soon as it is up. On
-    /// `everything` it always does. On `forYou` the snapshot is the whole
+    /// `everything` it always does. On `forYou` the snapshot can be the whole
     /// conversation list (every sub-chat included, megabytes for a busy
-    /// account), and only the chat list reads what it brings, so a phone
+    /// account; see `refreshSummaries`), and only the chat list reads what
+    /// it brings, so a phone
     /// that reconnects each time it is opened or woken fetches it only
     /// while a chat list is on screen and the app is in front (a list left
     /// on screen when the app went to the background must not make every
@@ -2211,18 +2212,51 @@ public actor JournalSyncEngine {
         await refreshSummaries()
     }
 
+    /// Brings the stored chat list up to the journal's: only the
+    /// conversations that changed since the list stored here, or all of them
+    /// when there is none or the journal can't tell.
+    ///
+    /// Two can run at once, and which answer is newer can't be told from
+    /// them. So the one that comes back second is dropped, and asks again
+    /// from the list the first stored.
     public func refreshSummaries() async {
+        var tries = 0
+        while tries < 3, await !fetchSummaries() { tries += 1 }
+    }
+
+    /// How many lists `refreshSummaries` has stored.
+    private var summariesStored = 0
+
+    /// One fetch for `refreshSummaries`. False when another one's list was
+    /// stored while this one was out.
+    private func fetchSummaries() async -> Bool {
         let epoch = storeEpoch
+        let storedBefore = summariesStored
         let invalidations = summaryInvalidations
-        guard let snapshot = try? await api.snapshot() else { return }
-        guard epoch == storeEpoch else { return } // store wiped mid-flight; stale
+        let since = store.listVersion ?? ""
+        guard let snapshot = try? await api.snapshot(since: since) else { return true }
+        guard epoch == storeEpoch else { return true } // store wiped mid-flight; stale
         // A connect since this fetch started left the summaries behind, and a
         // fetch started after it may already have written newer ones: this
         // answer is dropped, and the list's next appearance fetches again.
-        guard invalidations == summaryInvalidations else { return }
-        lastSummaryRefresh = .now
-        try? store.refreshSummaries(snapshot.conversations, adoptUnread: syncScope == .forYou)
+        guard invalidations == summaryInvalidations else { return true }
+        // (A journal that gives no version would only send it all again.)
+        if snapshot.listVersion != nil, storedBefore != summariesStored {
+            // Due until the next answer is stored, in case asking again fails.
+            lastSummaryRefresh = nil
+            return false
+        }
+        let stored = try? store.refreshSummaries(snapshot.conversations, adoptUnread: syncScope == .forYou,
+                                                 listVersion: snapshot.listVersion,
+                                                 changesSince: snapshot.isPartial ? since : nil)
+        // A write that failed (the databases are suspended) leaves the list
+        // due, so its next appearance asks again.
+        if stored == true {
+            lastSummaryRefresh = .now
+            summariesStored += 1
+        }
         try? store.replaceAgents(snapshot.agents)
+        return stored != false
     }
 
     public nonisolated func stateStream() -> AsyncStream<SyncConnectionState> {
@@ -3266,8 +3300,8 @@ public actor JournalSyncEngine {
 
     private func coldStartIfNeeded() async throws {
         guard store.cursor == 0, (try? store.conversations().isEmpty) != false else { return }
-        let snapshot = try await api.snapshot()
-        try store.applyColdSnapshot(snapshot.conversations, headSeq: snapshot.seq)
+        let snapshot = try await api.snapshot(since: "")
+        try store.applyColdSnapshot(snapshot.conversations, headSeq: snapshot.seq, listVersion: snapshot.listVersion)
         try store.replaceAgents(snapshot.agents)
         // A cold bootstrap means the replay gap (if any) was unbridgeable —
         // events between the local index's last look at each conversation

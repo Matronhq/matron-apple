@@ -52,9 +52,9 @@ public struct ConvoSummaryDTO: Equatable, Sendable {
     /// nothing. Read only when the row is first created (see
     /// `upsertSummary`): after that the archive feed keeps it current.
     public let archivedAt: Int64?
-    /// The journal's unread count for the user (`unread_count`). Read only
-    /// by a refresh that adopts it (see `refreshSummaries`): a device that
-    /// mirrors everything counts unread itself.
+    /// The journal's unread count for the user (`unread_count`). Shown only
+    /// after a refresh that adopts it (see `refreshSummaries`): a device
+    /// that mirrors everything counts unread itself.
     public let unreadCount: Int?
     /// The journal's mark on a conversation it keeps for itself, such as
     /// `integration:<device id>` on an integration's feed; `nil` for every
@@ -155,6 +155,12 @@ public struct ConversationRecord: Codable, FetchableRecord, PersistableRecord, E
     /// on this device or another. Kept apart from `unreadCount`, the
     /// messages this mirror counts; `displayUnreadCount` joins the two.
     public var markedUnread: Bool = false
+    /// The journal's own unread count, as it last reported it; nil for a
+    /// conversation made here that no chat list has named yet.
+    /// Kept beside `unreadCount`, which this device also changes, so a
+    /// refresh that brings only the changed conversations can put the others
+    /// back to the journal's count (see `refreshSummaries`).
+    public var journalUnread: Int? = nil
 
     /// Whether this is an integration's feed: the journal's own read-only
     /// conversation an integration posts into. False with integration
@@ -220,6 +226,7 @@ public struct ConversationRecord: Codable, FetchableRecord, PersistableRecord, E
         case historyPurgedAt = "history_purged_at"
         case system
         case markedUnread = "marked_unread"
+        case journalUnread = "journal_unread"
     }
 }
 
@@ -1216,6 +1223,15 @@ public final class JournalStore: @unchecked Sendable {
                 """)
             try db.execute(sql: "CREATE INDEX IF NOT EXISTS item_shared ON item(shared) WHERE shared IS NOT NULL")
         }
+        // See `ConversationRecord.journalUnread`. The stored rows start at 0
+        // (a default, so none is rewritten) and get their counts from the
+        // next chat list: no list version is stored yet, so it is whole.
+        migrator.registerMigration("conversation_journal_unread") { db in
+            guard try !db.columns(in: "conversation").contains(where: { $0.name == "journal_unread" }) else { return }
+            try db.alter(table: "conversation") { t in
+                t.add(column: "journal_unread", .integer).defaults(to: 0)
+            }
+        }
         return migrator
     }
 
@@ -1536,13 +1552,37 @@ public final class JournalStore: @unchecked Sendable {
 
     // MARK: Snapshot
 
-    public func applyColdSnapshot(_ convos: [ConvoSummaryDTO], headSeq: Int64) throws {
+    private static let listVersionKey = "chat_list_version"
+
+    /// The version of the chat list stored here, to ask the journal for
+    /// only what changed since (`JournalAPI.snapshot(since:)`); nil when the
+    /// next list must be whole. Written in the same transaction as the rows
+    /// it describes: a version ahead of them would leave conversations out
+    /// for good.
+    public var listVersion: String? {
+        try? db.read { try Self.listVersion($0) }
+    }
+
+    private static func listVersion(_ db: Database) throws -> String? {
+        try String.fetchOne(db, sql: "SELECT value FROM meta WHERE key = ?", arguments: [listVersionKey])
+    }
+
+    private static func setListVersion(_ db: Database, _ version: String?) throws {
+        if let version {
+            try setMeta(db, key: listVersionKey, value: version)
+        } else {
+            try db.execute(sql: "DELETE FROM meta WHERE key = ?", arguments: [listVersionKey])
+        }
+    }
+
+    public func applyColdSnapshot(_ convos: [ConvoSummaryDTO], headSeq: Int64, listVersion: String? = nil) throws {
         try metrics.measureWrite("applyColdSnapshot", on: db) { db in
             var stored = try Self.storedConversations(db, checkSuspended: self.throwIfSuspended)
             for c in convos {
                 try self.throwIfSuspended()
                 stored[c.id] = try Self.upsertSummary(db, c, original: stored[c.id], resetLocalState: true)
             }
+            try Self.setListVersion(db, listVersion)
             try Self.setCursor(db, headSeq)
         }
     }
@@ -1564,7 +1604,7 @@ public final class JournalStore: @unchecked Sendable {
     /// part of the snapshot, and their own list reads refill them. Their
     /// watermarks live in `meta` and go, so the next read of each is a
     /// full one that overwrites every stored row.
-    public func replaceMirror(with convos: [ConvoSummaryDTO], headSeq: Int64) throws {
+    public func replaceMirror(with convos: [ConvoSummaryDTO], headSeq: Int64, listVersion: String? = nil) throws {
         try metrics.measureWrite("replaceMirror", on: db) { db in
             // One reset for the change feed: every subscriber drops its
             // rows and reloads once the transaction commits.
@@ -1578,6 +1618,7 @@ public final class JournalStore: @unchecked Sendable {
                 stored[c.id] = try Self.upsertSummary(db, c, original: stored[c.id], resetLocalState: true)
             }
             try Self.noteUnprovenReads(db, snapshot: convos)
+            try Self.setListVersion(db, listVersion)
             try Self.setCursor(db, headSeq)
         }
     }
@@ -1585,9 +1626,25 @@ public final class JournalStore: @unchecked Sendable {
     /// `adoptUnread`: take the journal's unread counts. A device on the
     /// `forYou` sync scope never sees most messages arrive, so its own
     /// count would stay at zero for every conversation it has not opened.
-    public func refreshSummaries(_ convos: [ConvoSummaryDTO], adoptUnread: Bool = false) throws {
+    ///
+    /// `changesSince`: `convos` is only what changed since that version of
+    /// the list (`SnapshotResponse.isPartial`), and every other conversation
+    /// stands as the journal last reported it. It lands only on that very
+    /// version: on a mirror replaced meanwhile, the conversations it leaves
+    /// out would be missing for good. `listVersion` is the version stored
+    /// with the rows.
+    ///
+    /// Returns whether the rows were stored.
+    @discardableResult
+    public func refreshSummaries(_ convos: [ConvoSummaryDTO], adoptUnread: Bool = false,
+                                 listVersion: String? = nil, changesSince: String? = nil) throws -> Bool {
         try metrics.measureWrite("refreshSummaries", on: db) { db in
-            var stored = try Self.storedConversations(db, checkSuspended: self.throwIfSuspended)
+            if let changesSince, try Self.listVersion(db) != changesSince { return false }
+            // A few changed rows are looked up on their own; reading every
+            // conversation is for a list that holds them all.
+            var stored = changesSince != nil && convos.count <= 200
+                ? Dictionary(uniqueKeysWithValues: try ConversationRecord.fetchAll(db, keys: Set(convos.map(\.id))).map { ($0.id, $0) })
+                : try Self.storedConversations(db, checkSuspended: self.throwIfSuspended)
             for c in convos {
                 try self.throwIfSuspended()
                 stored[c.id] = try Self.upsertSummary(db, c, original: stored[c.id], resetLocalState: false,
@@ -1595,6 +1652,26 @@ public final class JournalStore: @unchecked Sendable {
                                                       countingStoredFor: adoptUnread ? nil : self.ownSender)
                 afterSummaryRowForTesting?()
             }
+            if changesSince != nil, adoptUnread { try self.adoptJournalUnread(db) }
+            try Self.setListVersion(db, listVersion)
+            return true
+        }
+    }
+
+    /// Puts every unread count this device changed back to the journal's, as
+    /// a whole list does. On `forYou` this device counts from the few
+    /// messages it holds, so its count drifts, and a list of changes does not
+    /// name a conversation that changed only here. One the journal has not
+    /// listed yet keeps its count: the next list names it.
+    private func adoptJournalUnread(_ db: Database) throws {
+        let drifted = try ConversationRecord.fetchAll(
+            db, sql: "SELECT * FROM conversation WHERE unread_count <> journal_unread")
+        for original in drifted {
+            try throwIfSuspended()
+            guard let journalUnread = original.journalUnread else { continue }
+            var record = original
+            record.unreadCount = journalUnread
+            try record.updateChanges(db, from: original)
         }
     }
 
@@ -1683,7 +1760,10 @@ public final class JournalStore: @unchecked Sendable {
             // an old journal that says nothing, so the stored pointer stands.
             if c.missionIDKnown { existing.missionID = c.missionID }
             if let count = c.missionCount { existing.missionCount = count }
-            if adoptUnread, let unread = c.unreadCount { existing.unreadCount = unread }
+            if let unread = c.unreadCount {
+                existing.journalUnread = unread
+                if adoptUnread { existing.unreadCount = unread }
+            }
             if let system = c.system { existing.system = system }
             try existing.updateChanges(db, from: original)
             return existing
@@ -1704,7 +1784,8 @@ public final class JournalStore: @unchecked Sendable {
                 // (`ArchiveSync`): a snapshot fetched before an Archive the
                 // user just tapped would otherwise put the row back.
                 archivedAt: c.archivedAt,
-                system: c.system
+                system: c.system,
+                journalUnread: c.unreadCount
             )
             var marked = record
             if let ownSender {
