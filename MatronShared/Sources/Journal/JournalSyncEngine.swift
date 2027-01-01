@@ -2215,23 +2215,35 @@ public actor JournalSyncEngine {
     /// Brings the stored chat list up to the journal's: only the
     /// conversations that changed since the list stored here, or all of them
     /// when there is none or the journal can't tell.
+    ///
+    /// Two can run at once. Changes land only on the list they were asked
+    /// for, so the one that lands second asks again from the list the first
+    /// stored.
     public func refreshSummaries() async {
+        var tries = 0
+        while tries < 3, await !fetchSummaries() { tries += 1 }
+    }
+
+    /// One fetch for `refreshSummaries`. False when its changes were to a
+    /// list that is no longer the stored one.
+    private func fetchSummaries() async -> Bool {
         let epoch = storeEpoch
         let invalidations = summaryInvalidations
         let since = store.listVersion ?? ""
-        guard let snapshot = try? await api.snapshot(since: since) else { return }
-        guard epoch == storeEpoch else { return } // store wiped mid-flight; stale
+        guard let snapshot = try? await api.snapshot(since: since) else { return true }
+        guard epoch == storeEpoch else { return true } // store wiped mid-flight; stale
         // A connect since this fetch started left the summaries behind, and a
         // fetch started after it may already have written newer ones: this
         // answer is dropped, and the list's next appearance fetches again.
-        guard invalidations == summaryInvalidations else { return }
+        guard invalidations == summaryInvalidations else { return true }
         let stored = try? store.refreshSummaries(snapshot.conversations, adoptUnread: syncScope == .forYou,
                                                  listVersion: snapshot.listVersion,
                                                  changesSince: snapshot.isPartial ? since : nil)
-        // Not stored (the databases are suspended, or another refresh landed
-        // first): the list's next appearance asks again.
+        // A write that failed (the databases are suspended) leaves the list
+        // due, so its next appearance asks again.
         if stored == true { lastSummaryRefresh = .now }
         try? store.replaceAgents(snapshot.agents)
+        return stored != false
     }
 
     public nonisolated func stateStream() -> AsyncStream<SyncConnectionState> {

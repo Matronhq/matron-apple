@@ -1,4 +1,5 @@
 import GRDB
+import os
 import XCTest
 @testable import MatronJournal
 
@@ -68,6 +69,18 @@ final class ChatListChangesTests: XCTestCase {
         XCTAssertEqual(try unread(store), ["c1": 2, "c2": 0, "c3": 0])
     }
 
+    /// A new conversation's first messages can arrive before any list names
+    /// it: the journal has said nothing about its count yet.
+    func testAConversationNoListHasNamedYetKeepsItsCount() throws {
+        let store = try seededStore()
+        XCTAssertTrue(try store.applyJournal(event(5, "new")))
+        try store.refreshSummaries([], adoptUnread: true, listVersion: "L.1", changesSince: "L.1")
+        XCTAssertEqual(try unread(store), ["c1": 2, "c2": 0, "c3": 0, "new": 1])
+        try store.refreshSummaries([row("new", lastSeq: 6, unread: 2)], adoptUnread: true,
+                                   listVersion: "L.2", changesSince: "L.1")
+        XCTAssertEqual(try unread(store)["new"], 2)
+    }
+
     func testADeviceThatCountsForItselfKeepsItsCounts() throws {
         let store = try seededStore()
         XCTAssertTrue(try store.applyJournal(event(5, "c1")))
@@ -124,9 +137,9 @@ final class ChatListChangesTests: XCTestCase {
 
     // MARK: The engine
 
-    private func makeEngine(_ store: JournalStore) -> JournalSyncEngine {
+    private func makeEngine(_ store: JournalStore, _ stub: URLProtocol.Type = StubURLProtocol.self) -> JournalSyncEngine {
         let config = URLSessionConfiguration.ephemeral
-        config.protocolClasses = [StubURLProtocol.self]
+        config.protocolClasses = [stub]
         let api = JournalAPI(serverURL: URL(string: "https://chat.example.com")!,
                              urlSession: URLSession(configuration: config), token: "t")
         return JournalSyncEngine(api: api, store: store, connector: FakeConnector([]), token: "t",
@@ -167,6 +180,31 @@ final class ChatListChangesTests: XCTestCase {
         XCTAssertEqual(store.listVersion, "Cd01.1")
     }
 
+    /// Two refreshes ask from the same list. The older answer lands first,
+    /// so the newer one no longer fits the stored list and is asked for
+    /// again from there.
+    func testARefreshOvertakenByAnotherAsksAgain() async throws {
+        HeldURLProtocol.reset()
+        let store = try seededStore()
+        let engine = makeEngine(store, HeldURLProtocol.self)
+        func answer(_ i: Int, _ title: String, _ version: String) async throws {
+            try await HeldURLProtocol.waitFor(i + 1)
+            HeldURLProtocol.answer(i, #"{"conversations":[{"id":"c2","title":"\#(title)","last_seq":4,"unread_count":0}],"agents":[],"seq":4,"list_version":"\#(version)","partial":true}"#)
+        }
+        let first = Task { await engine.refreshSummaries() }
+        try await HeldURLProtocol.waitFor(1)
+        let second = Task { await engine.refreshSummaries() }
+        try await HeldURLProtocol.waitFor(2)
+        try await answer(0, "older", "L.2")
+        await first.value
+        try await answer(1, "newer", "L.3")
+        try await answer(2, "newer", "L.3")
+        await second.value
+        XCTAssertEqual(HeldURLProtocol.queries, ["since=L.1", "since=L.1", "since=L.2"])
+        XCTAssertEqual(try store.conversation(id: "c2")?.title, "newer")
+        XCTAssertEqual(store.listVersion, "L.3")
+    }
+
     /// A journal that predates `since` ignores it and gives no version.
     func testAnOlderJournalIsAskedForTheWholeListEachTime() async throws {
         let store = try makeTestStore(.queue)
@@ -178,4 +216,33 @@ final class ChatListChangesTests: XCTestCase {
             XCTAssertEqual(try unread(store), ["c1": 2])
         }
     }
+}
+
+/// Holds every request until the test answers it, by the order they came in.
+private final class HeldURLProtocol: URLProtocol {
+    private static let held = OSAllocatedUnfairLock(uncheckedState: [HeldURLProtocol]())
+
+    static func reset() { held.withLockUnchecked { $0 = [] } }
+    static var queries: [String?] { held.withLockUnchecked { $0.map { $0.request.url?.query } } }
+
+    static func waitFor(_ count: Int) async throws {
+        let deadline = Date().addingTimeInterval(5)
+        while queries.count < count {
+            guard Date() < deadline else { throw URLError(.timedOut) }
+            try await Task.sleep(for: .milliseconds(5))
+        }
+    }
+
+    static func answer(_ index: Int, _ body: String) {
+        let one = held.withLockUnchecked { $0[index] }
+        let response = HTTPURLResponse(url: one.request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!
+        one.client?.urlProtocol(one, didReceive: response, cacheStoragePolicy: .notAllowed)
+        one.client?.urlProtocol(one, didLoad: Data(body.utf8))
+        one.client?.urlProtocolDidFinishLoading(one)
+    }
+
+    override class func canInit(with request: URLRequest) -> Bool { true }
+    override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+    override func startLoading() { Self.held.withLockUnchecked { $0.append(self) } }
+    override func stopLoading() {}
 }

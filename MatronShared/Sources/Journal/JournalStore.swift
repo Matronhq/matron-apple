@@ -155,7 +155,8 @@ public struct ConversationRecord: Codable, FetchableRecord, PersistableRecord, E
     /// on this device or another. Kept apart from `unreadCount`, the
     /// messages this mirror counts; `displayUnreadCount` joins the two.
     public var markedUnread: Bool = false
-    /// The journal's own unread count, as it last reported it; nil for none.
+    /// The journal's own unread count, as it last reported it; nil for a
+    /// conversation made here that no chat list has named yet.
     /// Kept beside `unreadCount`, which this device also changes, so a
     /// refresh that brings only the changed conversations can put the others
     /// back to the journal's count (see `refreshSummaries`).
@@ -1222,10 +1223,14 @@ public final class JournalStore: @unchecked Sendable {
                 """)
             try db.execute(sql: "CREATE INDEX IF NOT EXISTS item_shared ON item(shared) WHERE shared IS NOT NULL")
         }
-        // See `ConversationRecord.journalUnread`. Filled by the next whole
-        // chat list: no list version is stored yet, so the next one is whole.
+        // See `ConversationRecord.journalUnread`. The stored rows start at 0
+        // (a default, so none is rewritten) and get their counts from the
+        // next chat list: no list version is stored yet, so it is whole.
         migrator.registerMigration("conversation_journal_unread") { db in
-            try Self.addColumnIfMissing(db, table: "conversation", column: "journal_unread", .integer)
+            guard try !db.columns(in: "conversation").contains(where: { $0.name == "journal_unread" }) else { return }
+            try db.alter(table: "conversation") { t in
+                t.add(column: "journal_unread", .integer).defaults(to: 0)
+            }
         }
         return migrator
     }
@@ -1656,14 +1661,16 @@ public final class JournalStore: @unchecked Sendable {
     /// Puts every unread count this device changed back to the journal's, as
     /// a whole list does. On `forYou` this device counts from the few
     /// messages it holds, so its count drifts, and a list of changes does not
-    /// name a conversation that changed only here.
+    /// name a conversation that changed only here. One the journal has not
+    /// listed yet keeps its count: the next list names it.
     private func adoptJournalUnread(_ db: Database) throws {
         let drifted = try ConversationRecord.fetchAll(
-            db, sql: "SELECT * FROM conversation WHERE unread_count <> COALESCE(journal_unread, 0)")
+            db, sql: "SELECT * FROM conversation WHERE unread_count <> journal_unread")
         for original in drifted {
             try throwIfSuspended()
+            guard let journalUnread = original.journalUnread else { continue }
             var record = original
-            record.unreadCount = original.journalUnread ?? 0
+            record.unreadCount = journalUnread
             try record.updateChanges(db, from: original)
         }
     }
@@ -1754,7 +1761,7 @@ public final class JournalStore: @unchecked Sendable {
             if c.missionIDKnown { existing.missionID = c.missionID }
             if let count = c.missionCount { existing.missionCount = count }
             if let unread = c.unreadCount {
-                existing.journalUnread = unread == 0 ? nil : unread
+                existing.journalUnread = unread
                 if adoptUnread { existing.unreadCount = unread }
             }
             if let system = c.system { existing.system = system }
@@ -1778,7 +1785,7 @@ public final class JournalStore: @unchecked Sendable {
                 // user just tapped would otherwise put the row back.
                 archivedAt: c.archivedAt,
                 system: c.system,
-                journalUnread: c.unreadCount == 0 ? nil : c.unreadCount
+                journalUnread: c.unreadCount
             )
             var marked = record
             if let ownSender {
