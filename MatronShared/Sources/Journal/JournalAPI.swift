@@ -448,6 +448,8 @@ public enum LinkPollResult: Equatable, Sendable {
 public actor JournalAPI {
     public nonisolated let serverURL: URL
     private let urlSession: URLSession
+    /// Threads and messages before pictures and whole lists.
+    private let textFirst: TextFirstGate
     private var token: String?
     /// Told the HTTP status of every answered request that carried a token,
     /// so the owner can notice the device's credentials being revoked (see
@@ -475,6 +477,7 @@ public actor JournalAPI {
                 accountLocks: (@Sendable (AccountLock) -> Void)? = nil,
                 lastGood: LastGoodResponseCache? = nil,
                 requestLog: JournalRequestLog = .shared) {
+        self.textFirst = TextFirstGate()
         self.lastGoodCache = lastGood
         self.requestLog = requestLog
         self.serverURL = serverURL
@@ -1284,7 +1287,9 @@ public actor JournalAPI {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
         }
         do {
-            let (data, response) = try await logged(request, path: path)
+            let (data, response) = try await textFirst.run(TextFirstGate.kind(method: method, path: path)) {
+                try await logged(request, path: path)
+            }
             guard let http = response as? HTTPURLResponse else {
                 throw JournalAPIError.transport("non-HTTP response")
             }
@@ -1300,6 +1305,9 @@ public actor JournalAPI {
             throw error
         } catch let error as URLError where error.code == .cancelled {
             // Said the same in every language, so callers can tell it apart.
+            throw JournalAPIError.transport(JournalAPIError.cancelledDetail)
+        } catch is CancellationError {
+            // Cancelled while it waited its turn (`textFirst`).
             throw JournalAPIError.transport(JournalAPIError.cancelledDetail)
         } catch {
             throw JournalAPIError.transport(error.localizedDescription)

@@ -246,6 +246,9 @@ final class AppDependencies {
                     let missions = core.missions, projects = core.projects
                     Task { await missions.databasesResumed() }
                     Task { await projects.databasesResumed() }
+                    // For you threads that could not be stored meanwhile.
+                    let prefetcher = core.previewPrefetcher
+                    Task { await prefetcher?.retry() }
                 }
             }
         }
@@ -521,6 +524,17 @@ final class AppDependencies {
     func queuedSends(for session: UserSession) -> QueuedSends {
         let core = core(for: session)
         return QueuedSends(engine: core.engine, store: core.store)
+    }
+
+    /// Brings the new replies of For you items to this phone, for at most
+    /// `limit`: a push that wakes the app is often followed by opening the
+    /// very item it was about. The list comes first, if anything in it
+    /// changed or `askAnyway` (`ItemsSync.readChangesHeard`).
+    func loadForYouThreads(for session: UserSession, askAnyway: Bool, atMost limit: Duration) async {
+        let core = core(for: session)
+        await core.previewStartTask?.value
+        let items = core.items
+        await core.previewPrefetcher?.loadThreadsNow(atMost: limit, after: { await items.readChangesHeard(askAnyway: askAnyway) })
     }
 
     /// Starts an item outbox pass now, without waiting for it. Cancel the

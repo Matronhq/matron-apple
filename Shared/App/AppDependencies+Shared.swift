@@ -513,17 +513,18 @@ extension AppDependencies {
                     }
                 },
                 storedComments: { id in (try? store.comments(itemID: id)) ?? [] },
-                refreshItem: { id in await items.refreshItemSucceeded(id: id) },
+                refreshItem: { id in await items.loadThread(id: id) },
                 prefetch: { a in
                     await media.prefetchPreview(mxcURL: server.appendingPathComponent("media").appendingPathComponent(a.blobRef))
                 },
                 network: {
                     policy.state == .online ? .online : .offline
-                })
+                },
+                canStore: { !DatabaseSuspensionController.shared.isSuspended })
             core.previewPrefetcher = prefetcher
             await prefetcher.start()
             policy.onChange { [weak prefetcher] _ in
-                Task { await prefetcher?.networkChanged() }
+                Task { await prefetcher?.retry() }
             }
         }
     }

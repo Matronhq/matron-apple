@@ -36,6 +36,10 @@ enum BackgroundCatchUp {
     private static let replayCap: Duration = .seconds(22)
     /// Lets in-flight journal frames and the outbox flush land.
     private static let settle: Duration = .seconds(2)
+    /// How long the new replies of For you items may take after that. They
+    /// are a few kilobytes each, and what is missing at the end is fetched
+    /// when the app is opened.
+    private static let threadCap: Duration = .seconds(5)
 
     /// Returns whether the run brought anything new: journal events, or
     /// sends delivered. `false` also when signed out.
@@ -99,6 +103,14 @@ enum BackgroundCatchUp {
         let settleStarted = ContinuousClock.now
         if needsSettle {
             try? await Task.sleep(for: settle)
+        }
+        // While the databases are still open: once the wake is reported
+        // done they are suspended, and a reply fetched then is lost. Not
+        // after a catch-up that did not finish: the list is as it was. A
+        // socket that stayed up had no catch-up to wait for, so the change
+        // behind this wake may not be here yet: ask for the list.
+        if await engine.isConnectedAndCaughtUp {
+            await dependencies.loadForYouThreads(for: restored, askAnyway: alreadyCaughtUp, atMost: threadCap)
         }
         var queuedAfter = await queued.snapshot()
         while queuedAfter.pending, !Task.isCancelled, ContinuousClock.now - settleStarted < (drainWait ?? settle) {
