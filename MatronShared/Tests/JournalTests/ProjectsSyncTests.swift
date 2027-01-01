@@ -300,6 +300,33 @@ final class ProjectsSyncTests: XCTestCase {
         XCTAssertEqual(api.listSinces.map { $0 == nil }, [true, false, true], "the whole list covers the changes too")
     }
 
+    /// The whole list failed and the changes read after it did not: whoever
+    /// asked for the list must hear that it still has to be read.
+    func testEachCallerHearsHowItsOwnReadWent() async throws {
+        let api = FakeProjects()
+        api.list = [project("pr_1", num: 1, title: "One", updated: 100)]
+        let (sync, _, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        _ = await sync.refresh()
+        for wholeFails in [true, false] {
+            api.listError = wholeFails ? URLError(.timedOut) : nil
+            api.blockNextList = true
+            async let whole = sync.refresh()
+            try await waitUntil { api.isListGated }
+            async let changes = sync.refreshChanges()
+            try await waitUntil { await sync.queuedReadForTesting == .changes }
+            api.blockNextList = true
+            let calls = api.listCalls
+            api.releaseListGate()
+            try await waitUntil { api.listCalls == calls + 1 && api.isListGated }
+            api.listError = wholeFails ? nil : URLError(.timedOut)
+            api.releaseListGate()
+            let outcomes = await (whole: whole, changes: changes)
+            let good = wholeFails ? outcomes.changes : outcomes.whole, bad = wholeFails ? outcomes.whole : outcomes.changes
+            XCTAssertEqual(good, .succeeded)
+            guard case .failed = bad else { XCTFail("\(bad)"); continue }
+        }
+    }
+
     /// The changes leave out the counts that follow items, so a list that
     /// changed is still read whole for the screen that draws it.
     func testAReadOfTheChangesDoesNotStandForTheWholeList() async throws {

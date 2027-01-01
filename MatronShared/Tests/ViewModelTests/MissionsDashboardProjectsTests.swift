@@ -87,15 +87,18 @@ final class MissionsDashboardProjectsTests: XCTestCase {
     /// Projects surface stays visible, and stops once none is.
     func testTheRosterTickRefreshesProjectsWhileVisible() async {
         let store = FakeDashboardStoreForProjects()
-        let projects = FakeProjectsSync()
+        let projects = FakeProjectsSync(), missions = FakeMissionsSyncForProjects()
         let vm = MissionsDashboardViewModel(
-            store: store, sync: FakeMissionsSyncForProjects(),
+            store: store, sync: missions,
             summaries: { AsyncThrowingStream { $0.yield([]) } },
             roster: { RosterSnapshot() }, send: { _, _ in }, rosterInterval: .milliseconds(20),
             projects: projects)
         vm.projectPageDidAppear()
         await waitForProjects { projects.changeReads >= 4 }
         XCTAssertEqual(projects.refreshCalls, 0, "a project page's ticks read only what changed")
+        await waitForProjects { missions.changeReads >= 4 }
+        XCTAssertGreaterThanOrEqual(missions.changeReads, 4, "its menus name missions too")
+        XCTAssertEqual(missions.refreshes, 0)
         vm.pageDidAppear()
         await waitForProjects { projects.refreshCalls >= 4 }
         vm.pageDidDisappear()

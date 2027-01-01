@@ -695,6 +695,8 @@ public final class MissionsDashboardViewModel {
             _ = await projects.refresh()
         } else if projectPageVisible {
             _ = await projects.refreshChanges()
+            // Its menus name other projects' missions too.
+            await sync.refreshChanges()
         }
     }
 

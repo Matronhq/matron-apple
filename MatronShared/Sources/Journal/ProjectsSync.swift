@@ -34,7 +34,10 @@ public actor ProjectsSync {
     private let connectionStates: @Sendable () -> AsyncStream<SyncConnectionState>
     private var markerTask: Task<Void, Never>?
     private var stateTask: Task<Void, Never>?
-    private var inFlightRefresh: Task<ProjectsRefreshOutcome, Never>?
+    /// How each read of the pass went, in order.
+    private var inFlightRefresh: Task<[ProjectsRefreshOutcome], Never>?
+    /// The reads the running pass has begun.
+    private var readsBegun = 0
     enum ListRead { case changes, whole }
     /// The read asked for while one runs: the running pass repeats ONCE,
     /// however many requests arrived (the marker flood rule). The whole
@@ -317,20 +320,25 @@ public actor ProjectsSync {
         guard !stopped else { return .stopped }
         if let running = inFlightRefresh {
             if nextRead != .whole { nextRead = kind }
-            return await running.value
+            // The read that answers this caller is the next to begin.
+            let own = readsBegun
+            let outcomes = await running.value
+            return own < outcomes.count ? outcomes[own] : .stopped
         }
-        var run: Task<ProjectsRefreshOutcome, Never>!
+        readsBegun = 1
+        var run: Task<[ProjectsRefreshOutcome], Never>!
         run = Task { [self] in
-            var outcome = await readOnce(kind)
+            var outcomes = [await readOnce(kind)]
             while let next = nextRead, !stopped {
                 nextRead = nil
-                outcome = await readOnce(next)
+                readsBegun += 1
+                outcomes.append(await readOnce(next))
             }
             if inFlightRefresh == run { inFlightRefresh = nil }
-            return outcome
+            return outcomes
         }
         inFlightRefresh = run
-        return await run.value
+        return await run.value[0]
     }
 
     private func readOnce(_ kind: ListRead) async -> ProjectsRefreshOutcome {
