@@ -197,7 +197,8 @@ public actor ItemPreviewPrefetcher {
         var behind: [TrackerItem] = []
         for item in items.prefix(limits.items) {
             if let stamp = threadsHere[item.id], stamp >= item.updatedAt { continue }
-            if Self.isBehind(item, stored: await storedComments(item.id)) {
+            let stored = await storedComments(item.id)
+            if stored.isEmpty || item.hasReplies(missingFrom: stored) {
                 behind.append(item)
             } else {
                 threadsHere[item.id] = item.updatedAt
@@ -218,17 +219,6 @@ public actor ItemPreviewPrefetcher {
                 add()
             }
         }
-    }
-
-    /// Whether `item` has replies that `stored` lacks. The count is compared
-    /// as well as the time: the user's own reply is stored as it is sent,
-    /// and can be newer than one from an agent that is still missing.
-    static func isBehind(_ item: TrackerItem, stored: [TrackerComment]) -> Bool {
-        if stored.isEmpty { return true }
-        let replies = stored.filter { $0.kind == .comment }
-        if replies.count < item.commentCount { return true }
-        guard let last = item.lastCommentAt else { return false }
-        return replies.allSatisfy { $0.createdAt < last }
     }
 
     /// Asks for the previews of `items`' pictures. An item whose thread did

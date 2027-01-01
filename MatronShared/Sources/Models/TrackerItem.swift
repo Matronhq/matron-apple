@@ -612,6 +612,17 @@ public struct TrackerItem: Identifiable, Equatable, Hashable, Sendable {
 }
 
 extension TrackerItem {
+    /// Whether this item, as the list describes it, has replies that
+    /// `stored` lacks. The count is compared as well as the time: the user's
+    /// own reply is stored as it is sent, and can be newer than one from an
+    /// agent that is still missing.
+    public func hasReplies(missingFrom stored: [TrackerComment]) -> Bool {
+        let replies = stored.filter { $0.kind == .comment }
+        if replies.count < commentCount { return true }
+        guard let lastCommentAt else { return false }
+        return replies.allSatisfy { $0.createdAt < lastCommentAt }
+    }
+
     /// Every image in this item's thread, in the order the thread shows
     /// them: the item's own attachments, then each comment's, oldest
     /// comment first. The fullscreen viewer steps through this list (Mac

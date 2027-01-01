@@ -159,6 +159,9 @@ public actor ItemsSync {
     /// refetches its thread when its id is published here
     /// (`deferredItemsRead()`): the list read writes item rows, not comments.
     private var deferredItemIDs: Set<String> = []
+    /// `readDeferredChanges` calls running: between clearing `listChanged`
+    /// and starting the read, nothing else shows that one is on its way.
+    private var deferredReads = 0
     /// The missions those items were on when their markers landed: an
     /// item that moved or left a mission changes that mission's counts too.
     private var deferredItemMissionIDs: Set<String> = []
@@ -876,6 +879,8 @@ public actor ItemsSync {
     /// a read already in flight: that one may have reached the journal
     /// before the markers' changes did.
     private func readDeferredChanges() async {
+        deferredReads += 1
+        defer { deferredReads -= 1 }
         listChanged = false
         let ids = deferredItemIDs
         let missionsBefore = deferredItemMissionIDs
@@ -1001,21 +1006,41 @@ public actor ItemsSync {
 
     /// Brings an item's thread here before it is opened
     /// (`ItemPreviewPrefetcher`); false when the fetch failed, to be tried
-    /// again later. A read of it already running is enough: its marker, or
-    /// the page that opened it, asked for the same replies.
+    /// again later. A read of it already running is joined rather than
+    /// repeated, unless it left too early to bring what the item says is
+    /// there.
     public func loadThread(id: String) async -> Bool {
         if let running = inFlightRefetches[id] {
             await running.value
-        } else {
-            await refreshItem(id: id)
+            guard !failedRefetches.contains(id), lacksReplies(id) else { return !failedRefetches.contains(id) }
         }
+        await refreshItem(id: id)
         return !failedRefetches.contains(id)
     }
 
-    /// Returns once a list read in progress has landed; at once when there
-    /// is none.
-    public func listReadInFlight() async {
-        if let running = inFlightRefreshes[.all] { _ = await running.value }
+    private func lacksReplies(_ id: String) -> Bool {
+        guard let item = try? store.item(id: id), let stored = try? store.comments(itemID: id) else { return false }
+        return item.hasReplies(missingFrom: stored)
+    }
+
+    /// Returns once the stored list covers every change this device has
+    /// heard of, or a read of it failed: for a background wake, which then
+    /// fetches the threads of the items that changed. Reads the list only if
+    /// something changed that no read has covered. That is the end of the
+    /// catch-up's job, but it may not have got to it yet, and a socket that
+    /// stayed up has no catch-up to end.
+    public func readChangesHeard() async {
+        while !stopped, !Task.isCancelled {
+            if let running = inFlightRefreshes[.all] {
+                _ = await running.value
+            } else if deferredReads > 0 {
+                // About to start its list read.
+                await Task.yield()
+            } else {
+                if listChanged { await readDeferredChanges() }
+                return
+            }
+        }
     }
 
     private func refreshItemOnce(id: String) async {

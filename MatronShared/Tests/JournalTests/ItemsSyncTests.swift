@@ -963,23 +963,95 @@ class ItemsSyncTests: XCTestCase {
         XCTAssertEqual(api.itemCalls, 2, "with none running it sends its own")
     }
 
-    func testListReadInFlightReturnsOnceTheListHasLanded() async throws {
+    /// The running read can have left before the reply that made the thread
+    /// worth fetching was written: joining it alone would keep the old
+    /// thread and call it current.
+    func testLoadThreadAsksAgainWhenTheReadItJoinedCameTooEarly() async throws {
+        let api = FakeItems()
+        func counted(_ comments: Int, updated: TimeInterval) -> TrackerItem {
+            TrackerItem(id: "it_1", num: 1, kind: .task, title: "T", originConvoID: "c1", updatedAt: Date(timeIntervalSince1970: updated),
+                        commentCount: comments, lastCommentAt: Date(timeIntervalSince1970: updated))
+        }
+        func reply(_ id: String, at: TimeInterval) -> TrackerComment {
+            TrackerComment(id: id, itemID: "it_1", author: .agent, body: "x", createdAt: Date(timeIntervalSince1970: at))
+        }
+        api.detailOnce["it_1"] = (counted(1, updated: 5), [reply("ic_1", at: 5)])
+        api.detail["it_1"] = (counted(2, updated: 9), [reply("ic_1", at: 5), reply("ic_2", at: 9)])
+        let (sync, store, _, _) = try make(api: api)
+        await sync.start()
+        api.blockNextItem = true
+        let opened = Task { await sync.refreshItem(id: "it_1") }
+        try await waitUntil { api.isItemGated }
+        // The list brings the newer row while that read is out.
+        try store.upsertItems([counted(2, updated: 9)])
+        let ahead = Task { await sync.loadThread(id: "it_1") }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        api.releaseItemGate()
+        await opened.value
+        let arrived = await ahead.value
+        XCTAssertTrue(arrived)
+        XCTAssertEqual(try store.comments(itemID: "it_1").map(\.id), ["ic_1", "ic_2"])
+        XCTAssertEqual(api.itemCalls, 2)
+    }
+
+    // MARK: A background wake reads what it has heard of
+
+    func testReadChangesHeardWaitsForTheReadThatIsRunning() async throws {
         let api = FakeItems()
         api.listResponses = [ItemsPage(items: [item("it_1", num: 1, updated: 5)], nextCursor: nil)]
         let (sync, store, _, _) = try make(api: api)
-        await sync.listReadInFlight()
-        XCTAssertEqual(api.listQueries.count, 0, "nothing to wait for, and nothing asked")
+        await sync.readChangesHeard()
+        XCTAssertEqual(api.listQueries.count, 0, "nothing heard of, nothing asked")
         api.blockNextList = true
         let read = Task { await sync.refreshOnReturn() }
-        try await waitUntil { api.listQueries.count == 1 }
+        try await waitUntil { api.isListGated }
         let returned = Atomic(false)
-        let wait = Task { await sync.listReadInFlight(); returned.set(true) }
+        let wait = Task { await sync.readChangesHeard(); returned.set(true) }
         try? await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertFalse(returned.get())
         api.releaseListGate()
         await wait.value
         XCTAssertNotNil(try store.item(id: "it_1"))
         await read.value
+        XCTAssertEqual(api.listQueries.count, 1)
+    }
+
+    /// The socket stayed up, so no catch-up ends and nothing else reads the
+    /// list for an item that changed while the app was in the background.
+    func testReadChangesHeardReadsTheListForAChangeOnALiveSocket() async throws {
+        let api = FakeItems()
+        let (sync, _, markers, states) = try make(api: api, reconcileInterval: nil,
+                                                  listPacer: RefreshPacer(interval: .seconds(30), activity: AppActivity(active: false)))
+        await sync.start()
+        states.yield(.running)
+        markers.yield(marker("it_1"))
+        try? await Task.sleep(nanoseconds: 100_000_000)
+        XCTAssertEqual(api.listQueries.count, 0)
+        await sync.readChangesHeard()
+        XCTAssertEqual(api.listQueries.count, 1)
+        await sync.readChangesHeard()
+        XCTAssertEqual(api.listQueries.count, 1, "nothing has changed since")
+    }
+
+    /// A change heard of while a list read is out is not in its answer for
+    /// certain: another read follows.
+    func testReadChangesHeardReadsAgainForAChangeDuringARead() async throws {
+        let api = FakeItems()
+        let (sync, _, markers, states) = try make(api: api, reconcileInterval: nil,
+                                                  listPacer: RefreshPacer(interval: .seconds(30), activity: AppActivity(active: false)))
+        await sync.start()
+        states.yield(.running)
+        api.blockNextList = true
+        let read = Task { await sync.refreshOnReturn() }
+        try await waitUntil { api.isListGated }
+        markers.yield(marker("it_1"))
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        let heard = Task { await sync.readChangesHeard() }
+        try? await Task.sleep(nanoseconds: 50_000_000)
+        api.releaseListGate()
+        await read.value
+        await heard.value
+        XCTAssertEqual(api.listQueries.count, 2)
     }
 
     func testOutboxDrainsOnRunningAndDeletesOnSuccess() async throws {
