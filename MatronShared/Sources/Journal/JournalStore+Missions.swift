@@ -212,10 +212,15 @@ extension JournalStore {
     /// `closed` and `recounting` name missions this device knows better
     /// than an answer that left the journal earlier: the first are stored
     /// closed, the second with needs-you counted from the stored items.
+    ///
+    /// A row older than the stored one is left out: a list read landed
+    /// while this answer was on its way, and the next asks only for what
+    /// came after that, so nothing would put the newer row back.
     public func upsertMissions(_ missions: [Mission], closed: Set<String> = [], recounting: Set<String> = []) throws {
         guard !missions.isEmpty else { return }
         try metrics.measureWrite("upsertMissions", on: db) { db in
-            try Self.saveChanged(missions.map(MissionRecord.init), db: db, key: \.id, checkSuspended: self.throwIfSuspended)
+            try Self.saveChanged(missions.map(MissionRecord.init), db: db, key: \.id, checkSuspended: self.throwIfSuspended,
+                                 keep: { $0.updatedAt > $1.updatedAt })
             try Self.applyKnown(closed: closed, recounting: recounting, db: db)
         }
     }
@@ -237,15 +242,27 @@ extension JournalStore {
     ///
     /// With no write, nothing in here would notice a suspension either:
     /// `checkSuspended` (`throwIfSuspended`) runs on both sides of the read.
+    ///
+    /// `keep`, given the stored row and the one to save: whether to leave
+    /// the stored one. Returns the keys it saved.
+    @discardableResult
     static func saveChanged<R: FetchableRecord & PersistableRecord & Equatable>(
-        _ records: [R], db: Database, key: (R) -> String, checkSuspended: () throws -> Void
-    ) throws {
-        guard !records.isEmpty else { return }
+        _ records: [R], db: Database, key: (R) -> String, checkSuspended: () throws -> Void,
+        keep: (R, R) -> Bool = { _, _ in false }
+    ) throws -> Set<String> {
+        guard !records.isEmpty else { return [] }
         try checkSuspended()
         let stored = try R.fetchAll(db, keys: records.map(key))
         try checkSuspended()
         let byKey = Dictionary(stored.map { (key($0), $0) }, uniquingKeysWith: { first, _ in first })
-        for record in records where byKey[key(record)] != record { try record.save(db) }
+        var saved: Set<String> = []
+        for record in records {
+            let stored = byKey[key(record)]
+            guard stored != record, stored.map({ !keep($0, record) }) ?? true else { continue }
+            try record.save(db)
+            saved.insert(key(record))
+        }
+        return saved
     }
 
     /// The keys of `records` that differ from their stored rows, read on a
@@ -286,14 +303,15 @@ extension JournalStore {
     /// conversations included. `MissionsSync` passes the ids it has
     /// upserted via the detail path since this list fetch started, so
     /// they survive the stale-id sweep even though `missions` doesn't
-    /// name them.
+    /// name them. A listed row that is newer than the protected one still
+    /// lands: the detail answer may be the one that left the journal first.
     ///
     /// `closed` and `recounting`: as `upsertMissions`.
     /// `watermark`: see `ListWatermark`; nil leaves the stored one.
     public func replaceMissions(_ missions: [Mission], keeping protectedIDs: Set<String> = [],
                                 closed: Set<String> = [], recounting: Set<String> = [],
                                 watermark: Date? = nil) throws {
-        let records = missions.filter { !protectedIDs.contains($0.id) }.map(MissionRecord.init)
+        let records = missions.map(MissionRecord.init)
         let changed = try Self.changedKeys(records, in: db, key: \.id)
         try metrics.measureWrite("replaceMissions", on: db) { db in
             try ListWatermark.missions.move(to: watermark, db)
@@ -303,12 +321,13 @@ extension JournalStore {
             // upserted here on top of whatever a concurrent detail fetch
             // (or a user close) just wrote — reverting the row to the
             // older snapshot until the next refresh. Skip the upsert for
-            // any id this call is protecting; its already-cached row is
-            // the newer one.
-            try Self.saveChanged(records.filter { changed.contains($0.id) }, db: db, key: \.id,
-                                 checkSuspended: self.throwIfSuspended)
+            // any id this call is protecting, unless the list has a later
+            // version of it.
+            let saved = try Self.saveChanged(records.filter { changed.contains($0.id) }, db: db, key: \.id,
+                                             checkSuspended: self.throwIfSuspended,
+                                             keep: { protectedIDs.contains($1.id) && $0.updatedAt >= $1.updatedAt })
             // A protected row is newer than the recount as well as the list.
-            try Self.applyKnown(closed: closed, recounting: recounting.subtracting(protectedIDs), db: db)
+            try Self.applyKnown(closed: closed, recounting: recounting.subtracting(protectedIDs.subtracting(saved)), db: db)
             let staleIDs = try String.fetchAll(
                 db, MissionRecord.filter(!ids.contains(Column("id"))).select(Column("id"), as: String.self))
             guard !staleIDs.isEmpty else { return }
@@ -332,12 +351,13 @@ extension JournalStore {
     public func mergeMissionChanges(_ missions: [Mission], since: Date, keeping protectedIDs: Set<String> = [],
                                     closed: Set<String> = [], recounting: Set<String> = [],
                                     watermark: Date? = nil) throws -> Bool {
-        let records = missions.filter { !protectedIDs.contains($0.id) }.map(MissionRecord.init)
+        let records = missions.map(MissionRecord.init)
         return try metrics.measureWrite("mergeMissionChanges", on: db) { db in
             try self.throwIfSuspended()
             guard try ListWatermark.missions.value(db) == since else { return false }
-            try Self.saveChanged(records, db: db, key: \.id, checkSuspended: self.throwIfSuspended)
-            try Self.applyKnown(closed: closed, recounting: recounting.subtracting(protectedIDs), db: db)
+            let saved = try Self.saveChanged(records, db: db, key: \.id, checkSuspended: self.throwIfSuspended,
+                                             keep: { protectedIDs.contains($1.id) && $0.updatedAt >= $1.updatedAt })
+            try Self.applyKnown(closed: closed, recounting: recounting.subtracting(protectedIDs.subtracting(saved)), db: db)
             try ListWatermark.missions.move(to: watermark, db)
             return true
         }
@@ -730,7 +750,8 @@ extension JournalStore {
 /// changed after it is all the next read has to ask for. Rows a detail fetch
 /// stored don't count, as they say nothing about the others.
 ///
-/// Kept in `meta`, so a wipe clears it. A migration that adds a column the
+/// Kept in `meta`; a wipe clears it with the rows, and a replaced mirror
+/// (`replaceMirror`) keeps both. A migration that adds a column the
 /// stored rows need filled must clear it too, as for the item watermarks:
 /// unchanged rows are never sent again.
 public enum ListWatermark: String, CaseIterable, Sendable {

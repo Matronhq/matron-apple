@@ -262,6 +262,21 @@ final class JournalStoreMissionsTests: XCTestCase {
         XCTAssertEqual(try store.missionConversations(missionID: "ms_1"), [])
     }
 
+    /// Back after too long to replay: the chats are replaced and the mission
+    /// and project rows stay, so how far those were read stays true too.
+    func testAReplacedMirrorKeepsHowFarTheListsWereRead() throws {
+        let store = try makeTestStore(.memory)
+        let read = Date(timeIntervalSince1970: 100)
+        try store.replaceMissions([], watermark: read)
+        try store.replaceProjects([], watermark: read)
+        try store.replaceMirror(with: [], headSeq: 9)
+        XCTAssertEqual(try store.listWatermark(.missions), read)
+        XCTAssertEqual(try store.listWatermark(.projects), read)
+        try store.wipe()
+        XCTAssertNil(try store.listWatermark(.missions))
+        XCTAssertNil(try store.listWatermark(.projects))
+    }
+
     /// v13 is additive: a cache already at v12 keeps its rows and gains
     /// three NULL columns. No watermark to clear — the list refresh is a
     /// full `GET /missions` on every connect.

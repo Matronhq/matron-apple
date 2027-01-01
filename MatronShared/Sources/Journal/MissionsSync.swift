@@ -86,6 +86,8 @@ public actor MissionsSync {
     /// Test-only observability seam — see the increment site in
     /// `refreshMission(id:)`.
     private(set) var refetchJoins = 0
+    /// The same for list reads asked for while another ran.
+    private(set) var listJoins = 0
     public private(set) var isSupported = true
     private var supportedContinuations: [UUID: AsyncStream<Bool>.Continuation] = [:]
     /// Set by `stop()`, cleared by `start()`. Every write site re-checks it
@@ -390,6 +392,7 @@ public actor MissionsSync {
     public func refresh() async -> MissionsRefreshOutcome {
         if let running = inFlightRefresh {
             let changesOnly = inFlightReadsChanges
+            listJoins += 1
             let outcome = await running.value
             return changesOnly ? await refresh() : outcome
         }
@@ -404,7 +407,10 @@ public actor MissionsSync {
     @discardableResult
     public func refreshChanges() async -> MissionsRefreshOutcome {
         // One list read at a time: both use `protectedSinceListStart`.
-        while let running = inFlightRefresh { _ = await running.value }
+        while let running = inFlightRefresh {
+            listJoins += 1
+            _ = await running.value
+        }
         guard !stopped else { return .stopped }
         return await read(changes: true)
     }

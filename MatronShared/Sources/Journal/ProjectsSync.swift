@@ -65,6 +65,8 @@ public actor ProjectsSync {
     /// Test-only observability seam — see the increment site in
     /// `refreshProject(id:)`. Not private, so `@testable` tests can await it.
     private(set) var detailJoins = 0
+    /// The same for list reads asked for while another ran.
+    private(set) var listJoins = 0
     public private(set) var isSupported = true
     private var supportedContinuations: [UUID: AsyncStream<Bool>.Continuation] = [:]
     /// Set by `stop()`, cleared by `start()`. Every write site re-checks it
@@ -320,6 +322,7 @@ public actor ProjectsSync {
         guard !stopped else { return .stopped }
         if let running = inFlightRefresh {
             if nextRead != .whole { nextRead = kind }
+            listJoins += 1
             // The read that answers this caller is the next to begin.
             let own = readsBegun
             let outcomes = await running.value

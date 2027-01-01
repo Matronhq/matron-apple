@@ -203,7 +203,7 @@ final class MissionsSyncTests: XCTestCase {
         async let changes = sync.refreshChanges()
         try await waitUntil { api.isListGated }
         async let whole = sync.refresh()
-        try await Task.sleep(for: .milliseconds(50))
+        try await waitUntil { await sync.listJoins == 1 }
         api.releaseListGate()
         _ = await (changes, whole)
         XCTAssertEqual(api.listSinces.map { $0 == nil }, [true, false, true])
@@ -271,6 +271,37 @@ final class MissionsSyncTests: XCTestCase {
         await sync.stop()
     }
 
+    /// A mission page's answer and a list can cross: whichever lands last,
+    /// the newer row stays, as the next read asks only for what came after.
+    func testTheNewerRowStaysWhenADetailAndAListCross() async throws {
+        for whole in [true, false] {
+            let api = FakeMissions()
+            api.list = [mission("ms_1", num: 61, title: "Old", updated: 100)]
+            api.details["ms_1"] = MissionDetail(mission: mission("ms_1", num: 61, title: "Old", updated: 100), milestones: [], items: [], conversations: [])
+            let (sync, store, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+            _ = await sync.refresh()
+            let newer = [mission("ms_1", num: 61, title: "New", updated: 200), mission("ms_2", num: 62, title: "Two", updated: 300)]
+
+            api.blockNextList = true
+            async let list = whole ? sync.refresh() : sync.refreshChanges()
+            try await waitUntil { api.isListGated }
+            _ = await sync.refreshMission(id: "ms_1")
+            api.list = newer
+            api.releaseListGate()
+            _ = await list
+            XCTAssertEqual(try store.mission(id: "ms_1")?.title, "New", "the list landed last, whole: \(whole)")
+
+            api.blockNextDetail = true
+            async let detail = sync.refreshMission(id: "ms_1")
+            try await waitUntil { api.isDetailGated }
+            api.list[0] = mission("ms_1", num: 61, title: "Newest", updated: 400)
+            _ = await (whole ? sync.refresh() : sync.refreshChanges())
+            api.releaseDetailGate()
+            _ = await detail
+            XCTAssertEqual(try store.mission(id: "ms_1")?.title, "Newest", "the detail landed last, whole: \(whole)")
+        }
+    }
+
     /// Both keep note of what lands while they run, so one waits for the other.
     func testTheChangesAreNotReadWhileTheWholeListIs() async throws {
         let api = FakeMissions()
@@ -281,7 +312,7 @@ final class MissionsSyncTests: XCTestCase {
         async let whole = sync.refresh()
         try await waitUntil { api.isListGated }
         async let changes = sync.refreshChanges()
-        try await Task.sleep(for: .milliseconds(50))
+        try await waitUntil { await sync.listJoins == 1 }
         XCTAssertEqual(api.listCalls, 2)
         api.releaseListGate()
         _ = await (whole, changes)
@@ -564,7 +595,7 @@ final class MissionsSyncTests: XCTestCase {
     func testAnOlderListLeavesTheCountOfAMissionReadSinceTheRecount() async throws {
         let api = FakeMissions()
         func counted(_ needsYou: Int) -> Mission {
-            Mission(id: "ms_1", num: 61, title: "M61", originConvoID: "c1", needsYou: needsYou)
+            Mission(id: "ms_1", num: 61, title: "M61", originConvoID: "c1", updatedAt: Date(timeIntervalSince1970: 2), needsYou: needsYou)
         }
         api.list = [counted(1)]
         api.details["ms_1"] = MissionDetail(mission: counted(2), milestones: [], items: [], conversations: [])
@@ -702,7 +733,8 @@ final class MissionsSyncTests: XCTestCase {
         // the row's existence.
         api.list = [
             mission("ms_1", num: 61),
-            Mission(id: "ms_2", num: 62, title: "stale title from an earlier snapshot", originConvoID: "c1"),
+            Mission(id: "ms_2", num: 62, title: "stale title from an earlier snapshot", originConvoID: "c1",
+                    updatedAt: Date(timeIntervalSince1970: 1)),
         ]
         api.details = ["ms_2": MissionDetail(mission: mission("ms_2", num: 62), milestones: [], items: [], conversations: [])]
         let (sync, store, _, _) = try make(api: api)

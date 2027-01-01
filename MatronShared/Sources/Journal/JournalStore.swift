@@ -1601,17 +1601,20 @@ public final class JournalStore: @unchecked Sendable {
     /// made with no connection that are still to be sent, which `wipe()`
     /// drops). The outboxes stay, as with
     /// `wipe()`. The tracker and mission caches stay too: they are not
-    /// part of the snapshot, and their own list reads refill them. Their
-    /// watermarks live in `meta` and go, so the next read of each is a
-    /// full one that overwrites every stored row.
+    /// part of the snapshot, and their own list reads refill them. The
+    /// items' watermarks live in `meta` and go, so the next read of each is
+    /// a full one that overwrites every stored row. Those of the mission and
+    /// project lists (`ListWatermark`) stay with their rows: what changed
+    /// since is all those need, and a full read is megabytes.
     public func replaceMirror(with convos: [ConvoSummaryDTO], headSeq: Int64, listVersion: String? = nil) throws {
         try metrics.measureWrite("replaceMirror", on: db) { db in
             // One reset for the change feed: every subscriber drops its
             // rows and reloads once the transaction commits.
             self.changeFeed.markReset(.all)
-            try db.execute(sql: "DELETE FROM event; DELETE FROM conversation; DELETE FROM meta WHERE key NOT IN (?, ?, ?, ?); DELETE FROM summary_entry;",
+            try db.execute(sql: "DELETE FROM event; DELETE FROM conversation; DELETE FROM meta WHERE key NOT IN (?, ?, ?, ?, ?, ?); DELETE FROM summary_entry;",
                            arguments: [Self.unmarkRetriesKey, Self.unmarkRetryEchoesKey,
-                                       Self.queuedReadsKey, Self.archivePendingWritesKey])
+                                       Self.queuedReadsKey, Self.archivePendingWritesKey,
+                                       ListWatermark.missions.rawValue, ListWatermark.projects.rawValue])
             var stored: [String: ConversationRecord] = [:]
             for c in convos {
                 try self.throwIfSuspended()

@@ -294,10 +294,46 @@ final class ProjectsSyncTests: XCTestCase {
         async let whole = sync.refresh()
         try await waitUntil { await sync.queuedReadForTesting == .whole }
         async let again = sync.refreshChanges()
-        try await Task.sleep(for: .milliseconds(50))
+        try await waitUntil { await sync.listJoins == 2 }
         api.releaseListGate()
         _ = await (changes, whole, again)
         XCTAssertEqual(api.listSinces.map { $0 == nil }, [true, false, true], "the whole list covers the changes too")
+    }
+
+    /// A project page's answer and a list can cross: whichever lands last,
+    /// the newer row stays, as the next read asks only for what came after.
+    func testTheNewerRowStaysWhenADetailAndAListCross() async throws {
+        let mission = { (title: String, updated: TimeInterval) in
+            Mission(id: "ms_1", num: 61, title: title, originConvoID: "c1", updatedAt: Date(timeIntervalSince1970: updated), projectID: "pr_1")
+        }
+        for whole in [true, false] {
+            let api = FakeProjects()
+            api.list = [project("pr_1", num: 1, title: "Old", updated: 100)]
+            api.details["pr_1"] = ProjectDetail(project: project("pr_1", num: 1, title: "Old", updated: 100), missions: [mission("Old", 100)],
+                                                recentMilestones: [], sessionsByBox: [:])
+            let (sync, store, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+            _ = await sync.refresh()
+
+            api.blockNextList = true
+            async let list = whole ? sync.refresh() : sync.refreshChanges()
+            try await waitUntil { api.isListGated }
+            _ = await sync.refreshProject(id: "pr_1")
+            api.list = [project("pr_1", num: 1, title: "New", updated: 200), project("pr_2", num: 2, title: "Two", updated: 300)]
+            api.releaseListGate()
+            _ = await list
+            XCTAssertEqual(try store.project(id: "pr_1")?.title, "New", "the list landed last, whole: \(whole)")
+
+            api.blockNextDetail = true
+            async let detail = sync.refreshProject(id: "pr_1")
+            try await waitUntil { api.isDetailGated }
+            api.list[0] = project("pr_1", num: 1, title: "Newest", updated: 400)
+            _ = await (whole ? sync.refresh() : sync.refreshChanges())
+            try store.upsertMissions([mission("Newest", 400)])
+            api.releaseDetailGate()
+            _ = await detail
+            XCTAssertEqual(try store.project(id: "pr_1")?.title, "Newest", "the detail landed last, whole: \(whole)")
+            XCTAssertEqual(try store.mission(id: "ms_1")?.title, "Newest")
+        }
     }
 
     /// The whole list failed and the changes read after it did not: whoever
@@ -307,23 +343,28 @@ final class ProjectsSyncTests: XCTestCase {
         api.list = [project("pr_1", num: 1, title: "One", updated: 100)]
         let (sync, _, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
         _ = await sync.refresh()
-        for wholeFails in [true, false] {
-            api.listError = wholeFails ? URLError(.timedOut) : nil
-            api.blockNextList = true
-            async let whole = sync.refresh()
-            try await waitUntil { api.isListGated }
-            async let changes = sync.refreshChanges()
-            try await waitUntil { await sync.queuedReadForTesting == .changes }
-            api.blockNextList = true
-            let calls = api.listCalls
+        for failing in 0..<3 {
+            var callers: [Task<ProjectsRefreshOutcome, Never>] = []
+            for turn in 0..<3 {
+                // Each asks while the one before it reads.
+                api.blockNextList = true
+                let joins = await sync.listJoins
+                callers.append(Task { turn == 1 ? await sync.refreshChanges() : await sync.refresh() })
+                if turn > 0 {
+                    try await waitUntil { await sync.listJoins == joins + 1 }
+                    api.listError = turn - 1 == failing ? URLError(.timedOut) : nil
+                    api.releaseListGate()
+                }
+                try await waitUntil { api.listCalls == 1 + failing * 3 + turn + 1 && api.isListGated }
+            }
+            api.listError = failing == 2 ? URLError(.timedOut) : nil
             api.releaseListGate()
-            try await waitUntil { api.listCalls == calls + 1 && api.isListGated }
-            api.listError = wholeFails ? nil : URLError(.timedOut)
-            api.releaseListGate()
-            let outcomes = await (whole: whole, changes: changes)
-            let good = wholeFails ? outcomes.changes : outcomes.whole, bad = wholeFails ? outcomes.whole : outcomes.changes
-            XCTAssertEqual(good, .succeeded)
-            guard case .failed = bad else { XCTFail("\(bad)"); continue }
+            for (turn, caller) in callers.enumerated() {
+                let outcome = await caller.value
+                if turn == failing, case .failed = outcome { continue }
+                XCTAssertEqual(outcome, .succeeded, "read \(turn), when \(failing) fails")
+                XCTAssertNotEqual(turn, failing)
+            }
         }
     }
 
@@ -1022,7 +1063,8 @@ final class ProjectsSyncSuspensionTests: XCTestCase {
         // detail would ever carry its new row. The returned row is kept.
         let api = FakeProjects()
         let (sync, store) = try make(api: api)
-        try store.upsertMissions([Mission(id: "ms_1", num: 61, title: "M61", originConvoID: "c1", projectID: "pj_1")])
+        try store.upsertMissions([Mission(id: "ms_1", num: 61, title: "M61", originConvoID: "c1",
+                                          updatedAt: Date(timeIntervalSince1970: 2), projectID: "pj_1")])
         controller.setInBackground(true)
         let returned = try await sync.setMissionProject(missionID: "ms_1", project: nil)
         XCTAssertNil(returned.projectID, "the journal's answer is returned, not an error")
