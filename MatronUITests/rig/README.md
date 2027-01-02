@@ -1,5 +1,8 @@
 # Marketing screenshot rig
 
+For the current iPhone listing, use [the App Store rig](store/README.md).
+For Mac captures with the same demo data, use [the marketing rig](marketing/README.md).
+
 Seeds a throwaway local matron-journal with demo conversations and drives
 `MarketingScreenshots.swift` against it. Everything disposable lives in
 `/tmp/matron-demo`; these are the master copies (the /tmp ones vanish on
