@@ -1,14 +1,16 @@
 import os
 
-/// Whether a screen that draws the whole mission or project list is up:
-/// a project page, or the missions dashboard that Projects is on a journal
-/// without the timeline. (The timeline draws lists of its own.)
+/// Whether a screen that draws the whole mission or project list is up: the
+/// missions dashboard that Projects is on a journal without the timeline.
+/// (The timeline draws lists of its own, and a project page one project.)
 ///
 /// Those two lists hold every mission and project the account ever had, so
 /// each read is a download of megabytes. `MissionsSync` and `ProjectsSync`
 /// make it while such a screen shows; otherwise they only note that the
 /// list has changed, and the next screen to appear reads it. On a slow
 /// connection a read nobody is waiting for holds up the ones somebody is.
+/// A screen that only names missions or projects has what changed read
+/// instead (`refreshChanges()`).
 ///
 /// Counted, because two windows can each show one.
 public final class ListScreens: @unchecked Sendable {

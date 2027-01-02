@@ -31,6 +31,16 @@ final class ProjectsAPITests: XCTestCase {
         XCTAssertNil(url.query, "both states: no ?state=")
     }
 
+    func testListProjectsSinceATimeAsksForItAndReadsPartial() async throws {
+        let (api, recorder) = makeStubbedAPI(status: 200, body: ["projects": [ProjectModelTests.projectJSON], "partial": true])
+        let changes = try await api.listProjects(since: Date(timeIntervalSince1970: 1_700_000_000.123))
+        XCTAssertTrue(changes.isPartial)
+        XCTAssertEqual(recorder.lastRequest?.url?.query, "since=1700000000123")
+        let (older, _) = makeStubbedAPI(status: 200, body: ["projects": [ProjectModelTests.projectJSON]])
+        let whole = try await older.listProjects(since: Date(timeIntervalSince1970: 1_700_000_000))
+        XCTAssertFalse(whole.isPartial, "a journal that ignores since")
+    }
+
     func testAMalformedListIsATransportError() {
         XCTAssertThrowsError(try JournalAPI.decodeProjects(["foo": 1])) { error in
             guard case JournalAPIError.transport = error else { return XCTFail("got \(error)") }

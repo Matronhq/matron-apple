@@ -107,6 +107,9 @@ private final class FakeDashboardSync: MissionsSyncing, @unchecked Sendable {
     private var _listAppearances = 0
     var listAppearances: Int { lock.withLock { _listAppearances } }
     func listAppeared() async { lock.withLock { _listAppearances += 1 } }
+    private var _changeReads = 0
+    var changeReads: Int { lock.withLock { _changeReads } }
+    func refreshChanges() async -> MissionsRefreshOutcome { lock.withLock { _changeReads += 1 }; return .succeeded }
 
     func refresh() async -> MissionsRefreshOutcome {
         if holdsRefresh {
@@ -349,7 +352,7 @@ final class MissionsDashboardViewModelTests: XCTestCase {
 
     // MARK: The lists are downloaded only for a screen that draws them
 
-    func testListScreensFollowsTheProjectsTabAndTheProjectPages() {
+    func testListScreensFollowsTheProjectsTabAlone() {
         makeVM()
         XCTAssertFalse(sync.listScreens.isShowing)
         vm.missionPageDidAppear(missionID: "ms_1")
@@ -359,9 +362,9 @@ final class MissionsDashboardViewModelTests: XCTestCase {
         XCTAssertTrue(sync.listScreens.isShowing)
         vm.projectPageDidAppear()
         vm.pageDidDisappear()
-        XCTAssertTrue(sync.listScreens.isShowing, "a project page is still up")
+        XCTAssertFalse(sync.listScreens.isShowing, "appearing twice counted once; a project page draws its own missions")
         vm.projectPageDidDisappear()
-        XCTAssertFalse(sync.listScreens.isShowing, "appearing twice counted once")
+        XCTAssertFalse(sync.listScreens.isShowing)
         vm.missionPageDidDisappear()
     }
 
@@ -373,8 +376,21 @@ final class MissionsDashboardViewModelTests: XCTestCase {
         vm.pageDidDisappear()
         vm.missionPageDidAppear(missionID: "ms_1")
         vm.projectPageDidAppear()
+        vm.pageDidAppear()
         await waitUntil { sync.listAppearances == 2 }
-        XCTAssertEqual(sync.listAppearances, 2, "a mission page draws no list; a project page does")
+        XCTAssertEqual(sync.listAppearances, 2, "neither a mission page nor a project page draws the list")
+    }
+
+    /// Its menus name missions of every project, so a project page reads
+    /// the ones that changed, and never the whole list.
+    func testAProjectPageReadsOnlyTheMissionsThatChanged() async {
+        makeVM()
+        vm.start()
+        await waitUntil { sync.refreshes == 1 }
+        vm.projectPageDidAppear()
+        await waitUntil { sync.changeReads == 1 }
+        XCTAssertEqual(sync.changeReads, 1)
+        XCTAssertEqual([sync.refreshes, sync.listAppearances], [1, 0])
     }
 
     // MARK: Summaries only while the page shows (review I2)

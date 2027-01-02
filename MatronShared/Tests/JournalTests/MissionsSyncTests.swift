@@ -7,7 +7,7 @@ private final class FakeMissions: MissionsProviding, @unchecked Sendable {
     private let lock = NSLock()
     private var _list: [Mission] = []
     private var _listDroppedIDs: [String] = []
-    private var _listCalls = 0
+    private var _listSinces: [Date?] = []
     private var _listError: Error?
     private var _details: [String: MissionDetail] = [:]
     private var _detailError: Error?
@@ -28,7 +28,10 @@ private final class FakeMissions: MissionsProviding, @unchecked Sendable {
     /// undecodable on its NEXT call, so a test can prove they're
     /// protected from the authoritative replace's stale-id sweep.
     var listDroppedIDs: [String] { get { lock.withLock { _listDroppedIDs } } set { lock.withLock { _listDroppedIDs = newValue } } }
-    var listCalls: Int { lock.withLock { _listCalls } }
+    var listCalls: Int { listSinces.count }
+    /// What each list read asked for: nil the whole list, else the changes
+    /// since a time.
+    var listSinces: [Date?] { lock.withLock { _listSinces } }
     var listError: Error? { get { lock.withLock { _listError } } set { lock.withLock { _listError = newValue } } }
     var details: [String: MissionDetail] { get { lock.withLock { _details } } set { lock.withLock { _details = newValue } } }
     var detailError: Error? { get { lock.withLock { _detailError } } set { lock.withLock { _detailError = newValue } } }
@@ -48,13 +51,13 @@ private final class FakeMissions: MissionsProviding, @unchecked Sendable {
     }
 
     func listMissions(_ query: MissionsListQuery) async throws -> MissionsListDecode {
-        lock.withLock { _listCalls += 1 }
+        lock.withLock { _listSinces.append(query.since) }
         if blockNextList {
             blockNextList = false
             await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in lock.withLock { _listGate = c } }
         }
         if let e = listError { throw e }
-        return MissionsListDecode(missions: list, droppedIDs: listDroppedIDs)
+        return MissionsListDecode(missions: list.filter { query.since == nil || $0.updatedAt >= query.since! }, droppedIDs: listDroppedIDs)
     }
 
     func mission(id: String) async throws -> MissionDetail {
@@ -160,6 +163,205 @@ final class MissionsSyncTests: XCTestCase {
         try? await Task.sleep(nanoseconds: 100_000_000)
         XCTAssertEqual(api.listCalls, 0)
         XCTAssertEqual(api.detailCalls, [])
+        await sync.stop()
+    }
+
+    private func mission(_ id: String, num: Int, title: String, project: String? = nil, updated: TimeInterval) -> Mission {
+        Mission(id: id, num: num, title: title, originConvoID: "c1", createdAt: Date(timeIntervalSince1970: 1),
+                updatedAt: Date(timeIntervalSince1970: updated), projectID: project)
+    }
+
+    func testChangesAreReadSinceTheNewestMissionTheListBrought() async throws {
+        let api = FakeMissions()
+        api.list = [mission("ms_1", num: 61, title: "One", project: "pr_1", updated: 100), mission("ms_2", num: 62, title: "Two", updated: 200)]
+        let (sync, store, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        let first = await sync.refreshChanges()
+        XCTAssertEqual(first, .succeeded)
+        // Opening a mission brings a newer row; it says nothing about the rest.
+        try store.upsertMissions([mission("ms_9", num: 69, title: "Nine", updated: 900)])
+        api.list = [mission("ms_1", num: 61, title: "One", project: "pr_2", updated: 300), mission("ms_2", num: 62, title: "Two", updated: 200),
+                    mission("ms_3", num: 63, title: "Three", updated: 250)]
+        let second = await sync.refreshChanges()
+        XCTAssertEqual(second, .succeeded)
+        XCTAssertEqual(api.listSinces.map { $0?.timeIntervalSince1970 }, [nil, 199])
+        XCTAssertEqual(try store.missions(state: nil).map(\.title).sorted(), ["Nine", "One", "Three", "Two"])
+        XCTAssertEqual(try store.mission(id: "ms_1")?.projectID, "pr_2", "moved on another device")
+    }
+
+    /// The changes leave out the counts that follow items, so a screen that
+    /// draws the whole list still needs it, during such a read or after one.
+    func testAReadOfTheChangesDoesNotStandForTheWholeList() async throws {
+        let api = FakeMissions()
+        api.list = [mission("ms_1", num: 61, title: "One", updated: 100)]
+        let screens = ListScreens(showing: false)
+        let (sync, _, markers, _) = try make(api: api, listScreens: screens)
+        await sync.start()
+        _ = await sync.refresh()
+        markers.yield(milestoneMarker())
+        try await waitUntil { await sync.hasDeferredChangesForTesting }
+        api.blockNextList = true
+        async let changes = sync.refreshChanges()
+        try await waitUntil { api.isListGated }
+        async let whole = sync.refresh()
+        try await waitUntil { await sync.listJoins == 1 }
+        api.releaseListGate()
+        _ = await (changes, whole)
+        XCTAssertEqual(api.listSinces.map { $0 == nil }, [true, false, true])
+
+        markers.yield(milestoneMarker())
+        try await waitUntil { await sync.hasDeferredChangesForTesting }
+        _ = await sync.refreshChanges()
+        screens.appeared()
+        await sync.listAppeared()
+        XCTAssertEqual(api.listSinces.map { $0 == nil }, [true, false, true, false, true])
+        await sync.stop()
+    }
+
+    func testAMissionThatFailsToDecodeIsAskedForAgain() async throws {
+        let api = FakeMissions()
+        api.list = [mission("ms_1", num: 61, title: "One", updated: 100)]
+        let (sync, _, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        _ = await sync.refreshChanges()
+        api.list.append(mission("ms_2", num: 62, title: "Two", updated: 200))
+        api.listDroppedIDs = ["ms_3"]
+        _ = await sync.refreshChanges()
+        api.listDroppedIDs = []
+        _ = await sync.refreshChanges()
+        _ = await sync.refreshChanges()
+        XCTAssertEqual(api.listSinces.map { $0?.timeIntervalSince1970 }, [nil, 99, 99, 199])
+    }
+
+    /// The store was cleared while the changes were on their way: on their
+    /// own they would pass for the whole list.
+    func testChangesToAListClearedMeanwhileBecomeAWholeRead() async throws {
+        let api = FakeMissions()
+        api.list = [mission("ms_1", num: 61, title: "One", updated: 100), mission("ms_2", num: 62, title: "Two", updated: 200)]
+        let (sync, store, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        _ = await sync.refreshChanges()
+        api.blockNextList = true
+        async let changes = sync.refreshChanges()
+        try await waitUntil { api.isListGated }
+        try store.wipeMissions()
+        api.releaseListGate()
+        let outcome = await changes
+        XCTAssertEqual(outcome, .succeeded)
+        XCTAssertEqual(api.listSinces.map { $0 == nil }, [true, false, true])
+        XCTAssertEqual(try store.missions(state: nil).count, 2)
+    }
+
+    /// Opened while the changes were on their way, or known to have closed
+    /// or to have another count: the older answer changes none of that.
+    func testChangesKeepWhatThisDeviceKnowsBetter() async throws {
+        let api = FakeMissions()
+        api.list = [mission("ms_1", num: 61, title: "Old", updated: 100), mission("ms_2", num: 62, title: "Two", updated: 100)]
+        api.details["ms_1"] = MissionDetail(mission: mission("ms_1", num: 61, title: "New", updated: 300), milestones: [], items: [], conversations: [])
+        let (sync, store, markers, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        await sync.start()
+        _ = await sync.refreshChanges()
+        api.blockNextList = true
+        async let changes = sync.refreshChanges()
+        try await waitUntil { api.isListGated }
+        _ = await sync.refreshMission(id: "ms_1")
+        markers.yield((convoID: "c1", marker: .mission(MissionMarkerEvent(missionID: "ms_2", num: 62, action: .closed))))
+        try await waitUntil { try store.mission(id: "ms_2")?.state == .closed }
+        api.releaseListGate()
+        _ = await changes
+        XCTAssertEqual(try store.mission(id: "ms_1")?.title, "New")
+        XCTAssertEqual(try store.mission(id: "ms_2")?.state, .closed)
+        await sync.stop()
+    }
+
+    /// A mission page's answer and a list can cross: whichever lands last,
+    /// the newer row stays, as the next read asks only for what came after.
+    func testTheNewerRowStaysWhenADetailAndAListCross() async throws {
+        for whole in [true, false] {
+            let api = FakeMissions()
+            api.list = [mission("ms_1", num: 61, title: "Old", updated: 100)]
+            api.details["ms_1"] = MissionDetail(mission: mission("ms_1", num: 61, title: "Old", updated: 100), milestones: [], items: [], conversations: [])
+            let (sync, store, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+            _ = await sync.refresh()
+            let newer = [mission("ms_1", num: 61, title: "New", updated: 200), mission("ms_2", num: 62, title: "Two", updated: 300)]
+
+            api.blockNextList = true
+            async let list = whole ? sync.refresh() : sync.refreshChanges()
+            try await waitUntil { api.isListGated }
+            _ = await sync.refreshMission(id: "ms_1")
+            api.list = newer
+            api.releaseListGate()
+            _ = await list
+            XCTAssertEqual(try store.mission(id: "ms_1")?.title, "New", "the list landed last, whole: \(whole)")
+
+            api.blockNextDetail = true
+            async let detail = sync.refreshMission(id: "ms_1")
+            try await waitUntil { api.isDetailGated }
+            api.list[0] = mission("ms_1", num: 61, title: "Newest", updated: 400)
+            _ = await (whole ? sync.refresh() : sync.refreshChanges())
+            api.releaseDetailGate()
+            _ = await detail
+            XCTAssertEqual(try store.mission(id: "ms_1")?.title, "Newest", "the detail landed last, whole: \(whole)")
+        }
+    }
+
+    /// Both keep note of what lands while they run, so one waits for the other.
+    func testTheChangesAreNotReadWhileTheWholeListIs() async throws {
+        let api = FakeMissions()
+        api.list = [mission("ms_1", num: 61, title: "One", updated: 100)]
+        let (sync, _, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        _ = await sync.refresh()
+        api.blockNextList = true
+        async let whole = sync.refresh()
+        try await waitUntil { api.isListGated }
+        async let changes = sync.refreshChanges()
+        try await waitUntil { await sync.listJoins == 1 }
+        XCTAssertEqual(api.listCalls, 2)
+        api.releaseListGate()
+        _ = await (whole, changes)
+        XCTAssertEqual(api.listSinces.map { $0 == nil }, [true, true, false])
+    }
+
+    /// A journal put back to an earlier copy of itself changes missions at
+    /// times this device has already read past.
+    func testTheWholeListTakesTheWatermarkBackWithIt() async throws {
+        let api = FakeMissions()
+        api.list = [mission("ms_1", num: 61, title: "One", updated: 200)]
+        let (sync, _, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        _ = await sync.refresh()
+        api.list = [mission("ms_1", num: 61, title: "One", updated: 100)]
+        _ = await sync.refresh()
+        _ = await sync.refreshChanges()
+        XCTAssertEqual(api.listSinces.map { $0?.timeIntervalSince1970 }, [nil, nil, 99])
+    }
+
+    /// Back from a long time away with more new missions than are worth
+    /// fetching one by one: one read of the changes brings them, and an
+    /// open page whose mission is among the changed ones is told.
+    func testManyNewMissionsAfterACatchUpComeWithOneReadOfTheChanges() async throws {
+        let api = FakeMissions()
+        api.list = [mission("ms_0", num: 1, title: "Zero", updated: 100)]
+        let (sync, store, markers, states) = try make(api: api, listScreens: ListScreens(showing: false))
+        _ = await sync.refreshChanges()
+        await sync.start()
+        let stream = await sync.deferredMissionsRead()
+        let deferred = Task { await firstValue(of: stream) }
+        let new = (1...MissionsSync.maxNewMissionsReadAlone + 1).map { mission("ms_\($0)", num: $0 + 1, title: "M\($0)", updated: 200) }
+        api.list += new
+        states.yield(.catchingUp)
+        try await waitUntil { await sync.isCatchingUpForTesting }
+        for id in ["ms_0"] + new.map(\.id) {
+            markers.yield((convoID: "c1", marker: .mission(MissionMarkerEvent(missionID: id, num: 2, action: .created))))
+        }
+        try await waitUntil { await sync.deferredMissionCountForTesting == new.count + 1 }
+        api.listError = URLError(.timedOut)
+        states.yield(.running)
+        try await waitUntil { await sync.deferredMissionCountForTesting == new.count }
+        // That read failed, so the next connect asks again.
+        api.listError = nil
+        states.yield(.running)
+        try await waitUntil { try store.missions(state: nil).count == new.count + 1 }
+        XCTAssertEqual(api.listSinces.map { $0?.timeIntervalSince1970 }, [nil, 99, 99])
+        XCTAssertEqual(api.detailCalls, [])
+        let ids = await deferred.value
+        XCTAssertEqual(ids?.contains("ms_0"), true)
         await sync.stop()
     }
 
@@ -393,7 +595,7 @@ final class MissionsSyncTests: XCTestCase {
     func testAnOlderListLeavesTheCountOfAMissionReadSinceTheRecount() async throws {
         let api = FakeMissions()
         func counted(_ needsYou: Int) -> Mission {
-            Mission(id: "ms_1", num: 61, title: "M61", originConvoID: "c1", needsYou: needsYou)
+            Mission(id: "ms_1", num: 61, title: "M61", originConvoID: "c1", updatedAt: Date(timeIntervalSince1970: 2), needsYou: needsYou)
         }
         api.list = [counted(1)]
         api.details["ms_1"] = MissionDetail(mission: counted(2), milestones: [], items: [], conversations: [])
@@ -531,7 +733,8 @@ final class MissionsSyncTests: XCTestCase {
         // the row's existence.
         api.list = [
             mission("ms_1", num: 61),
-            Mission(id: "ms_2", num: 62, title: "stale title from an earlier snapshot", originConvoID: "c1"),
+            Mission(id: "ms_2", num: 62, title: "stale title from an earlier snapshot", originConvoID: "c1",
+                    updatedAt: Date(timeIntervalSince1970: 1)),
         ]
         api.details = ["ms_2": MissionDetail(mission: mission("ms_2", num: 62), milestones: [], items: [], conversations: [])]
         let (sync, store, _, _) = try make(api: api)
@@ -781,6 +984,29 @@ final class MissionsSyncSuspensionTests: XCTestCase {
         try await waitUntil { published.withLock { publishedIDs } == ["ms_1"] }
         reader.cancel()
         await sync.stop()
+    }
+
+    func testAListReadRefusedBySuspensionComesBackAsChangesUnlessAScreenDrawsTheList() async throws {
+        let api = FakeMissions()
+        api.list = [mission("ms_1", title: "M")]
+        let store = try JournalStore(databaseURL: url, ownSender: "user:alice", observesSuspension: true)
+        let screens = ListScreens(showing: false)
+        let sync = MissionsSync(api: api, store: store, markers: { AsyncStream { _ in } },
+                                connectionStates: { AsyncStream { _ in } }, listScreens: screens)
+        _ = await sync.refreshChanges()
+        for _ in 1...2 {
+            api.blockNextList = true
+            let pending = Task { await sync.refreshChanges() }
+            try await waitUntil { api.isListGated }
+            controller.setInBackground(true)
+            api.releaseListGate()
+            let outcome = await pending.value
+            XCTAssertEqual(outcome, .stopped)
+            controller.setInBackground(false)
+            await sync.databasesResumed()
+            screens.appeared()
+        }
+        XCTAssertEqual(api.listSinces.map { $0 == nil }, [true, false, false, false, true])
     }
 
     func testRefetchRefusedBySuspensionIsDeferredNotReportedAndRunsAgainOnResume() async throws {

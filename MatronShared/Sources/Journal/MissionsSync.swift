@@ -86,6 +86,8 @@ public actor MissionsSync {
     /// Test-only observability seam — see the increment site in
     /// `refreshMission(id:)`.
     private(set) var refetchJoins = 0
+    /// The same for list reads asked for while another ran.
+    private(set) var listJoins = 0
     public private(set) var isSupported = true
     private var supportedContinuations: [UUID: AsyncStream<Bool>.Continuation] = [:]
     /// Set by `stop()`, cleared by `start()`. Every write site re-checks it
@@ -99,8 +101,10 @@ public actor MissionsSync {
     public nonisolated let listScreens: ListScreens
     /// The list was read whole since this sync was made.
     private var hasReadList = false
+    /// Whether the read in flight asked only for what changed.
+    private var inFlightReadsChanges = false
     /// The most missions new to this device a catch-up fetches one by one.
-    /// Past that, the one list read is the cheaper way to learn them.
+    /// Past that, one read of the changes is the cheaper way to learn them.
     static let maxNewMissionsReadAlone = 50
     private var foregroundTask: Task<Void, Never>?
     /// Whether the socket is replaying what this device missed.
@@ -311,14 +315,20 @@ public actor MissionsSync {
     /// With no list on screen, what a catch-up brought is settled without
     /// the list: an open mission page refetches its mission, and missions
     /// new to this device are fetched on their own, one after another, so
-    /// links to them and their items find them. False when there are too
-    /// many of those and the list should be read after all.
-    private func settleWithoutList() async -> Bool {
+    /// links to them and their items find them. Too many of those, and one
+    /// read of the changes brings them all.
+    private func settleWithoutList() async {
         let ids = deferredMissionIDs
-        let new = ids.filter { !isStored($0) }
-        guard new.count <= Self.maxNewMissionsReadAlone else { return false }
+        var new = ids.filter { !isStored($0) }
         deferredMissionIDs.removeAll()
         if !ids.isEmpty { for watcher in deferredWatchers.values { watcher.yield(ids) } }
+        if new.count > Self.maxNewMissionsReadAlone {
+            if case .failed = await refreshChanges() {
+                deferredMissionIDs.formUnion(new)
+                return
+            }
+            new = []
+        }
         for id in new.sorted() {
             guard !stopped, pacer.isAppActive else {
                 deferredMissionIDs.insert(id)
@@ -326,7 +336,6 @@ public actor MissionsSync {
             }
             if case .failed = await refreshMission(id: id) { deferredMissionIDs.insert(id) }
         }
-        return true
     }
 
     /// The list re-read on reconnect and on return to the front: paced,
@@ -334,7 +343,7 @@ public actor MissionsSync {
     /// screen that draws it.
     private func refreshListIfDue() async {
         guard !stopped, pacer.isAppActive else { return }
-        if !listScreens.isShowing, !isStoreEmpty, await settleWithoutList() { return }
+        if !listScreens.isShowing, !isStoreEmpty { return await settleWithoutList() }
         guard !stopped, pacer.take(changed: listChanged) else { return }
         // A read already in flight may have reached the journal before the
         // changes noted since did: wait it out and read again.
@@ -372,7 +381,7 @@ public actor MissionsSync {
         let ids = missionsDeferredUntilResume
         listDeferredUntilResume = false
         missionsDeferredUntilResume.removeAll()
-        if list { _ = await refresh() }
+        if list { _ = listScreens.isShowing ? await refresh() : await refreshChanges() }
         for id in ids.sorted() { _ = await refreshMission(id: id) }
     }
 
@@ -381,10 +390,36 @@ public actor MissionsSync {
     /// outcome, so two triggers racing one fetch cannot disagree.
     @discardableResult
     public func refresh() async -> MissionsRefreshOutcome {
-        if let running = inFlightRefresh { return await running.value }
+        if let running = inFlightRefresh {
+            let changesOnly = inFlightReadsChanges
+            listJoins += 1
+            let outcome = await running.value
+            return changesOnly ? await refresh() : outcome
+        }
+        return await read(changes: false)
+    }
+
+    /// Reads the missions changed since the last read of the list, or every
+    /// mission the first time. It leaves the other missions' counts as they
+    /// were (a count moves with items and sessions, which change no
+    /// mission), so it does for a screen that only names missions, and the
+    /// dashboard still reads the whole list for itself.
+    @discardableResult
+    public func refreshChanges() async -> MissionsRefreshOutcome {
+        // One list read at a time: both use `protectedSinceListStart`.
+        while let running = inFlightRefresh {
+            listJoins += 1
+            _ = await running.value
+        }
+        guard !stopped else { return .stopped }
+        return await read(changes: true)
+    }
+
+    private func read(changes: Bool) async -> MissionsRefreshOutcome {
+        inFlightReadsChanges = changes
         var run: Task<MissionsRefreshOutcome, Never>!
         run = Task { [self] in
-            let outcome = await refreshOnce()
+            let outcome = await readOnce(changes: changes)
             // Deregister with no suspension between the last line of the
             // run and the removal, and only if the slot still holds THIS
             // task — a `stop()` racing a `start()` + `refresh()` must not
@@ -396,21 +431,33 @@ public actor MissionsSync {
         return await run.value
     }
 
-    private func refreshOnce() async -> MissionsRefreshOutcome {
-        // Full list, unconditionally — unlike `ItemsSync`, the row counts
-        // (`open_items`, `needs_you`, …) are server-side aggregates over
-        // OTHER tables (item, milestone, mission_conversation), not columns
-        // on `mission` itself. A `?since=` filtered on `missions.updated_at`
-        // cannot see an item answered or closed, so the tab badge would go
-        // permanently stale. A full `GET` is always right, but it can be
-        // megabytes, so it goes out for a screen that draws the list
-        // (`ListScreens`), not on every connect.
-        let query = MissionsListQuery()
-        // This read covers every change noted before it.
+    private func readOnce(changes: Bool) async -> MissionsRefreshOutcome {
+        guard changes else { return await readOnce(since: nil) }
+        do {
+            return await readOnce(since: try store.listWatermark(.missions))
+        } catch {
+            return .failed(MissionsRefreshFailure(error))
+        }
+    }
+
+    /// `since` nil: the whole list.
+    private func readOnce(since: Date?) async -> MissionsRefreshOutcome {
+        // The dashboard needs the full list, unlike `ItemsSync`: the row
+        // counts (`open_items`, `needs_you`, …) are server-side aggregates
+        // over OTHER tables (item, milestone, mission_conversation), not
+        // columns on `mission` itself. A `?since=` filtered on
+        // `missions.updated_at` cannot see an item answered or closed. A
+        // full `GET` is always right, but it can be megabytes, so it goes
+        // out for a screen that draws the list (`ListScreens`), not on every
+        // connect, and never for one that needs only the missions' names.
+        //
+        // The whole list covers every change noted before it.
         let changed = listChanged, ids = deferredMissionIDs
-        listChanged = false
-        deferredMissionIDs.removeAll()
-        var covered = false
+        if since == nil {
+            listChanged = false
+            deferredMissionIDs.removeAll()
+        }
+        var covered = since != nil
         defer {
             if !covered {
                 listChanged = listChanged || changed
@@ -424,21 +471,31 @@ public actor MissionsSync {
         protectedSinceListStart.removeAll()
         let start = recounts
         do {
+            var query = MissionsListQuery()
+            // A second of overlap, as for the items.
+            query.since = since?.addingTimeInterval(-1)
             let decoded = try await api.listMissions(query)
             guard !stopped, !Task.isCancelled else { return .stopped }
-            // The complete list, unconditionally (comment above) — so
-            // this write is authoritative and a mission the server no
-            // longer returns must not linger (CodeRabbit #209 MAJOR),
-            // except a mission a concurrent detail refresh just wrote
-            // that this (now stale) response predates (fix round 2, H1),
-            // or one this device merely failed to DECODE this time
-            // (`droppedIDs` — fix round 2, addendum): a local decode
-            // failure is never grounds to treat a mission as gone.
-            try store.replaceMissions(decoded.missions, keeping: protectedSinceListStart.union(decoded.droppedIDs),
-                                      closed: knownClosed, recounting: recounted(since: start))
-            covered = true
-            hasReadList = true
-            if !ids.isEmpty { for watcher in deferredWatchers.values { watcher.yield(ids) } }
+            // A mission a concurrent detail refresh just wrote is newer than
+            // this (now stale) response (fix round 2, H1), and one this
+            // device merely failed to DECODE this time (`droppedIDs` — fix
+            // round 2, addendum) is not gone: both are kept as they are.
+            let keeping = protectedSinceListStart.union(decoded.droppedIDs)
+            let watermark = ListWatermark.reached(by: decoded.missions.map(\.updatedAt), dropped: decoded.droppedIDs)
+            if let since {
+                guard try store.mergeMissionChanges(decoded.missions, since: since, keeping: keeping, closed: knownClosed,
+                                                    recounting: recounted(since: start), watermark: watermark)
+                else { return await readOnce(since: nil) }
+            } else {
+                // The complete list, so this write is authoritative and a
+                // mission the server no longer returns must not linger
+                // (CodeRabbit #209 MAJOR).
+                try store.replaceMissions(decoded.missions, keeping: keeping, closed: knownClosed,
+                                          recounting: recounted(since: start), watermark: watermark)
+                covered = true
+                hasReadList = true
+                if !ids.isEmpty { for watcher in deferredWatchers.values { watcher.yield(ids) } }
+            }
             setSupported(true)
             return .succeeded
         } catch JournalAPIError.notFound {

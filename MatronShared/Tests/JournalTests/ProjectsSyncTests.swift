@@ -8,7 +8,9 @@ private final class FakeProjects: ProjectsProviding, @unchecked Sendable {
     private let lock = NSLock()
     private var _list: [Project] = []
     private var _listError: Error?
-    private var _listCalls = 0
+    private var _listSinces: [Date?] = []
+    private var _answersChanges = true
+    private var _listDroppedIDs: [String] = []
     private var _details: [String: ProjectDetail] = [:]
     private var _links: [String: [ConversationMissionLink]] = [:]
     private var _linkCalls: [String] = []
@@ -29,7 +31,14 @@ private final class FakeProjects: ProjectsProviding, @unchecked Sendable {
 
     var list: [Project] { get { lock.withLock { _list } } set { lock.withLock { _list = newValue } } }
     var listError: Error? { get { lock.withLock { _listError } } set { lock.withLock { _listError = newValue } } }
-    var listCalls: Int { lock.withLock { _listCalls } }
+    var listCalls: Int { listSinces.count }
+    /// What each list read asked for: nil the whole list, else the changes
+    /// since a time.
+    var listSinces: [Date?] { lock.withLock { _listSinces } }
+    /// False: a journal without `since` on `GET /projects`, which answers
+    /// with the whole list.
+    var answersChanges: Bool { get { lock.withLock { _answersChanges } } set { lock.withLock { _answersChanges = newValue } } }
+    var listDroppedIDs: [String] { get { lock.withLock { _listDroppedIDs } } set { lock.withLock { _listDroppedIDs = newValue } } }
     var details: [String: ProjectDetail] { get { lock.withLock { _details } } set { lock.withLock { _details = newValue } } }
     var links: [String: [ConversationMissionLink]] { get { lock.withLock { _links } } set { lock.withLock { _links = newValue } } }
     var linkCalls: [String] { lock.withLock { _linkCalls } }
@@ -67,14 +76,15 @@ private final class FakeProjects: ProjectsProviding, @unchecked Sendable {
         c?.resume()
     }
 
-    func listProjects() async throws -> ProjectsListDecode {
-        lock.withLock { _listCalls += 1 }
+    func listProjects(since: Date?) async throws -> ProjectsListDecode {
+        lock.withLock { _listSinces.append(since) }
         if blockNextList {
             blockNextList = false
             await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in lock.withLock { _listGate = c } }
         }
         if let e = listError { throw e }
-        return ProjectsListDecode(projects: list, droppedIDs: [])
+        guard let since, answersChanges else { return ProjectsListDecode(projects: list, droppedIDs: listDroppedIDs) }
+        return ProjectsListDecode(projects: list.filter { $0.updatedAt >= since }, droppedIDs: listDroppedIDs, isPartial: true)
     }
     func project(id: String) async throws -> ProjectDetail {
         let shouldGate = lock.withLock { () -> Bool in
@@ -241,6 +251,261 @@ final class ProjectsSyncTests: XCTestCase {
         let second = await sync.refreshAtLaunch()
         XCTAssertEqual(second, .stopped)
         XCTAssertEqual(api.listCalls, 1)
+    }
+
+    // MARK: Only what changed
+
+    private func project(_ id: String, num: Int, title: String, updated: TimeInterval) -> Project {
+        Project(id: id, num: num, title: title, createdAt: Date(timeIntervalSince1970: 1),
+                updatedAt: Date(timeIntervalSince1970: updated))
+    }
+
+    func testChangesAreReadSinceTheNewestProjectTheListBrought() async throws {
+        let api = FakeProjects()
+        api.list = [project("pr_1", num: 1, title: "One", updated: 100), project("pr_2", num: 2, title: "Two", updated: 200)]
+        let (sync, store, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        let first = await sync.refreshChanges()
+        XCTAssertEqual(first, .succeeded)
+        XCTAssertEqual(api.listSinces, [nil], "nothing read yet: the whole list")
+
+        // A detail fetch brings a newer row; it says nothing about the rest.
+        try store.upsertProjects([project("pr_9", num: 9, title: "Nine", updated: 900)])
+        api.list = [project("pr_1", num: 1, title: "One, renamed", updated: 300), project("pr_2", num: 2, title: "Two", updated: 200),
+                    project("pr_3", num: 3, title: "Three", updated: 250)]
+        let second = await sync.refreshChanges()
+        XCTAssertEqual(second, .succeeded)
+        XCTAssertEqual(api.listSinces.last??.timeIntervalSince1970, 199)
+        XCTAssertEqual(try store.projects().map(\.title).sorted(), ["Nine", "One, renamed", "Three", "Two"],
+                       "changed and new ones land, and nothing is dropped")
+        _ = await sync.refreshChanges()
+        XCTAssertEqual(api.listSinces.last??.timeIntervalSince1970, 299)
+    }
+
+    /// A whole list asked for while only the changes are on their way still
+    /// goes out, and so does a second read of the changes.
+    func testAReadAskedForDuringAnotherGoesOutAfterIt() async throws {
+        let api = FakeProjects()
+        api.list = [project("pr_1", num: 1, title: "One", updated: 100)]
+        let (sync, _, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        _ = await sync.refresh()
+        api.blockNextList = true
+        async let changes = sync.refreshChanges()
+        try await waitUntil { api.isListGated }
+        async let whole = sync.refresh()
+        try await waitUntil { await sync.queuedReadForTesting == .whole }
+        async let again = sync.refreshChanges()
+        try await waitUntil { await sync.listJoins == 2 }
+        api.releaseListGate()
+        _ = await (changes, whole, again)
+        XCTAssertEqual(api.listSinces.map { $0 == nil }, [true, false, true], "the whole list covers the changes too")
+    }
+
+    /// A project page's answer and a list can cross: whichever lands last,
+    /// the newer row stays, as the next read asks only for what came after.
+    func testTheNewerRowStaysWhenADetailAndAListCross() async throws {
+        let mission = { (title: String, updated: TimeInterval) in
+            Mission(id: "ms_1", num: 61, title: title, originConvoID: "c1", updatedAt: Date(timeIntervalSince1970: updated), projectID: "pr_1")
+        }
+        for whole in [true, false] {
+            let api = FakeProjects()
+            api.list = [project("pr_1", num: 1, title: "Old", updated: 100)]
+            api.details["pr_1"] = ProjectDetail(project: project("pr_1", num: 1, title: "Old", updated: 100), missions: [mission("Old", 100)],
+                                                recentMilestones: [], sessionsByBox: [:])
+            let (sync, store, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+            _ = await sync.refresh()
+
+            api.blockNextList = true
+            async let list = whole ? sync.refresh() : sync.refreshChanges()
+            try await waitUntil { api.isListGated }
+            _ = await sync.refreshProject(id: "pr_1")
+            api.list = [project("pr_1", num: 1, title: "New", updated: 200), project("pr_2", num: 2, title: "Two", updated: 300)]
+            api.releaseListGate()
+            _ = await list
+            XCTAssertEqual(try store.project(id: "pr_1")?.title, "New", "the list landed last, whole: \(whole)")
+
+            api.blockNextDetail = true
+            async let detail = sync.refreshProject(id: "pr_1")
+            try await waitUntil { api.isDetailGated }
+            api.list[0] = project("pr_1", num: 1, title: "Newest", updated: 400)
+            _ = await (whole ? sync.refresh() : sync.refreshChanges())
+            try store.upsertMissions([mission("Newest", 400)])
+            api.releaseDetailGate()
+            _ = await detail
+            XCTAssertEqual(try store.project(id: "pr_1")?.title, "Newest", "the detail landed last, whole: \(whole)")
+            XCTAssertEqual(try store.mission(id: "ms_1")?.title, "Newest")
+        }
+    }
+
+    /// The whole list failed and the changes read after it did not: whoever
+    /// asked for the list must hear that it still has to be read.
+    func testEachCallerHearsHowItsOwnReadWent() async throws {
+        let api = FakeProjects()
+        api.list = [project("pr_1", num: 1, title: "One", updated: 100)]
+        let (sync, _, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        _ = await sync.refresh()
+        for failing in 0..<3 {
+            var callers: [Task<ProjectsRefreshOutcome, Never>] = []
+            for turn in 0..<3 {
+                // Each asks while the one before it reads.
+                api.blockNextList = true
+                let joins = await sync.listJoins
+                callers.append(Task { turn == 1 ? await sync.refreshChanges() : await sync.refresh() })
+                if turn > 0 {
+                    try await waitUntil { await sync.listJoins == joins + 1 }
+                    api.listError = turn - 1 == failing ? URLError(.timedOut) : nil
+                    api.releaseListGate()
+                }
+                try await waitUntil { api.listCalls == 1 + failing * 3 + turn + 1 && api.isListGated }
+            }
+            api.listError = failing == 2 ? URLError(.timedOut) : nil
+            api.releaseListGate()
+            for (turn, caller) in callers.enumerated() {
+                let outcome = await caller.value
+                if turn == failing, case .failed = outcome { continue }
+                XCTAssertEqual(outcome, .succeeded, "read \(turn), when \(failing) fails")
+                XCTAssertNotEqual(turn, failing)
+            }
+        }
+    }
+
+    /// The changes leave out the counts that follow items, so a list that
+    /// changed is still read whole for the screen that draws it.
+    func testAReadOfTheChangesDoesNotStandForTheWholeList() async throws {
+        let api = FakeProjects()
+        api.list = [project("pr_1", num: 1, title: "One", updated: 100)]
+        let screens = ListScreens(showing: false)
+        let (sync, _, markers, _) = try make(api: api, listScreens: screens)
+        await sync.start()
+        _ = await sync.refresh()
+        markers.yield((convoID: "c1", marker: marker()))
+        try await waitUntil { await sync.hasDeferredChangesForTesting }
+        _ = await sync.refreshChanges()
+        let stillDue = await sync.hasDeferredChangesForTesting
+        XCTAssertTrue(stillDue)
+
+        screens.appeared()
+        api.blockNextList = true
+        async let changes = sync.refreshChanges()
+        try await waitUntil { api.isListGated }
+        markers.yield((convoID: "c1", marker: marker()))
+        try await waitUntil { await sync.queuedReadForTesting == .whole }
+        api.releaseListGate()
+        _ = await changes
+        XCTAssertEqual(api.listSinces.map { $0 == nil }, [true, false, false, true])
+        await sync.stop()
+    }
+
+    /// A journal put back to an earlier copy of itself changes projects at
+    /// times this device has already read past.
+    func testTheWholeListTakesTheWatermarkBackWithIt() async throws {
+        let api = FakeProjects()
+        api.list = [project("pr_1", num: 1, title: "One", updated: 200)]
+        let (sync, _, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        _ = await sync.refresh()
+        api.list = [project("pr_1", num: 1, title: "One", updated: 100)]
+        _ = await sync.refresh()
+        _ = await sync.refreshChanges()
+        XCTAssertEqual(api.listSinces.map { $0?.timeIntervalSince1970 }, [nil, nil, 99])
+    }
+
+    /// An older journal ignores `since` and sends everything: that is a
+    /// whole list, so a project it no longer has goes.
+    func testAJournalThatAnswersWithTheWholeListIsTakenAtItsWord() async throws {
+        let api = FakeProjects()
+        api.answersChanges = false
+        api.list = [project("pr_1", num: 1, title: "One", updated: 100), project("pr_2", num: 2, title: "Two", updated: 200)]
+        let (sync, store, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        _ = await sync.refreshChanges()
+        api.list = [project("pr_1", num: 1, title: "One", updated: 100)]
+        _ = await sync.refreshChanges()
+        XCTAssertEqual(try store.projects().map(\.id), ["pr_1"])
+        XCTAssertEqual(api.listCalls, 2)
+        // A page that only offers projects in a menu is not worth that.
+        await sync.refreshForMenu()
+        XCTAssertEqual(api.listCalls, 2)
+    }
+
+    func testAMenuReadsTheChangesButNeverTheWholeList() async throws {
+        let api = FakeProjects()
+        api.list = [project("pr_1", num: 1, title: "One", updated: 100)]
+        let (sync, store, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        await sync.refreshForMenu()
+        XCTAssertEqual(api.listCalls, 0, "never read yet, so it would be the whole list")
+        _ = await sync.refresh()
+        api.list.append(project("pr_2", num: 2, title: "Two", updated: 200))
+        await sync.refreshForMenu()
+        XCTAssertEqual(api.listSinces.map { $0 == nil }, [true, false])
+        XCTAssertEqual(try store.projects().count, 2)
+    }
+
+    /// A row this build could not read is asked for again each time: moving
+    /// past it would leave it out for good.
+    func testAProjectThatFailsToDecodeIsAskedForAgain() async throws {
+        let api = FakeProjects()
+        api.list = [project("pr_1", num: 1, title: "One", updated: 100)]
+        let (sync, _, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        _ = await sync.refreshChanges()
+        api.list.append(project("pr_2", num: 2, title: "Two", updated: 200))
+        api.listDroppedIDs = ["pr_3"]
+        _ = await sync.refreshChanges()
+        api.listDroppedIDs = []
+        _ = await sync.refreshChanges()
+        _ = await sync.refreshChanges()
+        XCTAssertEqual(api.listSinces.map { $0?.timeIntervalSince1970 }, [nil, 99, 99, 199])
+    }
+
+    /// The store was cleared while the changes were on their way: on their
+    /// own they would pass for the whole list.
+    func testChangesToAListClearedMeanwhileBecomeAWholeRead() async throws {
+        let api = FakeProjects()
+        api.list = [project("pr_1", num: 1, title: "One", updated: 100), project("pr_2", num: 2, title: "Two", updated: 200)]
+        let (sync, store, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        _ = await sync.refreshChanges()
+        api.blockNextList = true
+        async let changes = sync.refreshChanges()
+        try await waitUntil { api.isListGated }
+        try store.wipeMissions()
+        api.releaseListGate()
+        let outcome = await changes
+        XCTAssertEqual(outcome, .succeeded)
+        XCTAssertEqual(api.listSinces.map { $0 == nil }, [true, false, true])
+        XCTAssertEqual(try store.projects().count, 2)
+    }
+
+    func testAProjectReadWhileTheChangesWereOnTheirWayIsNotOverwritten() async throws {
+        let api = FakeProjects()
+        api.list = [project("pr_1", num: 1, title: "Old", updated: 100)]
+        api.details["pr_1"] = ProjectDetail(project: project("pr_1", num: 1, title: "New", updated: 300), missions: [],
+                                            recentMilestones: [], sessionsByBox: [:])
+        let (sync, store, _, _) = try make(api: api, listScreens: ListScreens(showing: false))
+        _ = await sync.refreshChanges()
+        api.blockNextList = true
+        async let changes = sync.refreshChanges()
+        try await waitUntil { api.isListGated }
+        _ = await sync.refreshProject(id: "pr_1")
+        api.releaseListGate()
+        _ = await changes
+        XCTAssertEqual(try store.project(id: "pr_1")?.title, "New")
+    }
+
+    /// After a rename, close, merge or move, the rows that changed are all
+    /// there is to read, unless a screen draws the whole list and its counts.
+    func testAWriteReadsTheWholeListOnlyForAScreenThatDrawsIt() async throws {
+        let api = FakeProjects()
+        api.list = [project("pr_1", num: 1, title: "One", updated: 100)]
+        let screens = ListScreens(showing: false)
+        let (sync, _, _, _) = try make(api: api, listScreens: screens)
+        _ = await sync.refresh()
+        try await sync.renameProject(id: "pr_1", title: "Uno")
+        try await sync.closeProject(id: "pr_1", summary: "done")
+        try await sync.mergeProject(id: "pr_1", into: "pr_2")
+        _ = try await sync.setMissionProject(missionID: "ms_1", project: "pr_1")
+        try await waitUntil { api.listCalls == 5 }
+        XCTAssertEqual(api.listSinces.map { $0 == nil }, [true, false, false, false, false])
+        screens.appeared()
+        try await sync.renameProject(id: "pr_1", title: "Eins")
+        XCTAssertEqual(api.listSinces.last, .some(nil))
+        XCTAssertEqual(api.listCalls, 6)
     }
 
     /// A chat, or a mission page, names a project made since the list was
@@ -798,7 +1063,8 @@ final class ProjectsSyncSuspensionTests: XCTestCase {
         // detail would ever carry its new row. The returned row is kept.
         let api = FakeProjects()
         let (sync, store) = try make(api: api)
-        try store.upsertMissions([Mission(id: "ms_1", num: 61, title: "M61", originConvoID: "c1", projectID: "pj_1")])
+        try store.upsertMissions([Mission(id: "ms_1", num: 61, title: "M61", originConvoID: "c1",
+                                          updatedAt: Date(timeIntervalSince1970: 2), projectID: "pj_1")])
         controller.setInBackground(true)
         let returned = try await sync.setMissionProject(missionID: "ms_1", project: nil)
         XCTAssertNil(returned.projectID, "the journal's answer is returned, not an error")

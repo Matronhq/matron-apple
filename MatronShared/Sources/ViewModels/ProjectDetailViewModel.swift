@@ -97,6 +97,13 @@ public final class ProjectDetailViewModel {
         isStarted = true
         sharedTasks.append(observe(store.projectsStream()) { $0.openProjects = $1.filter { $0.state == .open } })
         sharedTasks.append(observe(store.unfiledOpenMissionsStream()) { $0.unfiled = $1 })
+        sharedTasks.append(Task { [weak self] in
+            guard let changed = await self?.missionsSync.deferredMissionsRead() else { return }
+            for await ids in changed {
+                guard !Task.isCancelled else { return }
+                await self?.refreshChangedMissions(ids)
+            }
+        })
         observeProject()
         refreshTask = Task { [weak self] in await self?.refreshOnAppear() }
         let interval = refreshInterval
@@ -452,6 +459,16 @@ public final class ProjectDetailViewModel {
         }
         guard !Task.isCancelled else { return }
         lastDetailPass = (projectID: id, completedAt: now())
+    }
+
+    /// Missions changed elsewhere, and with no list on screen nothing else
+    /// reads them: this project's are read again. One that moved in from
+    /// another project comes with the next `refreshProject()`.
+    private func refreshChangedMissions(_ ids: Set<String>) async {
+        for id in missions.map(\.id) where ids.contains(id) {
+            guard !Task.isCancelled else { return }
+            _ = await missionsSync.refreshMission(id: id)
+        }
     }
 
     /// "Merge into…" (spec §4.2): its missions move to `target` and this

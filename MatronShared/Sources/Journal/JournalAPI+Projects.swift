@@ -10,7 +10,11 @@ private let projectsAPILogger = Logger(subsystem: "chat.matron", category: "proj
 public struct ProjectsListDecode: Equatable, Sendable {
     public let projects: [Project]
     public let droppedIDs: [String]
-    public init(projects: [Project], droppedIDs: [String]) { self.projects = projects; self.droppedIDs = droppedIDs }
+    /// The answer holds only the projects that changed since the time asked.
+    public let isPartial: Bool
+    public init(projects: [Project], droppedIDs: [String], isPartial: Bool = false) {
+        self.projects = projects; self.droppedIDs = droppedIDs; self.isPartial = isPartial
+    }
 }
 
 /// `GET /projects/:id` (spec 2026-09-30 §4.2). For a merged project the
@@ -59,7 +63,10 @@ extension ProjectCloseError: LocalizedError {
 /// The projects routes the apps use, plus the link read for the header.
 /// The writes the apps make: rename, close, merge, file.
 public protocol ProjectsProviding: Sendable {
-    func listProjects() async throws -> ProjectsListDecode
+    /// `since` nil: every project. Otherwise those changed at or after it,
+    /// themselves or through a mission of theirs (`isPartial`); a journal
+    /// that does not know `since` there answers with every project.
+    func listProjects(since: Date?) async throws -> ProjectsListDecode
     func project(id: String) async throws -> ProjectDetail
     func mergeProject(id: String, into: String) async throws
     /// `PATCH /projects/:id` with the new title.
@@ -89,7 +96,7 @@ extension JournalAPI: ProjectsProviding {
             projectsAPILogger.error("dropped malformed project row id=\(id ?? "?", privacy: .public)")
             if let id { dropped.append(id) }
         }
-        return ProjectsListDecode(projects: projects, droppedIDs: dropped)
+        return ProjectsListDecode(projects: projects, droppedIDs: dropped, isPartial: obj["partial"] as? Bool ?? false)
     }
 
     static func decodeProject(_ obj: [String: Any]) throws -> Project {
@@ -150,8 +157,9 @@ extension JournalAPI: ProjectsProviding {
         }
     }
 
-    public func listProjects() async throws -> ProjectsListDecode {
-        try Self.decodeProjects(try await request(path: "/projects"))
+    public func listProjects(since: Date? = nil) async throws -> ProjectsListDecode {
+        let query = since.map { [URLQueryItem(name: "since", value: String(Int64($0.timeIntervalSince1970 * 1000)))] }
+        return try Self.decodeProjects(try await request(path: "/projects", query: query ?? []))
     }
 
     public func project(id: String) async throws -> ProjectDetail {

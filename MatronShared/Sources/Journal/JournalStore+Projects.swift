@@ -106,11 +106,12 @@ extension JournalStore {
     /// keeps the stored one, and one with them replaces it.
     ///
     /// A row that comes out identical to the stored one is not written
-    /// (see `saveChanged`).
-    private static func save(_ project: Project, _ db: Database) throws {
+    /// (see `saveChanged`, `keep` included).
+    private static func save(_ project: Project, _ db: Database, keep: (ProjectRecord, ProjectRecord) -> Bool) throws {
         let stored = try ProjectRecord.fetchOne(db, key: project.id)
         let record = record(project, over: stored)
-        if record != stored { try record.save(db) }
+        guard record != stored, stored.map({ !keep($0, record) }) ?? true else { return }
+        try record.save(db)
     }
 
     private static func record(_ project: Project, over stored: ProjectRecord?) -> ProjectRecord {
@@ -118,12 +119,13 @@ extension JournalStore {
                       cardJson: stored?.cardJson, feedJson: stored?.feedJson)
     }
 
+    /// Leaves out a row older than the stored one, as `upsertMissions` does.
     public func upsertProjects(_ projects: [Project]) throws {
         guard !projects.isEmpty else { return }
         try metrics.measureWrite("upsertProjects", on: db) { db in
             for p in projects {
                 try self.throwIfSuspended()
-                try Self.save(p, db)
+                try Self.save(p, db, keep: { $0.updatedAt > $1.updatedAt })
             }
         }
     }
@@ -131,26 +133,43 @@ extension JournalStore {
     /// `GET /projects` returns the complete set, so this write is
     /// authoritative (same reasoning as `replaceMissions`). `protectedIDs`:
     /// ids a detail fetch or a create wrote since the list GET started —
-    /// kept, and not overwritten by the (older) list row.
+    /// kept, and overwritten only by a list row that is newer.
     ///
     /// Which rows changed is worked out on a reader first, as in
     /// `replaceMissions` (see `changedKeys`): reading every stored project
     /// on a cold page cache once held the writer for about 20 s. The write
     /// re-reads only the changed ones.
-    public func replaceProjects(_ projects: [Project], keeping protectedIDs: Set<String> = []) throws {
-        let listed = projects.filter { !protectedIDs.contains($0.id) }
+    /// `watermark`: see `ListWatermark`; nil leaves the stored one.
+    public func replaceProjects(_ projects: [Project], keeping protectedIDs: Set<String> = [],
+                                watermark: Date? = nil) throws {
         let changed: Set<String> = try db.read { db in
-            let stored = try ProjectRecord.fetchAll(db, keys: listed.map(\.id))
+            let stored = try ProjectRecord.fetchAll(db, keys: projects.map(\.id))
             let byID = Dictionary(stored.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-            return Set(listed.filter { Self.record($0, over: byID[$0.id]) != byID[$0.id] }.map(\.id))
+            return Set(projects.filter { Self.record($0, over: byID[$0.id]) != byID[$0.id] }.map(\.id))
         }
         try metrics.measureWrite("replaceProjects", on: db) { db in
-            for p in listed where changed.contains(p.id) {
+            try ListWatermark.projects.move(to: watermark, db)
+            for p in projects where changed.contains(p.id) {
                 try self.throwIfSuspended()
-                try Self.save(p, db)
+                try Self.save(p, db, keep: { protectedIDs.contains($1.id) && $0.updatedAt >= $1.updatedAt })
             }
             let ids = Array(Set(projects.map(\.id)).union(protectedIDs))
             try ProjectRecord.filter(!ids.contains(Column("id"))).deleteAll(db)
+        }
+    }
+
+    /// As `mergeMissionChanges`, for projects.
+    public func mergeProjectChanges(_ projects: [Project], since: Date, keeping protectedIDs: Set<String> = [],
+                                    watermark: Date? = nil) throws -> Bool {
+        try metrics.measureWrite("mergeProjectChanges", on: db) { db in
+            try self.throwIfSuspended()
+            guard try ListWatermark.projects.value(db) == since else { return false }
+            for p in projects {
+                try self.throwIfSuspended()
+                try Self.save(p, db, keep: { protectedIDs.contains($1.id) && $0.updatedAt >= $1.updatedAt })
+            }
+            try ListWatermark.projects.move(to: watermark, db)
+            return true
         }
     }
 

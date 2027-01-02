@@ -33,7 +33,8 @@ public struct PageLinkResolver: Sendable {
     }
 
     private let lookup: @Sendable (MatronPageLink) throws -> MatronPageTarget?
-    /// One list refresh for the link's kind; the failure, if it failed.
+    /// One read of what changed in the list of the link's kind; the
+    /// failure, if it failed.
     private let refresh: @Sendable (MatronPageLink) async -> MissionsRefreshFailure?
 
     /// Production wiring: the session's `JournalStore` and its sync actors.
@@ -48,9 +49,9 @@ public struct PageLinkResolver: Sendable {
             refresh: { link in
                 switch link {
                 case .mission:
-                    if case .failed(let failure) = await missions.refresh() { return failure }
+                    if case .failed(let failure) = await missions.refreshChanges() { return failure }
                 case .project:
-                    if case .failed(let failure) = await projects.refresh() { return failure }
+                    if case .failed(let failure) = await projects.refreshChanges() { return failure }
                 }
                 return nil
             })
